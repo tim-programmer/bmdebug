@@ -1,0 +1,333 @@
+// Drives the real window against the board. Start the PoC program first
+// (poc/host/livepoll.py), then: board_test POC_ELF OTHER_ELF SCREENSHOT_DIR [MORE_ELFS]
+#include "app/main_window.h"
+#include "app/plot_widget.h"
+#include "app/spectrum_widget.h"
+#include "app/variable_model.h"
+
+#include "probe/cmsis_dap.h"
+
+#include <QAction>
+#include <QApplication>
+#include <QDir>
+#include <QDockWidget>
+#include <QFileDialog>
+#include <QSettings>
+#include <QTimer>
+#include <QLabel>
+#include <QLineEdit>
+#include <QTreeView>
+#include <functional>
+#include <QStandardPaths>
+#include <QStatusBar>
+#include <QTest>
+#include <cmath>
+#include <cstdio>
+#include <fstream>
+
+static int failures = 0;
+#define CHECK(x) ((x) ? void(std::printf("ok    %s\n", #x)) : void((std::printf("FAIL  %s\n", #x), failures++)))
+
+static long memoryKb()
+{
+    std::ifstream f("/proc/self/status");
+    for (std::string line; std::getline(f, line);)
+        if (line.rfind("VmRSS:", 0) == 0)
+            return std::stol(line.substr(6));
+    return 0;
+}
+
+static QString statusText(const MainWindow &w)
+{
+    QString all;
+    for (auto *l : w.statusBar()->findChildren<QLabel *>())
+        all += l->text() + " | ";
+    return all;
+}
+
+// Plots g_counter next to `names` and checks every sample against what the firmware
+// computes from the counter. The reads are a few us apart, so a neighbouring tick is fine.
+static void checkMembers(MainWindow &w, const std::vector<std::pair<QString, std::function<double(int64_t)>>> &members)
+{
+    CHECK(w.setPlotted("g_counter", true));
+    for (const auto &m : members)
+        if (!w.setPlotted(m.first, true))
+            std::printf("FAIL  cannot plot %s\n", qPrintable(m.first)), failures++;
+    w.start();
+    QTest::qWait(900);
+    w.stop();
+    const History &h = w.history();
+    CHECK(h.end() > 3000);
+    for (size_t v = 0; v < members.size(); v++) {
+        uint64_t wrong = 0;
+        for (uint64_t i = h.begin(); i < h.end(); i++) {
+            const auto n = int64_t(h.value(0, i));
+            bool ok = false;
+            for (int lag = -2; lag <= 2; lag++)
+                ok |= std::abs(members[v].second(n + lag) - h.value(v + 1, i)) < 1e-5;
+            wrong += !ok;
+        }
+        std::printf("%s  %s: %llu of %llu wrong\n", wrong ? "FAIL" : "ok  ", qPrintable(members[v].first),
+                    static_cast<unsigned long long>(wrong), static_cast<unsigned long long>(h.end()));
+        failures += wrong != 0;
+    }
+    w.setPlotted("g_counter", false);
+    for (const auto &m : members)
+        w.setPlotted(m.first, false);
+}
+
+static void setColors(bool dark)
+{
+    QPalette p = dark ? QPalette(QColor(0x2a, 0x2e, 0x32)) : QPalette(QColor(0xef, 0xf0, 0xf1));
+    p.setColor(QPalette::Base, dark ? QColor(0x1b, 0x1e, 0x20) : QColor(Qt::white));
+    QApplication::setPalette(p);
+}
+
+int main(int argc, char **argv)
+{
+    QStandardPaths::setTestModeEnabled(true); // leave the user's settings alone
+    QApplication app(argc, argv);
+    QApplication::setOrganizationName("bmdebug-test");
+    QApplication::setApplicationName("bmdebug-test");
+    if (argc < 4)
+        return std::puts("usage: board_test POC_ELF OTHER_ELF SCREENSHOT_DIR"), 2;
+    const QString shots = argv[3];
+    setColors(false);
+
+    MainWindow w;
+    w.resize(1200, 720);
+    w.show();
+    CHECK(!w.openElf("/nonexistent", true));
+    CHECK(w.openElf(argv[1]));
+
+    const auto ramp = [](int k) { return [k](int64_t n) { return double((n % 1000 - 500) * k); }; };
+    checkMembers(w, {{"g_motor.ticks", [](int64_t n) { return double(n); }},
+                     {"g_motor.gains.ki", [](int64_t) { return 0.25; }},
+                     {"g_motor.axis[0]", ramp(1)},
+                     {"g_motor.axis[2]", ramp(3)},
+                     {"g_motor.low_byte", [](int64_t n) { return double(n & 255); }},
+                     {"g_motor.phase", [](int64_t n) { return double(n & 7); }},
+                     {"g_motor.offset", [](int64_t n) { return double(n & 15) - 8; }}});
+    checkMembers(w, {{"g_motor.raw.word", [](int64_t n) { return double(uint32_t(~n)); }},
+                     {"g_motor.raw.byte[1]", [](int64_t n) { return double(uint32_t(~n) >> 8 & 255); }},
+                     {"g_motor.negative", [](int64_t n) { return double(-n); }},
+                     {"g_points[3].x", [](int64_t) { return 3.0; }},
+                     {"g_points[3].y", [](int64_t n) { return double(n % 100 + 3); }},
+                     {"g_grid[1][2]", [](int64_t) { return 12.0; }}});
+    CHECK(!w.setPlotted("g_motor.wide", true));
+    CHECK(!w.setPlotted("g_motor", true));
+
+    // Spectrum. The board's tick is 10 kHz by its own clock, so scale by what that measures.
+    auto *dock = w.findChild<QDockWidget *>("spectrum");
+    CHECK(dock->isHidden());
+    dock->show();
+    w.setPlotted("g_sine", true);
+    w.setPlotted("g_motor.phase", true);
+    w.setPlotted("g_counter", true);
+    w.start();
+    QTest::qWait(2300);
+    {
+        const History &rec = w.history();
+        const uint64_t a = rec.begin(), b = rec.end() - 1;
+        const double tick = (rec.value(2, b) - rec.value(2, a)) / (rec.time(b) - rec.time(a));
+        const auto tone = [&](const char *name, double hz, double amplitude, double tolerance) {
+            CHECK(w.spectrum()->select(name));
+            const auto &s = w.spectrum()->spectrum();
+            CHECK(s.has_value());
+            if (!s)
+                return;
+            std::printf("      %s: %.3f Hz (expected %.3f), amplitude %.4f (expected %.4f), up to %.0f Hz\n", name,
+                        s->peakHz, hz, s->peakAmplitude, amplitude, s->sampleHz / 2);
+            CHECK(std::abs(s->peakHz - hz) < s->binHz * 0.1);
+            CHECK(std::abs(s->peakAmplitude / amplitude - 1) < tolerance);
+        };
+        tone("g_sine", tick / 1000, 1, 0.01);
+        w.grab().save(shots + "/spectrum-sine.png");
+        // Sawtooth 0..7, one step per tick: the fundamental of eight held steps.
+        const double x = M_PI / 8;
+        tone("g_motor.phase", tick / 8, 1 / std::sin(x) * std::sin(x) / x, 0.1);
+        QElapsedTimer cost;
+        w.spectrum()->setPoints(65536);
+        cost.start();
+        w.spectrum()->refresh(w.plot()->viewEnd(), true);
+        std::printf("      %zu-point refresh %lld ms\n", w.spectrum()->spectrum()->amplitude.size() * 2,
+                    static_cast<long long>(cost.elapsed()));
+        w.spectrum()->setPoints(8192);
+        // Freezing holds the spectrum as well.
+        w.plot()->setPaused(true);
+        const double held = w.spectrum()->spectrum()->amplitude[50];
+        QTest::qWait(300);
+        CHECK(w.spectrum()->spectrum()->amplitude[50] == held);
+        setColors(true);
+        w.spectrum()->setDecibels(false);
+        auto *view = w.spectrum()->findChildren<QWidget *>(Qt::FindDirectChildrenOnly).last();
+        const double nyquist = w.spectrum()->spectrum()->sampleHz / 2;
+        QTest::mouseMove(view, {int(100 + (view->width() - 114) * tick / 8 / nyquist), view->height() / 2});
+        QTest::qWait(50);
+        w.grab().save(shots + "/spectrum-saw-dark.png");
+        setColors(false);
+        w.spectrum()->setDecibels(true);
+    }
+    w.stop();
+    CHECK(w.exportCsv(shots + "/export.csv", 1.0, 1.5));
+    // Through the menu and dialog, with the suggested file name.
+    QSettings().setValue("exportFolder", shots);
+    QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
+    for (auto *action : w.actions()) {
+        if (!action->text().endsWith(QString::fromUtf8("…")))
+            continue;
+        CHECK(action->isEnabled());
+        QTimer::singleShot(300, [&] {
+            if (auto *d = w.findChild<QFileDialog *>())
+                static_cast<QDialog *>(d)->accept();
+        });
+        const auto files = [&] { return QDir(shots).entryInfoList({"poc-*.csv"}); };
+        for (const auto &f : files())
+            QFile::remove(f.filePath());
+        action->trigger();
+        CHECK(files().size() == 1 && files().first().size() > 10000);
+        std::printf("      %s -> %s, %lld KB\n", qPrintable(action->text()), qPrintable(files().value(0).fileName()),
+                    static_cast<long long>(files().value(0).size() / 1024));
+    }
+    QString why;
+    CHECK(!w.exportCsv("/nonexistent/x.csv", 0, 1, &why) && !why.isEmpty());
+    dock->hide();
+    for (const auto *n : {"g_sine", "g_motor.phase", "g_counter"})
+        w.setPlotted(n, false);
+
+    // The tree: search opens structs, and long arrays load in groups when opened.
+    auto *tree = w.findChild<QTreeView *>();
+    auto *filter = w.findChild<QLineEdit *>();
+    auto *model = w.findChild<VariableModel *>();
+    filter->setText("gains.k");
+    CHECK(tree->model()->rowCount() == 1);
+    CHECK(tree->isExpanded(tree->model()->index(0, 0)));
+    filter->clear();
+    const auto item = [&](const QString &name) { return model->findItems(name).value(0); };
+    CHECK(item("g_history") && item("g_history")->rowCount() == 0 && model->hasChildren(item("g_history")->index()));
+    CHECK(w.setPlotted("g_history[150]", true)); // ticked before it is ever shown
+    model->fetchMore(item("g_history")->index());
+    CHECK(item("g_history")->rowCount() == 3);
+    auto *group = item("g_history")->child(1);
+    CHECK(group->text() == QString::fromUtf8("[100 … 199]"));
+    model->fetchMore(group->index());
+    CHECK(group->rowCount() == 100 && group->child(50)->checkState() == Qt::Checked);
+    group->child(50)->setCheckState(Qt::Unchecked);
+    group->child(51)->setCheckState(Qt::Checked);
+    w.setPlotted("g_motor.axis[1]", true);
+    w.setPlotted("g_motor.phase", true);
+    w.plot()->setSpan(0.05);
+    w.start();
+    QTest::qWait(700);
+    CHECK(w.history().variables().size() == 3 && w.history().variables()[0].name == "g_history[151]");
+    tree->collapseAll();
+    for (const auto *n : {"g_motor", "g_history"})
+        tree->expand(static_cast<VariableFilter *>(tree->model())->mapFromSource(item(n)->index()));
+    QTest::qWait(100);
+    w.grab().save(shots + "/structs.png");
+    w.stop();
+    for (const auto *n : {"g_history[151]", "g_motor.axis[1]", "g_motor.phase"})
+        w.setPlotted(n, false);
+    w.plot()->setSpan(1);
+
+    CHECK(w.setPlotted("g_sine", true));
+    CHECK(w.setPlotted("g_counter", true));
+    w.start();
+    QTest::qWait(3000);
+    std::printf("      %s\n", qPrintable(statusText(w)));
+    const History &h = w.history();
+    CHECK(w.sampleRate() > 5000);
+    CHECK(!statusText(w).contains("not running"));
+
+    bool ordered = true, sineOk = true;
+    double span = 0, ticks = 0;
+    for (uint64_t i = h.begin() + 1; i < h.end(); i++) {
+        ordered &= h.time(i) > h.time(i - 1) && h.value(1, i) >= h.value(1, i - 1);
+        sineOk &= std::abs(h.value(0, i)) <= 1.0;
+    }
+    span = h.time(h.end() - 1) - h.time(h.begin());
+    ticks = h.value(1, h.end() - 1) - h.value(1, h.begin());
+    CHECK(ordered);
+    CHECK(sineOk);
+    std::printf("      counter %.1f ticks/s of target time\n", ticks / span);
+    CHECK(std::abs(ticks / span / 10000 - 1) < 0.01);
+    w.grab().save(shots + "/light.png");
+
+    // Add a variable while running: the others keep their history.
+    const uint64_t before = h.end();
+    CHECK(w.setPlotted("g_tick_hz", true));
+    QTest::qWait(600);
+    CHECK(h.end() > before + 2000);
+    CHECK(!std::isnan(h.value(0, before - 1)) && std::isnan(h.value(2, before - 1)));
+    CHECK(h.value(2, h.end() - 1) == 10000);
+
+    // Freeze: the view holds still while sampling goes on. Then hover.
+    w.plot()->setPaused(true);
+    const uint64_t frozen = h.end();
+    setColors(true);
+    QTest::mouseMove(w.plot(), {w.plot()->width() / 2, w.plot()->height() / 2});
+    QTest::qWait(400);
+    CHECK(h.end() > frozen);
+    w.plot()->setSpan(0.25);
+    w.grab().save(shots + "/dark-hover.png");
+    w.plot()->setPaused(false);
+
+    // Nothing ticked, then something again.
+    for (const char *n : {"g_sine", "g_counter", "g_tick_hz"})
+        w.setPlotted(n, false);
+    QTest::qWait(500);
+    const uint64_t idle = h.end();
+    QTest::qWait(200);
+    CHECK(h.end() == idle);
+    w.setPlotted("g_counter", true);
+    QTest::qWait(500);
+    CHECK(h.end() > idle);
+    CHECK(h.time(h.end() - 1) - h.time(idle - 1) > 0.6); // the gap shows up in the time line
+
+    QElapsedTimer paint;
+    w.setPlotted("g_sine", true);
+    w.plot()->setSpan(30);
+    QTest::qWait(300);
+    paint.start();
+    for (int i = 0; i < 10; i++)
+        w.plot()->grab();
+    std::printf("      paint %.1f ms with %llu samples, memory %ld MB\n", double(paint.elapsed()) / 10,
+                static_cast<unsigned long long>(h.end() - h.begin()), memoryKb() / 1024);
+
+    paint.start();
+    w.stop();
+    CHECK(paint.elapsed() < 200);
+    CHECK(statusText(w).contains("Not connected"));
+    w.start(); // reconnect
+    QTest::qWait(1500);
+    CHECK(h.end() > 5000);
+
+    w.stop();
+    { // another program has the probe
+        probe::CmsisDap other;
+        w.start();
+        QTest::qWait(300);
+        std::printf("      %s\n", qPrintable(statusText(w)));
+        CHECK(statusText(w).contains("claiming the probe"));
+    }
+    w.start(); // and recovers once it is free
+    QTest::qWait(800);
+    CHECK(h.end() > 1000);
+
+    CHECK(w.openElf(argv[2])); // a different program: must warn
+    w.start();
+    QTest::qWait(700);
+    std::printf("      %s\n", qPrintable(statusText(w)));
+    CHECK(statusText(w).contains("not running this ELF"));
+    w.stop();
+    for (int i = 4; i < argc; i++) { // extra ELFs: just open and expand them
+        QElapsedTimer open;
+        open.start();
+        CHECK(w.openElf(argv[i], true));
+        std::printf("      opened in %lld ms, memory %ld MB\n", static_cast<long long>(open.elapsed()), memoryKb() / 1024);
+        filter->setText("st");
+        filter->clear();
+    }
+    std::printf("%d failure(s)\n", failures);
+    return failures != 0;
+}

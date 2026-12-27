@@ -1,0 +1,42 @@
+cmake_minimum_required(VERSION 3.20)
+project(bmdebug CXX)
+
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    set(CMAKE_BUILD_TYPE RelWithDebInfo CACHE STRING "" FORCE)
+endif()
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+add_compile_options(-Wall -Wextra -Wpedantic -Wshadow)
+
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(LIBUSB REQUIRED IMPORTED_TARGET libusb-1.0)
+pkg_check_modules(LIBDW REQUIRED IMPORTED_TARGET libdw libelf)
+find_package(Threads REQUIRED)
+
+# Probe and ELF access. No GUI dependency belongs in here.
+add_library(probe STATIC probe/cmsis_dap.cpp probe/mem_ap.cpp probe/elf_symbols.cpp
+            probe/variables.cpp probe/live_sampler.cpp)
+target_include_directories(probe PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(probe PRIVATE PkgConfig::LIBUSB PkgConfig::LIBDW PUBLIC Threads::Threads)
+
+add_executable(sampler tools/sampler.cpp)
+target_link_libraries(sampler PRIVATE probe)
+
+find_package(Qt6 REQUIRED COMPONENTS Widgets Test)
+qt_standard_project_setup()
+add_library(gui STATIC app/history.cpp app/plot_widget.cpp app/variable_model.cpp app/spectrum.cpp app/csv.cpp
+            app/spectrum_widget.cpp app/main_window.cpp)
+target_include_directories(gui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(gui PUBLIC probe Qt6::Widgets)
+add_executable(bmdebug app/main.cpp)
+target_link_libraries(bmdebug PRIVATE gui)
+
+enable_testing()
+add_executable(unit_test tests/unit_test.cpp)
+target_link_libraries(unit_test PRIVATE gui Qt6::Test)
+add_test(NAME unit COMMAND unit_test)
+# Needs the board running the PoC program, so it is not registered with ctest.
+add_executable(board_test tests/board_test.cpp)
+target_link_libraries(board_test PRIVATE gui Qt6::Test)

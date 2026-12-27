@@ -1,0 +1,87 @@
+# Embedded signal debugger (working title)
+
+- `app/`: the Qt 6 window with live plots.
+- `probe/`: C++ library for CMSIS-DAP v2 over libusb, memory access over SWD, typed
+  variables from an ELF, and a background sampler. No GUI dependency.
+- `tools/sampler.cpp`: command-line sampler that measures the library's speed.
+- `poc/`: the original Python proof of concept and the target firmware.
+
+## Build and run
+
+Needs CMake, a C++20 compiler, Qt 6, libusb and elfutils (libdw).
+
+    cmake -S . -B build -G Ninja && cmake --build build
+    poc/.venv/bin/python poc/host/livepoll.py --seconds 1   # loads and starts the program
+    build/bmdebug poc/firmware/build/poc.elf
+
+Tick variables, then press Start (F5). Scroll to zoom in time, drag to look back, F6 to
+freeze or resume, hover for exact values. The ELF, ticked variables and SWD clock are
+remembered. Right-click a lane to stop plotting it. Up to 8 variables, and the last million samples (about a minute at 17k/s).
+
+The window and the sampler only attach: they do not reset, halt or load anything. Their
+only writes switch on the core's cycle counter, which gives the sample times. After a board
+reset, run `livepoll.py` again (setup is in `poc/README.md`). `build/sampler --help`
+lists the options.
+
+Structs, unions, bit-fields and arrays open up in the tree, and the filter also finds
+members (`gains.kp`). Values that one 32-bit read cannot fetch, such as 64-bit ones, are
+greyed out. Members are read one after another while the core runs, so values in one
+sample can be a few microseconds apart. The filter does not look inside arrays of more
+than 32 elements until you open them.
+
+### Spectrum (F7)
+
+Shows the amplitude spectrum of one plotted variable, over the last 1,024 to 65,536
+samples up to the right-hand edge of the plot. Freeze or drag the plot to analyse an
+earlier moment. Amplitudes are peak values in the variable's own units.
+
+- Samples are interpolated onto an even grid using their cycle-counter times. In the unit
+  tests, amplitude is within 0.02% up to a tenth of the sample rate and 0.5% low at a
+  quarter of it. It gets worse from there to the limit, which is half the sample rate.
+- Nothing filters the signal before it is sampled. Anything faster than half the sample
+  rate folds back and shows up at a wrong, lower frequency. To check a suspicious peak,
+  change the SWD clock or the number of plotted variables: a folded peak usually moves.
+- It never analyses across a gap, such as after pausing or ticking another variable, so
+  it starts again with fewer samples.
+
+### Export
+
+**Export CSV** saves either the visible part of the plot (Ctrl+S) or everything still
+held (Ctrl+Shift+S): `time_s`, then one column per plotted variable. Integers and floats
+read back exactly. A cell is empty where a variable was not being sampled yet.
+
+Not supported yet: following pointers, 64-bit values, enum names, choosing a sample rate or between
+several probes.
+
+## Tests
+
+    ctest --test-dir build                # no hardware needed
+    QT_QPA_PLATFORM=offscreen build/board_test poc/firmware/build/poc.elf OTHER.elf /tmp
+
+The second one drives the window against the board, which must be running the PoC
+program. `OTHER.elf` is any different firmware, to test the wrong-program warning.
+
+## C++ against Python, onboard MCU-Link, 2026-12-28
+
+Two variables plus a cycle-counter timestamp, 3-4 s runs. "Worst" is the longest gap.
+
+| Streaming | Python (pyOCD) | worst | C++ | worst |
+|---|---|---|---|---|
+| 8 MHz SWD | 11,870/s | 0.5 ms | 11,900/s | 0.16 ms |
+| 20 MHz SWD | 13,120/s | 14.3 ms | 18,100/s | 0.12 ms |
+| 20 MHz, `--merge` | - | - | 23,460/s | 0.09 ms |
+
+| One read at a time | Python (pyOCD) | C++ |
+|---|---|---|
+| 8 MHz SWD | 3,970/s | 8,000/s |
+| 20 MHz SWD | 4,250/s | 11,020/s |
+| Paced at 1 kHz, 1-99% interval | 981-1022 us (8 MHz) | 997-1003 us (20 MHz) |
+
+- The ceiling above 8 MHz was the Python host. At 8 MHz both send the same packets and
+  SWD is the limit, so streaming speed is equal.
+- 20 s of streaming at 20 MHz caught every value of the 10 kHz counter.
+- `--merge` reads variables that sit next to each other with one address write.
+- Pacing at 4 kHz missed 2 of 12,000 slots, with a worst gap of 1.05 ms: ordinary desktop
+  scheduling. Streaming does not depend on wake-up times in the same way.
+- Clock speeds are what was requested; the real SWD clock was not measured. 25 MHz also
+  worked here, but that is over on-board traces, not a cable.

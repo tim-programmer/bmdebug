@@ -1,0 +1,164 @@
+#include "probe/mem_ap.h"
+
+#include <chrono>
+#include <cstdio>
+#include <stdexcept>
+#include <string>
+#include <thread>
+
+namespace probe {
+namespace {
+
+// DAP_Transfer request bits: 0 = AP, 1 = read, 2-3 = register address bits A2-A3.
+constexpr uint8_t kAp = 1, kRead = 2;
+constexpr uint8_t DP_ABORT = 0x0, DP_DPIDR = 0x0, DP_CTRL_STAT = 0x4, DP_SELECT = 0x8;
+constexpr uint8_t AP_CSW = kAp | 0x0, AP_TAR = kAp | 0x4, AP_DRW = kAp | 0xC, AP_IDR = kAp | 0xC;
+constexpr uint8_t kTransfer = 0x05;
+
+void put32(Bytes &b, uint32_t v)
+{
+    for (int i = 0; i < 4; i++)
+        b.push_back(uint8_t(v >> (8 * i)));
+}
+
+uint32_t get32(const uint8_t *p)
+{
+    return p[0] | uint32_t(p[1]) << 8 | uint32_t(p[2]) << 16 | uint32_t(p[3]) << 24;
+}
+
+void checkTransfer(std::span<const uint8_t> r, size_t transfers, size_t words)
+{
+    if (r.size() < 3 || r[0] != kTransfer)
+        throw std::runtime_error("malformed DAP_Transfer response");
+    if (r[2] != 1) {
+        const uint8_t ack = r[2] & 7;
+        throw std::runtime_error("SWD transfer " + std::to_string(r[1]) + " of " + std::to_string(transfers) +
+                                 " failed: " + (r[2] & 8 ? "protocol error" : ack == 2 ? "WAIT"
+                                                : ack == 4 ? "FAULT" : "no answer from target"));
+    }
+    if (r[1] != transfers || r.size() < 3 + 4 * words)
+        throw std::runtime_error("short DAP_Transfer response");
+}
+
+} // namespace
+
+MemAp::MemAp(CmsisDap &dap, uint32_t clockHz, uint8_t ap) : m_dap(dap)
+{
+    const uint8_t connect[] = {0x02, 1}; // SWD
+    if (m_dap.command(connect)[1] != 1)
+        throw std::runtime_error("probe could not switch to SWD");
+    m_dap.setClock(clockHz);
+    // Idle cycles change throughput by a few percent, and the best count depends on the clock.
+    // 2 is what pyOCD uses, and on the MCU-Link was the fastest tried at 8 MHz.
+    const uint8_t config[] = {0x04, 2, 100, 0, 0, 0}; // 2 idle cycles, 100 WAIT retries
+    m_dap.commandOk(config);
+    const uint8_t swd[] = {0x13, 0}; // 1-cycle turnaround
+    m_dap.commandOk(swd);
+
+    // Line reset, JTAG-to-SWD select, line reset, idle.
+    const uint8_t sequence[] = {0x12, 136, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x9E, 0xE7,
+                                0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00};
+    m_dap.commandOk(sequence);
+
+    m_dpIdr = readReg(DP_DPIDR);
+    writeReg(DP_ABORT, 0x1E); // clear sticky errors
+    writeReg(DP_SELECT, 0);
+    writeReg(DP_CTRL_STAT, 0x50000000); // request debug and system power
+    for (int i = 0; (readReg(DP_CTRL_STAT) & 0xA0000000) != 0xA0000000; i++) {
+        if (i == 100)
+            throw std::runtime_error("debug port did not power up");
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+
+    writeReg(DP_SELECT, uint32_t(ap) << 24 | 0xF0);
+    m_apIdr = readReg(AP_IDR);
+    if (((m_apIdr >> 13) & 0xF) != 8) {
+        char text[80];
+        std::snprintf(text, sizeof text, "access port %u is not a memory port (IDR 0x%08x)", ap, m_apIdr);
+        throw std::runtime_error(text);
+    }
+    writeReg(DP_SELECT, uint32_t(ap) << 24);
+    writeReg(AP_CSW, 0x23000052); // privileged data access, 32-bit, auto-increment
+}
+
+MemAp::~MemAp()
+{
+    try {
+        const uint8_t disconnect[] = {0x03};
+        m_dap.commandOk(disconnect);
+    } catch (...) { // nothing useful to do while tearing down
+    }
+}
+
+uint32_t MemAp::readReg(uint8_t reg)
+{
+    const uint8_t r[] = {kTransfer, 0, 1, uint8_t(reg | kRead)};
+    const Bytes reply = m_dap.command(r);
+    checkTransfer(reply, 1, 1);
+    return get32(&reply[3]);
+}
+
+void MemAp::writeReg(uint8_t reg, uint32_t value)
+{
+    Bytes r{kTransfer, 0, 1, reg};
+    put32(r, value);
+    checkTransfer(m_dap.command(r), 1, 0);
+}
+
+uint32_t MemAp::read32(uint32_t addr)
+{
+    std::vector<uint32_t> out;
+    const ReadPlan p = plan({&addr, 1}, 1, false);
+    decode(p, m_dap.command(p.request), out);
+    return out[0];
+}
+
+void MemAp::write32(uint32_t addr, uint32_t value)
+{
+    Bytes r{kTransfer, 0, 3, AP_TAR};
+    put32(r, addr);
+    r.push_back(AP_DRW);
+    put32(r, value);
+    r.push_back(DP_CTRL_STAT | kRead); // writes are posted: this read surfaces a fault
+    checkTransfer(m_dap.command(r), 3, 1);
+}
+
+MemAp::ReadPlan MemAp::plan(std::span<const uint32_t> addrs, size_t maxSamples, bool merge) const
+{
+    Bytes one;
+    size_t transfers = 0;
+    for (size_t i = 0; i < addrs.size(); i++) {
+        if (addrs[i] & 3)
+            throw std::invalid_argument("addresses must be 32-bit aligned");
+        // TAR auto-increment is only guaranteed within a 1 KB block.
+        if (!merge || i == 0 || addrs[i] != addrs[i - 1] + 4 || (addrs[i] & 0x3FF) == 0) {
+            one.push_back(AP_TAR);
+            put32(one, addrs[i]);
+            transfers++;
+        }
+        one.push_back(AP_DRW | kRead);
+        transfers++;
+    }
+    // Stay below a full packet, so a transfer never needs a zero-length packet to end it.
+    const size_t room = m_dap.packetSize() - 1 - 3;
+    size_t fit = std::min({room / one.size(), room / (4 * addrs.size()), 255 / transfers});
+    if (maxSamples)
+        fit = std::min(fit, maxSamples);
+    if (fit == 0)
+        throw std::invalid_argument("too many variables for one probe packet");
+
+    ReadPlan p{{kTransfer, 0, uint8_t(fit * transfers)}, addrs.size(), fit};
+    for (size_t i = 0; i < fit; i++)
+        p.request.insert(p.request.end(), one.begin(), one.end());
+    return p;
+}
+
+void MemAp::decode(const ReadPlan &plan, std::span<const uint8_t> response, std::vector<uint32_t> &out)
+{
+    const size_t words = plan.words * plan.samples;
+    checkTransfer(response, plan.request[2], words);
+    for (size_t i = 0; i < words; i++)
+        out.push_back(get32(&response[3 + 4 * i]));
+}
+
+} // namespace probe

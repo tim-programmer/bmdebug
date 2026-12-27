@@ -1,0 +1,32 @@
+#include "app/main_window.h"
+
+#include <QApplication>
+#include <QCommandLineParser>
+#include <QSettings>
+
+int main(int argc, char **argv)
+{
+    QApplication app(argc, argv);
+    QApplication::setApplicationName(QStringLiteral("bmdebug"));
+    QApplication::setOrganizationName(QStringLiteral("bmdebug"));
+    QApplication::setDesktopFileName(QStringLiteral("bmdebug"));
+
+    QCommandLineParser args;
+    args.setApplicationDescription(QStringLiteral("Live plots of Cortex-M variables over CMSIS-DAP."));
+    args.addHelpOption();
+    args.addPositionalArgument(QStringLiteral("elf"), QStringLiteral("Firmware ELF. Default: the last one used."),
+                               QStringLiteral("[elf]"));
+    args.process(app);
+
+    MainWindow window;
+    const QSettings settings;
+    const QString last = settings.value(QStringLiteral("elf")).toString();
+    const QStringList plotted = settings.value(QStringLiteral("plotted")).toStringList();
+    window.show();
+    const bool opened = !args.positionalArguments().isEmpty() ? window.openElf(args.positionalArguments().first())
+                                                              : !last.isEmpty() && window.openElf(last, true);
+    if (opened)
+        for (const auto &name : plotted)
+            window.setPlotted(name, true);
+    return app.exec();
+}
