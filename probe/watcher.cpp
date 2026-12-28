@@ -47,12 +47,23 @@ std::vector<uint32_t> Watcher::next(size_t limit)
     const size_t at = std::accumulate(m_flying.begin(), m_flying.end(), m_values.size());
     if (at >= m_words.size() || limit == 0)
         return {};
-    size_t n = std::min(limit, m_words.size() - at);
+    // Words that follow each other tend to belong together, so such a run is only split if it
+    // is too long by itself.
+    size_t n = 0, cost = 0;
+    while (at + n < m_words.size()) {
+        size_t run = 1;
+        while (at + n + run < m_words.size() && m_words[at + n + run] == m_words[at + n] + 4 * run)
+            run++;
+        if (cost + run + 1 > limit) {
+            if (n == 0)
+                n = std::clamp<size_t>(limit - 1, 1, run);
+            break;
+        }
+        n += run;
+        cost += run + 1;
+    }
     if (at < m_single)
         n = 1;
-    // Keep the halves of an aligned 64-bit value together, as far as possible.
-    if (n > 1 && at + n < m_words.size() && m_words[at + n] % 8 == 4 && m_words[at + n - 1] + 4 == m_words[at + n])
-        n--;
     m_flying.push_back(n);
     const auto first = m_words.begin() + ptrdiff_t(at);
     return {first, first + ptrdiff_t(n)};
@@ -97,7 +108,7 @@ void Watcher::finish(Memory &memory)
 {
     dropped();
     for (;;) {
-        const auto words = next(64);
+        const auto words = next(128);
         if (words.empty())
             return;
         std::vector<Memory::Op> ops;

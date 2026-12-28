@@ -41,7 +41,8 @@ def read_elf(path):
 def load_and_run(target, core, segments, entry):
     """Put the program in SRAM and start it. Flash is not touched."""
     for addr, data in segments:
-        if not 0x20000000 <= addr < 0x20068000:
+        # The secure alias, 0x10000000 higher, is the same memory.
+        if not (0x20000000 <= addr < 0x20068000 or 0x30000000 <= addr < 0x30068000):
             sys.exit(f"refusing to load a segment at {addr:#x}: not in SRAM")
     target.reset_and_halt()
     for addr, data in segments:

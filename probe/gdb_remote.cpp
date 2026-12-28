@@ -340,7 +340,7 @@ std::vector<uint32_t> GdbRemote::batch(std::span<const Op> ops)
 void GdbRemote::repeat(std::span<const uint32_t> addrs,
                        const std::function<bool(std::span<const uint32_t>)> &onSamples, bool prompt, Errands *errands)
 {
-    constexpr size_t kErrand = 16; // words: here a round trip costs far more than its length
+    constexpr size_t kErrand = 32; // transfers: here a round trip costs far more than its length
     std::vector<Op> ops; // a few samples at a time, to keep the server busy
     for (int i = 0; i < (prompt ? 1 : 4); i++)
         for (const uint32_t a : addrs)

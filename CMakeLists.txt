@@ -17,7 +17,7 @@ find_package(Threads REQUIRED)
 
 # Probe and ELF access. No GUI dependency belongs in here.
 add_library(probe STATIC probe/cmsis_dap.cpp probe/mem_ap.cpp probe/elf_symbols.cpp
-            probe/variables.cpp probe/values.cpp probe/watcher.cpp probe/live_sampler.cpp probe/stream.cpp
+            probe/variables.cpp probe/values.cpp probe/watcher.cpp probe/rtos.cpp probe/freertos.cpp probe/live_sampler.cpp probe/stream.cpp
             probe/core_debug.cpp probe/gdb_server.cpp probe/gdb_remote.cpp probe/swd_bits.cpp
             probe/jlink.cpp probe/connection.cpp probe/source_lines.cpp)
 target_include_directories(probe PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
@@ -35,7 +35,7 @@ target_link_libraries(sampler PRIVATE probe)
 
 find_package(Qt6 REQUIRED COMPONENTS Widgets Test)
 qt_standard_project_setup()
-add_library(gui STATIC app/history.cpp app/plot_widget.cpp app/variable_model.cpp app/variable_panel.cpp app/spectrum.cpp app/csv.cpp
+add_library(gui STATIC app/history.cpp app/plot_widget.cpp app/variable_model.cpp app/variable_panel.cpp app/task_panel.cpp app/spectrum.cpp app/csv.cpp
             app/spectrum_widget.cpp app/main_window.cpp app/mi.cpp app/gdb_session.cpp app/source_view.cpp
             app/debugger.cpp)
 target_include_directories(gui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
@@ -67,3 +67,6 @@ target_link_libraries(debug_test PRIVATE gui Qt6::Test)
 # Values in the variable tree and the watch list. Needs the board.
 add_executable(value_test tests/value_test.cpp)
 target_link_libraries(value_test PRIVATE gui Qt6::Test)
+# The tasks of an RTOS. Needs the board running poc/rtos.
+add_executable(rtos_test tests/rtos_test.cpp)
+target_link_libraries(rtos_test PRIVATE gui Qt6::Test)

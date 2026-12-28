@@ -4,6 +4,7 @@
 #include "app/plot_widget.h"
 #include "app/spectrum_widget.h"
 #include "app/variable_model.h"
+#include "app/task_panel.h"
 #include "app/variable_panel.h"
 #include "probe/jlink.h"
 
@@ -99,6 +100,14 @@ MainWindow::MainWindow()
     spectrumDock->hide();
     connect(m_plot, &PlotWidget::viewMoved, this, [this] { m_spectrum->refresh(m_plot->viewEnd(), true); });
 
+    m_tasks = new TaskPanel;
+    m_tasksDock = new QDockWidget(tr("Tasks"));
+    m_tasksDock->setObjectName(QStringLiteral("tasks"));
+    m_tasksDock->setWidget(m_tasks);
+    addDockWidget(Qt::BottomDockWidgetArea, m_tasksDock);
+    m_tasksDock->hide();
+    m_tasksDock->toggleViewAction()->setVisible(false);
+
     // Source debugger.
     m_debugger = new Debugger(this);
     const auto addDock = [&](const QString &title, const char *name, QWidget *widget, Qt::DockWidgetArea area) {
@@ -183,6 +192,15 @@ MainWindow::MainWindow()
     spectrum->setShortcut(Qt::Key_F7);
     spectrum->setToolTip(tr("Show the frequency spectrum of a plotted variable (F7)"));
     bar->addAction(spectrum);
+    auto *tasks = m_tasksDock->toggleViewAction();
+    tasks->setIcon(QIcon::fromTheme(QStringLiteral("view-list-details"), style()->standardIcon(QStyle::SP_FileDialogDetailedView)));
+    tasks->setToolTip(tr("Show the tasks of the program's RTOS"));
+    bar->addAction(tasks);
+    // Remember it when the user closes the panel, but not when a program without an RTOS does.
+    connect(tasks, &QAction::toggled, this, [this](bool on) {
+        if (m_rtos && isVisible())
+            QSettings().setValue(QStringLiteral("showTasks"), on);
+    });
     m_sourceAction = bar->addAction(QIcon::fromTheme(QStringLiteral("format-text-code"), QIcon::fromTheme(QStringLiteral("text-x-csrc"))),
                                     tr("Source"));
     m_sourceAction->setCheckable(true);
@@ -308,6 +326,7 @@ MainWindow::MainWindow()
     resize(1200, 720);
     restoreGeometry(settings.value(QStringLiteral("geometry")).toByteArray());
     restoreState(settings.value(QStringLiteral("windowState")).toByteArray(), kLayout);
+    m_tasksDock->hide(); // until a program has tasks
 
     for (const auto *d : m_sourceDocks)
         if (!d->isHidden()) {
@@ -357,7 +376,17 @@ bool MainWindow::openElf(const QString &path, bool quiet)
     QStringList plotted; // carry the selection over to a rebuilt ELF
     for (const auto &v : m_selected)
         plotted << QString::fromStdString(v.name);
+    m_rtos.reset();
+    m_tasksAsked = false;
     m_program = std::move(program);
+    auto rtos = probe::findRtos(m_program);
+    m_tasks->clear();
+    m_tasksDock->toggleViewAction()->setVisible(rtos != nullptr);
+    m_tasksDock->setVisible(rtos && QSettings().value(QStringLiteral("showTasks"), true).toBool());
+    m_rtos = std::move(rtos);
+    if (!m_rtos)
+        if (const auto kernel = probe::rtosInSymbols(path.toStdString()); !kernel.empty())
+            statusBar()->showMessage(tr("Compile the source files of %1 with -g to see its tasks.").arg(QString::fromStdString(kernel)), 15000);
     m_elfPath = QFileInfo(path).absoluteFilePath();
     m_lines = std::make_unique<probe::SourceLines>(path.toStdString());
     m_placePc = 1;
@@ -567,22 +596,37 @@ void MainWindow::saveDisplay()
 // Reads what is in view a few times a second.
 void MainWindow::updateValues(const probe::LiveSampler::Status &status)
 {
-    constexpr int kEveryMs = 200;
+    constexpr int kEveryMs = 200, kTasksEveryMs = 500;
     const bool live = status.state == State::Running &&
                       (status.liveReads || status.core == probe::RunControl::State::Halted);
     for (auto *panel : {m_variables, m_watch})
         panel->setLive(live);
+    m_tasks->setLive(live);
     if (!live)
         return;
     auto &watcher = m_sampler.watcher();
-    if (const auto snapshot = watcher.take())
+    if (const auto snapshot = watcher.take()) {
         for (auto *panel : {m_variables, m_watch})
             panel->showValues(*snapshot);
-    if (watcher.busy() || (m_valueTimer.isValid() && m_valueTimer.elapsed() < kEveryMs))
+        if (m_rtos && m_tasksAsked) {
+            m_rtos->update(*snapshot);
+            m_tasks->show(*m_rtos);
+        }
+    }
+    // Tasks are found by way of others, over a few rounds.
+    const bool showTasks = m_rtos && m_tasks->isVisible();
+    const bool searching = showTasks && m_rtos->started() && !m_rtos->complete();
+    if (watcher.busy() || (m_valueTimer.isValid() && m_valueTimer.elapsed() < (searching ? kEveryMs / 4 : kEveryMs)))
         return;
     std::vector<uint32_t> words;
     for (auto *panel : {m_variables, m_watch})
         panel->addWords(words);
+    // Tasks take many more words, so ask for them less often.
+    m_tasksAsked = showTasks && (searching || !m_tasksTimer.isValid() || m_tasksTimer.elapsed() >= kTasksEveryMs);
+    if (m_tasksAsked) {
+        m_rtos->addWords(words);
+        m_tasksTimer.start();
+    }
     watcher.request(std::move(words));
     m_valueTimer.start();
 }
@@ -671,6 +715,9 @@ void MainWindow::start()
         statusBar()->showMessage(tr("Open the firmware's ELF first."), 5000);
         return;
     }
+    if (m_rtos)
+        m_rtos->clear();
+    m_tasksTimer.invalidate();
     probe::LiveSampler::Config config;
     config.endpoint.kind = probe::Endpoint::Kind(m_kind->currentData().toInt());
     config.endpoint.swdHz = m_clock->currentData().toUInt();

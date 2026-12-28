@@ -171,6 +171,12 @@ public:
         const char *name = plainName(type);
         if (dwarf_peel_type(&type, &type) != 0)
             return add({});
+        return idOf(type, name);
+    }
+
+    // `type` itself, without typedefs or qualifiers, by the name it goes by.
+    int idOf(Dwarf_Die type, const char *name)
+    {
         const auto key = std::pair(dwarf_dieoffset(&type), std::string(name ? name : ""));
         if (const auto it = m_known.find(key); it != m_known.end())
             return it->second;
@@ -446,10 +452,22 @@ std::optional<uint32_t> fixedAddress(Dwarf_Die *die)
     Dwarf_Attribute attr;
     Dwarf_Op *ops;
     size_t count;
-    if (dwarf_getlocation(dwarf_attr(die, DW_AT_location, &attr), &ops, &count) != 0 || count != 1 ||
-        ops[0].atom != DW_OP_addr)
+    if (dwarf_getlocation(dwarf_attr(die, DW_AT_location, &attr), &ops, &count) != 0 || count < 1 || count > 2)
         return std::nullopt;
-    return uint32_t(ops[0].number);
+    Dwarf_Addr address = ops[0].number;
+    if (ops[0].atom == DW_OP_addrx || ops[0].atom == DW_OP_GNU_addr_index) { // clang, with DWARF 5
+        Dwarf_Attribute indexed;
+        if (dwarf_getlocation_attr(&attr, &ops[0], &indexed) != 0 || dwarf_formaddr(&indexed, &address) != 0)
+            return std::nullopt;
+    } else if (ops[0].atom != DW_OP_addr) {
+        return std::nullopt;
+    }
+    if (count == 2) { // one of several statics that clang has merged
+        if (ops[1].atom != DW_OP_plus_uconst)
+            return std::nullopt;
+        address += ops[1].number;
+    }
+    return uint32_t(address);
 }
 
 using Found = std::map<std::pair<std::string, uint32_t>, int>;
@@ -479,6 +497,20 @@ void visit(Dwarf_Die *parent, const std::string &scope, TypeReader &types, Found
         default:
             break;
         }
+    } while (dwarf_siblingof(&die, &die) == 0);
+}
+
+void findKernelTypes(Dwarf_Die *unit, TypeReader &types, std::map<std::string, int> &found)
+{
+    static const std::string_view names[] = {"tskTaskControlBlock", "QueueDefinition", "EventGroupDef_t"};
+    Dwarf_Die die;
+    if (dwarf_child(unit, &die) != 0)
+        return;
+    do {
+        const char *name = dwarf_tag(&die) == DW_TAG_structure_type ? dwarf_diename(&die) : nullptr;
+        if (name && !dwarf_hasattr(&die, DW_AT_declaration) && !found.contains(name) &&
+            std::find(std::begin(names), std::end(names), name) != std::end(names))
+            found.emplace(name, types.idOf(die, name));
     } while (dwarf_siblingof(&die, &die) == 0);
 }
 
@@ -537,8 +569,10 @@ Program readProgram(const std::string &path)
         Dwarf_Die die;
         uint8_t unitType;
         while (dwarf_get_units(dwarf.get(), cu, &cu, nullptr, &unitType, &die, nullptr) == 0)
-            if (unitType == DW_UT_compile || unitType == DW_UT_partial)
+            if (unitType == DW_UT_compile || unitType == DW_UT_partial) {
                 visit(&die, "", types, found);
+                findKernelTypes(&die, types, program.kernelTypes);
+            }
     }
     program.typed = !found.empty();
     for (const auto &[key, type] : found)

@@ -28,8 +28,9 @@ public:
     class Errands {
     public:
         virtual ~Errands() = default;
-        // The next few words, at most `limit`, or none. May be called again before the
-        // outcome is known. Outcomes come in the same order.
+        // The next few words, in ascending order, or none. May be called again before the
+        // outcome is known. Outcomes come in the same order. A word costs one transfer if it
+        // follows on from the last one, and otherwise two; `limit` is for their sum.
         virtual std::vector<uint32_t> next(size_t limit) = 0;
         virtual void done(std::span<const uint32_t> values) = 0;
         virtual void failed() = 0;  // one of the words cannot be read; later ones were not

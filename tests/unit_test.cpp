@@ -3,6 +3,7 @@
 #include "app/history.h"
 #include "app/spectrum.h"
 #include "probe/rsp.h"
+#include "probe/rtos.h"
 #include "probe/stream.h"
 #include "probe/values.h"
 #include "probe/variables.h"
@@ -12,12 +13,53 @@
 #include <QElapsedTimer>
 #include <QTest>
 #include <cmath>
+#include <cstring>
 #include <functional>
+#include <map>
 #include <numbers>
+#include <random>
 
 using probe::decodeWord;
 using probe::Type;
 using probe::Variable;
+
+// Memory of a program with a kernel, written by path.
+struct Target {
+    const probe::Program &p;
+    std::map<uint32_t, uint32_t> memory;
+    uint32_t at(const std::string &path) const
+    {
+        const auto n = p.node(path);
+        if (!n)
+            qFatal("no %s", path.c_str());
+        return n->address;
+    }
+    void set(const std::string &path, uint32_t value) { memory[at(path)] = value; }
+    // Puts these tasks in the list, and nothing else.
+    void list(const std::string &name, const std::vector<int> &tasks, const char *item = "xStateListItem")
+    {
+        std::vector<uint32_t> ring{at(name + ".xListEnd")};
+        for (const int t : tasks)
+            ring.push_back(at("tcb[" + std::to_string(t) + "]." + item));
+        for (size_t i = 0; i < ring.size(); i++) {
+            memory[ring[i] + 4] = ring[(i + 1) % ring.size()];
+            memory[ring[i] + 8] = ring[(i + ring.size() - 1) % ring.size()];
+            if (i > 0)
+                memory[ring[i] + 16] = at(name);
+        }
+    }
+    void round(probe::Rtos &rtos) const
+    {
+        std::vector<uint32_t> words, values;
+        rtos.addWords(words);
+        std::sort(words.begin(), words.end());
+        words.erase(std::unique(words.begin(), words.end()), words.end());
+        for (const uint32_t w : words)
+            values.push_back(memory.contains(w) ? memory.at(w) : 0);
+        const std::vector<bool> ok(words.size(), true);
+        rtos.update({std::move(words), std::move(values), ok});
+    }
+};
 
 class UnitTest : public QObject {
     Q_OBJECT
@@ -191,6 +233,120 @@ private slots:
         const auto mode = p.node("rust::MODE");
         QVERIFY(mode);
         QCOMPARE(probe::choices(p, *mode), (std::vector<std::string>{"Off", "Slow", "Fast"}));
+    }
+
+    void tasks()
+    {
+        using State = probe::RtosTask::State;
+        const auto p = probe::readProgram(TEST_DATA "/kernel.elf"); // by clang, unlike the other programs
+        const auto rtos = probe::findRtos(p);
+        QVERIFY(rtos != nullptr);
+        QCOMPARE(probe::rtosInSymbols(TEST_DATA "/kernel.elf"), "FreeRTOS");
+        QVERIFY(!probe::findRtos(probe::readProgram(TEST_DATA "/rust.elf")));
+        Target t{p, {}};
+        const char *const names[] = {"IDLE", "main", "late", "off"};
+        for (int i = 0; i < 4; i++) {
+            const std::string tcb = "tcb[" + std::to_string(i) + "]", stack = "stack[" + std::to_string(i) + "]";
+            const uint32_t from = t.at(stack);
+            t.set(tcb + ".pxStack", from);
+            t.set(tcb + ".pxTopOfStack", from + 256 - 40);
+            for (uint32_t a = 0; a < 256; a += 4)
+                t.memory[from + a] = a < 256 - 80 ? 0xA5A5A5A5 : a;
+            for (const char *item : {".xStateListItem", ".xEventListItem"})
+                t.memory[t.at(tcb + item) + 12] = t.at(tcb);
+            uint32_t name[2] = {};
+            std::memcpy(name, names[i], strlen(names[i]));
+            t.memory[t.at(tcb + ".pcTaskName")] = name[0];
+            t.memory[t.at(tcb + ".pcTaskName") + 4] = name[1];
+        }
+        t.set("tcb[1].uxPriority", 2);
+        t.set("tcb[1].uxBasePriority", 1);
+        t.memory[t.at("stack[1]") + 40] = 7; // used once, with a gap after it that never was
+        for (const char *list : {"pxReadyTasksLists[1]", "pxReadyTasksLists[2]"})
+            t.list(list, {});
+        t.list("pxReadyTasksLists[0]", {0});
+        t.list("xDelayedTaskList1", {1});
+        t.list("xDelayedTaskList2", {2}); // woken only after the tick count has wrapped
+        t.list("xSuspendedTaskList", {3});
+        t.set("pxDelayedTaskList", t.at("xDelayedTaskList1"));
+        t.set("pxCurrentTCB", t.at("tcb[0]"));
+        t.set("uxCurrentNumberOfTasks", 4);
+        t.set("xTickCount", 0xFFFFFF00);
+        t.set("tcb[1].xStateListItem.xItemValue", 0xFFFFFF10);
+        t.set("tcb[2].xStateListItem.xItemValue", 0x20);
+
+        t.round(*rtos);
+        QVERIFY(!rtos->started() && rtos->tasks().empty());
+        t.set("xSchedulerRunning", 1);
+        for (int i = 0; i < 12; i++)
+            t.round(*rtos);
+        QVERIFY(rtos->started() && rtos->complete());
+        QCOMPARE(rtos->tasks().size(), size_t(4));
+        const auto &idle = rtos->tasks()[0], &main = rtos->tasks()[1], &late = rtos->tasks()[2], &off = rtos->tasks()[3];
+        QVERIFY(idle.name == "IDLE" && idle.state == State::Running && !idle.stackUsed && idle.stackPeak == 80u);
+        QVERIFY(main.state == State::Blocked && main.waitingFor == "delay" && main.ticksLeft == 0x10u);
+        QVERIFY(main.priority == 2 && main.basePriority == 1 && main.stackSize == 256u && main.stackUsed == 40u);
+        QCOMPARE(main.stackPeak.value_or(0), 256u - 40u); // in spite of the gap
+        QCOMPARE(late.ticksLeft.value_or(0), 0x120u);
+        QVERIFY(off.state == State::Suspended && off.waitingFor.empty() && !off.ticksLeft);
+
+        // More stack gets used, and a notification is waited for. One task is gone.
+        t.memory[t.at("stack[3]") + 256 - 84] = 1;
+        t.memory[t.at("tcb[3].ucNotifyState")] = 1;
+        t.list("xDelayedTaskList2", {});
+        t.set("tcb[2].xStateListItem.pvOwner", 0);
+        t.set("uxCurrentNumberOfTasks", 3);
+        for (int i = 0; i < 3; i++)
+            t.round(*rtos);
+        QCOMPARE(rtos->tasks().size(), size_t(3));
+        QVERIFY(rtos->tasks()[2].state == State::Blocked && rtos->tasks()[2].waitingFor == "notification");
+        QCOMPARE(rtos->tasks()[2].stackPeak.value_or(0), 84u);
+
+        // The tick count wraps, and the lists change places. This is not a reset.
+        t.list("xDelayedTaskList1", {});
+        t.list("xDelayedTaskList2", {1});
+        t.set("pxDelayedTaskList", t.at("xDelayedTaskList2"));
+        t.set("xTickCount", 5);
+        t.set("tcb[1].xStateListItem.xItemValue", 25);
+        for (int i = 0; i < 3; i++)
+            t.round(*rtos);
+        QCOMPARE(rtos->tasks()[1].ticksLeft.value_or(0), 20u);
+    }
+
+    // Bad pointers must not lead it astray, or to addresses outside memory.
+    void damagedTasks()
+    {
+        const auto p = probe::readProgram(TEST_DATA "/kernel.elf");
+        const auto rtos = probe::findRtos(p);
+        QVERIFY(rtos != nullptr);
+        std::mt19937 random(1);
+        for (int run = 0; run < 300; run++) {
+            Target t{p, {}};
+            const uint32_t bases[] = {t.at("tcb"), t.at("stack"), t.at("pxReadyTasksLists"), 0, 0xE000E000, 0x40000000, 0xFFFFFFF0, 0x20000000};
+            for (const char *root : {"tcb", "pxReadyTasksLists", "xDelayedTaskList1", "xDelayedTaskList2", "xSuspendedTaskList"})
+                for (uint32_t i = 0; i < p.types[size_t(p.node(root)->type)].size; i += 4)
+                    t.memory[t.at(root) + i] = bases[random() % 8] + 4 * (random() % 90);
+            for (int i = 0; i < 4; i++) // some of them are nearly right
+                for (const char *item : {".xStateListItem", ".xEventListItem"}) {
+                    const std::string tcb = "tcb[" + std::to_string(i) + "]";
+                    t.set(tcb + item + ".pvOwner", t.at(tcb));
+                    t.set(tcb + ".uxPriority", random() % 4);
+                    if (random() % 2)
+                        t.set(tcb + ".xStateListItem.pxContainer", t.at("xDelayedTaskList1"));
+                }
+            t.set("pxCurrentTCB", t.at("tcb[" + std::to_string(random() % 4) + "]"));
+            t.set("xSchedulerRunning", 1);
+            t.set("uxCurrentNumberOfTasks", 4);
+            t.set("xTickCount", random());
+            for (int i = 0; i < 10; i++) {
+                std::vector<uint32_t> words;
+                rtos->addWords(words);
+                QVERIFY(words.size() < 20000);
+                for (const uint32_t w : words)
+                    QVERIFY(w % 4 == 0 && w >= 0x100 && w < 0xA0001000 && !(w >= 0x40001000 && w < 0x5FFFF000));
+                t.round(*rtos);
+            }
+        }
     }
 
     void watching()

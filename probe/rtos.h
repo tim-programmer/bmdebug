@@ -1,0 +1,59 @@
+// The tasks of whatever RTOS the target runs.
+#pragma once
+#include "probe/values.h"
+#include "probe/variables.h"
+
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace probe {
+
+struct RtosTask {
+    enum class State { Running, Ready, Blocked, Suspended, Deleted };
+    uint32_t id = 0; // address of its control block
+    std::string name;
+    State state = State::Ready;
+    uint32_t priority = 0, basePriority = 0; // they differ while it has inherited one
+    std::string waitingFor;                  // empty if it does not wait
+    std::optional<uint32_t> ticksLeft;       // until it stops waiting
+    std::optional<uint32_t> stackSize;       // bytes
+    std::optional<uint32_t> stackUsed;       // when it last stopped running
+    std::optional<uint32_t> stackPeak;       // the most it ever used
+};
+
+// Knows one kernel. Works in rounds: read the words it asks for, then hand them over. It
+// never needs all of them to be from the same moment, so the core can keep running.
+class Rtos {
+public:
+    virtual ~Rtos() = default;
+    virtual std::string name() const = 0;
+    virtual void addWords(std::vector<uint32_t> &words) const = 0;
+    virtual void update(const Snapshot &snapshot) = 0;
+    // Forgets what it has found, for instance because the target was reset.
+    virtual void clear() = 0;
+
+    const std::vector<RtosTask> &tasks() const { return m_tasks; }
+    bool started() const { return m_started; }  // whether the scheduler runs
+    bool complete() const { return m_complete; } // whether these are all the tasks
+    uint32_t ticks() const { return m_ticks; }
+    // What to change in the program to see more.
+    const std::vector<std::string> &hints() const { return m_hints; }
+
+protected:
+    std::vector<RtosTask> m_tasks; // in order of `id`
+    std::vector<std::string> m_hints;
+    bool m_started = false, m_complete = false;
+    uint32_t m_ticks = 0;
+};
+
+// Null if the program has no kernel that is known here. `program` must outlive the result.
+std::unique_ptr<Rtos> findRtos(const Program &program);
+// The name of a kernel that the ELF contains, going by its symbols alone. Without the
+// kernel's debug information, findRtos() cannot make sense of its tasks.
+std::string rtosInSymbols(const std::string &elfPath);
+std::unique_ptr<Rtos> findFreeRtos(const Program &program);
+
+} // namespace probe

@@ -1,6 +1,7 @@
 // Typed variables from an ELF's debug info.
 #pragma once
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -91,6 +92,7 @@ struct Program {
     uint32_t codeAddress = 0;
     std::vector<uint32_t> code;
     std::vector<Segment> segments; // memory that the program occupies
+    std::map<std::string, int> kernelTypes; // structs that an RTOS only has pointers to, if any
 
     uint32_t childCount(const Node &node) const;
     Node child(const Node &node, uint32_t index) const;

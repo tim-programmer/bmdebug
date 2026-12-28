@@ -1,0 +1,235 @@
+// The tasks of a real FreeRTOS, against the board running poc/rtos. First without a window.
+// Usage: rtos_test RTOS_ELF SCREENSHOT_DIR [minimal]
+#include "app/main_window.h"
+#include "app/task_panel.h"
+#include "probe/connection.h"
+#include "probe/rtos.h"
+#include "probe/watcher.h"
+
+#include <QAction>
+#include <QApplication>
+#include <QDockWidget>
+#include <QLabel>
+#include <QSettings>
+#include <QStandardPaths>
+#include <QTest>
+#include <QTreeView>
+#include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <map>
+#include <thread>
+
+using namespace probe;
+using State = RtosTask::State;
+using Clock = std::chrono::steady_clock;
+
+static int failures = 0;
+#define CHECK(x) ((x) ? void(std::printf("ok    %s\n", #x)) : void((std::printf("FAIL  %s\n", #x), failures++)))
+
+static const char *text(State s)
+{
+    static const char *const names[] = {"running", "ready", "blocked", "suspended", "deleted"};
+    return names[int(s)];
+}
+
+#define WAIT(x) CHECK(QTest::qWaitFor([&] { return bool(x); }, 4000))
+
+static QModelIndex cell(MainWindow &w, const QString &task, int column)
+{
+    const auto *m = w.tasks()->table()->model();
+    for (int row = 0; row < m->rowCount(); row++)
+        if (m->index(row, 0).data().toString() == task)
+            return m->index(row, column);
+    return {};
+}
+
+static void testWindow(const QString &elf, const QString &shots, bool minimal)
+{
+    MainWindow w;
+    w.resize(1300, 900);
+    w.show();
+    auto *dock = w.findChild<QDockWidget *>("tasks");
+    CHECK(dock->isHidden() && !dock->toggleViewAction()->isVisible());
+    CHECK(w.openElf(elf));
+    CHECK(!dock->isHidden() && dock->toggleViewAction()->isVisible());
+    w.start();
+    QElapsedTimer t;
+    t.start();
+    const auto complete = [&] { return w.tasks()->summary()->text().contains(" tasks, tick "); };
+    WAIT(complete());
+    std::printf("      all tasks found after %lld ms\n", static_cast<long long>(t.elapsed()));
+    std::printf("      %s\n", qPrintable(w.tasks()->summary()->text()));
+    WAIT(cell(w, "receiver", TaskModel::WaitingFor).data().toString() == "data in queue g_commands");
+    CHECK(cell(w, "holder", TaskModel::Priority).data().toString() == "5 (own 2)");
+    CHECK(cell(w, "stopped", TaskModel::State).data().toString() == "suspended");
+    WAIT(w.tasks()->hints()->text().contains("HIGH_ADDRESS") == minimal && w.tasks()->hints()->isHidden() == !minimal);
+    if (!minimal)
+        WAIT(cell(w, "deep", TaskModel::StackPeak).data().toString() == "524 of 1,024");
+
+    // What it costs the plots.
+    CHECK(w.setPlotted("g_busy", true) && w.setPlotted("g_created", true));
+    QTest::qWait(500);
+    struct Run { double rate, gap; };
+    const auto sample = [&] {
+        const uint64_t from = w.history().end();
+        QTest::qWait(4000);
+        const History &h = w.history();
+        const uint64_t a = std::max(h.begin(), from), b = h.end();
+        double gap = 0;
+        for (uint64_t i = a + 1; i < b; i++)
+            gap = std::max(gap, h.time(i) - h.time(i - 1));
+        const double step = (h.time(b - 1) - h.time(a)) / double(b - 1 - a);
+        return Run{1 / step, gap / step};
+    };
+    const Run with = sample();
+    // How often the table changes, by a number that always does.
+    int changes = 0;
+    QString last = w.tasks()->summary()->text();
+    for (t.restart(); t.elapsed() < 3000; QTest::qWait(5))
+        if (const QString now = w.tasks()->summary()->text(); std::exchange(last, now) != now)
+            changes++;
+    w.grab().save(shots + (minimal ? "/tasks-minimal.png" : "/tasks.png"));
+
+    // The selection stays with its task while others come and go.
+    auto *table = w.tasks()->table();
+    table->setCurrentIndex(cell(w, "mailbox", 0));
+    QTest::qWait(1500);
+    CHECK(table->currentIndex().siblingAtColumn(0).data().toString() == "mailbox");
+    dock->close();
+    QTest::qWait(300);
+    const Run without = sample();
+    for (const auto &[name, r] : {std::pair("tasks shown", with), {"tasks hidden", without}})
+        std::printf("      %s: %.0f samples/s, longest gap %.1f samples\n", name, r.rate, r.gap);
+    std::printf("      the table changed %.1f times a second\n", changes / 3.0);
+    CHECK(with.rate > 0.85 * without.rate && with.gap < 4.5);
+    CHECK(changes >= 4);
+
+    // Closed, it stays closed; halted, it still works.
+    CHECK(w.openElf(elf) && dock->isHidden());
+    dock->toggleViewAction()->trigger();
+    CHECK(w.openElf(elf) && !dock->isHidden());
+    w.start();
+    WAIT(w.status().state == LiveSampler::State::Running);
+    WAIT(complete());
+    w.toggleHalt();
+    WAIT(w.status().core == RunControl::State::Halted);
+    QTest::qWait(1200);
+    const QString held = w.tasks()->summary()->text();
+    CHECK(complete());
+    QTest::qWait(1200);
+    CHECK(w.tasks()->summary()->text() == held);
+    w.toggleHalt();
+    WAIT(w.tasks()->summary()->text() != held);
+    w.stop();
+    QTest::qWait(300);
+    CHECK(cell(w, "mailbox", 0).data(Qt::ForegroundRole).isValid()); // grey
+}
+
+int main(int argc, char **argv)
+try {
+    QStandardPaths::setTestModeEnabled(true);
+    QApplication app(argc, argv);
+    QApplication::setOrganizationName("bmdebug-test");
+    QApplication::setApplicationName("rtos-test");
+    QSettings().clear();
+    if (argc < 3)
+        return std::puts("usage: rtos_test RTOS_ELF SCREENSHOT_DIR [minimal]"), 2;
+    const bool minimal = argc > 3;
+    const Program program = readProgram(argv[1]);
+    const auto rtos = findRtos(program);
+    CHECK(rtos != nullptr);
+    if (!rtos)
+        return 1;
+    auto connection = connect({});
+    Memory &memory = connection->memory();
+    Watcher watcher;
+    size_t words = 0, rounds = 0, partial = 0, strange = 0;
+    double busy = 0;
+    const auto round = [&] {
+        std::vector<uint32_t> list;
+        rtos->addWords(list);
+        words = list.size();
+        watcher.request(std::move(list));
+        const auto t = Clock::now();
+        watcher.finish(memory);
+        busy += std::chrono::duration<double>(Clock::now() - t).count();
+        rtos->update(*watcher.take());
+        rounds++;
+    };
+    for (int i = 0; i < 60; i++) { // tasks are found by way of each other
+        round();
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    // While tasks come and go, what is shown must make sense.
+    const std::map<std::string, State> steady = {
+        {"receiver", State::Blocked}, {"mailbox", State::Blocked}, {"signalled", State::Blocked},
+        {"notified", State::Blocked}, {"events", State::Blocked}, {"stopped", State::Suspended},
+        {"holder", State::Suspended}, {"wanter", State::Blocked}};
+    std::map<std::string, int> wrong;
+    for (int i = 0; i < 400; i++) {
+        round();
+        partial += !rtos->complete();
+        std::map<std::string, State> seen;
+        for (const auto &t : rtos->tasks()) {
+            seen[t.name] = t.state;
+            strange += t.name != "IDLE" && t.name != "brief" && t.name != "busy" && t.name != "deep" && t.name != "churn" &&
+                       t.name != "sleeper" && t.name != "sender" && !steady.contains(t.name);
+        }
+        for (const auto &[name, state] : steady)
+            if (!seen.contains(name) || seen[name] != state)
+                wrong[name]++;
+    }
+    std::printf("%zu words a round, %.1f ms; %zu of 400 rounds incomplete, %zu odd names\n", words, busy / double(rounds) * 1e3,
+                partial, strange);
+    for (const auto &[name, n] : wrong)
+        std::printf("      %s wrong in %d rounds\n", name.c_str(), n);
+    CHECK(wrong.empty());
+    CHECK(strange == 0);
+
+    std::map<std::string, RtosTask> tasks;
+    for (const auto &t : rtos->tasks()) {
+        tasks[t.name] = t;
+        const auto n = [](std::optional<uint32_t> v) { return v ? std::to_string(*v) : std::string("-"); };
+        std::printf("  %08x %-10s %-9s %u/%u  %-42s left %-6s stack %s now, %s peak, of %s\n", t.id, t.name.c_str(), text(t.state),
+                    t.priority, t.basePriority, t.waitingFor.c_str(), n(t.ticksLeft).c_str(), n(t.stackUsed).c_str(),
+                    n(t.stackPeak).c_str(), n(t.stackSize).c_str());
+    }
+    for (const auto &h : rtos->hints())
+        std::printf("  hint: %s\n", h.c_str());
+    std::printf("  tick %u\n", rtos->ticks());
+
+    CHECK(rtos->started());
+    CHECK(partial < 40);
+    CHECK(tasks["receiver"].waitingFor == "data in queue g_commands");
+    CHECK(tasks["sender"].waitingFor == "space in queue g_queues.full");
+    CHECK(tasks["mailbox"].waitingFor == "data in queue s_mailbox");
+    CHECK(tasks["signalled"].waitingFor == "semaphore g_signal");
+    CHECK(tasks["wanter"].waitingFor == "mutex g_lock, held by holder");
+    CHECK(tasks["events"].waitingFor == "event group g_events");
+    CHECK(tasks["notified"].waitingFor == "notification");
+    CHECK(tasks["sleeper"].waitingFor == "delay");
+    CHECK(tasks["sleeper"].ticksLeft && *tasks["sleeper"].ticksLeft <= 5000);
+    CHECK(tasks["sender"].ticksLeft && *tasks["sender"].ticksLeft <= 7000);
+    CHECK(!tasks["receiver"].ticksLeft);
+    CHECK(tasks["holder"].priority == 5 && tasks["holder"].basePriority == 2);
+    CHECK(tasks["IDLE"].priority == 0);
+    CHECK(tasks["deep"].stackSize == 1024);
+    if (minimal) {
+        CHECK(!tasks["busy"].stackSize && !tasks["deep"].stackPeak);
+        CHECK(rtos->hints().size() == 2);
+    } else {
+        CHECK(tasks["busy"].stackSize == 512);
+        CHECK(rtos->hints().empty());
+        const uint32_t unused = memory.read32(program.find("g_deep_free")->address);
+        std::printf("      FreeRTOS says %u bytes of deep were never used\n", unused);
+        CHECK(tasks["deep"].stackPeak == 1024 - unused);
+    }
+    connection.reset();
+    testWindow(argv[1], argv[2], minimal);
+    std::printf("%d failures\n", failures);
+    return failures != 0;
+} catch (const std::exception &e) {
+    std::printf("FAIL  %s\n", e.what());
+    return 1;
+}

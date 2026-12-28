@@ -2,6 +2,7 @@
 #include "app/history.h"
 #include "probe/gdb_server.h"
 #include "probe/live_sampler.h"
+#include "probe/rtos.h"
 #include "probe/source_lines.h"
 
 #include <QElapsedTimer>
@@ -20,6 +21,7 @@ class QDockWidget;
 class QLabel;
 class QLineEdit;
 class VariablePanel;
+class TaskPanel;
 
 class MainWindow : public QMainWindow {
     Q_OBJECT
@@ -57,6 +59,7 @@ public:
     probe::LiveSampler::Status status() const { return m_sampler.status(); }
     VariablePanel *variables() const { return m_variables; }
     VariablePanel *watch() const { return m_watch; }
+    TaskPanel *tasks() const { return m_tasks; }
     // Adds a variable, or a part of one, to the watch list or takes it off again.
     bool setWatched(const QString &path, bool on);
     PlotWidget *plot() const { return m_plot; }
@@ -99,6 +102,7 @@ private:
     uint32_t m_placePc = 1; // what m_place is for
     QString m_place;
     probe::Program m_program;
+    std::unique_ptr<probe::Rtos> m_rtos; // refers to m_program; null if there is none
     QString m_elfPath;
     std::vector<probe::Variable> m_selected;
     std::vector<int> m_slots; // colour of each selected variable
@@ -112,6 +116,10 @@ private:
     QDockWidget *m_watchDock;
     QStringList m_watched, m_hexadecimal; // paths
     QElapsedTimer m_valueTimer;
+    TaskPanel *m_tasks;
+    QDockWidget *m_tasksDock;
+    QElapsedTimer m_tasksTimer;
+    bool m_tasksAsked = false; // whether the round under way is for the tasks as well
     PlotWidget *m_plot;
     SpectrumWidget *m_spectrum;
     QAction *m_run, *m_pause, *m_exportView, *m_exportAll;

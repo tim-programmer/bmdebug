@@ -243,7 +243,7 @@ void MemAp::repeat(std::span<const uint32_t> addrs,
     constexpr int kEvery = 2; // packets per errand, at least
     const size_t transfers = 2 * addrs.size(); // at most, per sample
     const ReadPlan p = plan(addrs, prompt ? std::max<size_t>(1, 60 / transfers) : 0, true);
-    const size_t limit = std::min(std::max<size_t>(2, 2 * addrs.size()), (m_dap.packetSize() - 4) / 6);
+    const size_t limit = std::min(std::max<size_t>(4, 4 * addrs.size()), (m_dap.packetSize() - 4) / 5);
     std::vector<uint32_t> raw;
     std::deque<std::optional<ReadPlan>> sent; // for each packet on its way, the errand if it is one
     int since = 0;

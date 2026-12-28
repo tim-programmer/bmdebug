@@ -480,8 +480,18 @@ void LiveSampler::sampleWithStream(Memory &mem, RunControl &core, const Variable
         // Errands go in between too, a few words at a time, for the same reason.
         constexpr size_t kEvery = 4;
         const size_t errand = polls ? std::max(2 * (base + words.addresses.size()), piece / 4) : 64;
-        const std::vector<uint32_t> watched = m_watcher.next(errand * std::max<size_t>(1, polls / kEvery));
+        const size_t helpings = std::max<size_t>(1, polls / kEvery);
+        const std::vector<uint32_t> watched = m_watcher.next(2 * errand * helpings);
+        const size_t helping = (watched.size() + helpings - 1) / helpings;
         size_t asked = 0;
+        const auto ask = [&](size_t count) {
+            for (size_t k = 0; k < count; k++, asked++) {
+                if (k > 0 && watched[asked] == watched[asked - 1] + 4)
+                    ops.back().words++;
+                else
+                    ops.push_back({watched[asked]});
+            }
+        };
         struct Piece { size_t skip, bytes, watched; }; // within the words read
         std::vector<Piece> pieces;
         size_t range = 0, done = 0;
@@ -502,15 +512,13 @@ void LiveSampler::sampleWithStream(Memory &mem, RunControl &core, const Variable
                     done = 0;
                 }
             }
-            const size_t extra = i % kEvery == kEvery - 1 || !polls ? std::min(errand, watched.size() - asked) : 0;
-            for (size_t k = 0; k < extra; k++)
-                ops.push_back({watched[asked++]});
+            const size_t extra = i % kEvery == kEvery - 1 || !polls ? std::min(helping, watched.size() - asked) : 0;
+            ask(extra);
             pieces.push_back({skip, n, extra});
         }
         if (asked < watched.size()) { // there were no pieces
             pieces.push_back({0, 0, watched.size() - asked});
-            while (asked < watched.size())
-                ops.push_back({watched[asked++]});
+            ask(watched.size() - asked);
         }
         if (reader.isOpen()) {
             if (base)
