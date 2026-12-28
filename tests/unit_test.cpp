@@ -12,6 +12,9 @@
 #include "probe/flash.h"
 #include "probe/rsp.h"
 #include "probe/rtt.h"
+#include "probe/elf_symbols.h"
+#include "probe/source_lines.h"
+#include "app/profile.h"
 #include "probe/stages.h"
 #include "probe/rtos.h"
 #include "probe/saved_context.h"
@@ -1345,6 +1348,65 @@ private slots:
         const std::string wipe = "old\x1b[2Jnew";
         const auto r = filter.feed({reinterpret_cast<const uint8_t *>(wipe.data()), wipe.size()});
         QVERIFY(r.cleared && std::string(r.text.begin(), r.text.end()) == "new");
+    }
+
+    void profile()
+    {
+        History h(16);
+        const auto pcsr = Profile::counter();
+        h.setVariables({pcsr});
+        int asked = 0;
+        Profile p([&](uint32_t a) {
+            asked++;
+            return a < 0x2000 ? CodePlace{"work", "/a/work.c", int(a & 0xF0) >> 4} : a < 0x3000 ? CodePlace{"memcpy", {}, 0} : CodePlace();
+        });
+        const double halted = 0xFFFFFFFF, gap = std::numeric_limits<double>::quiet_NaN();
+        const auto add = [&](double t, std::initializer_list<double> pcs) {
+            std::vector<double> rows;
+            for (const double pc : pcs)
+                rows.insert(rows.end(), {t++, pc});
+            h.append({pcsr}, rows);
+        };
+        add(0, {0x1010, 0x1012, 0x1012, 0x1020, 0x2000, halted, gap, 0x9000});
+        p.take(h);
+        p.take(h); // nothing is counted twice
+        auto r = p.all();
+        QVERIFY(r.complete && !r.unsupported);
+        QCOMPARE(r.samples, uint64_t(6));
+        QCOMPARE(r.functions.size(), size_t(3));
+        const auto &work = r.functions[0];
+        QVERIFY(work.name == "work" && work.samples == 4 && work.lines.size() == 2);
+        QVERIFY(work.lines[0].line == 1 && work.lines[0].samples == 3 && work.lines[0].address == 0x1012);
+        QCOMPARE(asked, 5);
+        // A part of it. The end does not belong to it.
+        r = p.between(h, 3, 5);
+        QCOMPARE(r.samples, uint64_t(2));
+        QCOMPARE(asked, 5); // what is known is not looked up again
+        // More than the history holds, in pieces.
+        for (int i = 0; i < 10; i++) {
+            add(8 + 10 * i, {0x2000, 0x2000, 0x2000, 0x2000, 0x2000, 0x2000, 0x2000, 0x2000, 0x2000, 0x2000});
+            p.take(h);
+        }
+        r = p.all();
+        QCOMPARE(r.samples, uint64_t(106));
+        QVERIFY(r.functions[0].name == "memcpy" && r.functions[0].samples == 101 && r.functions[0].lines[0].address == 0x2000);
+        h.clear(); // a new recording
+        p.clear();
+        add(0, {0, 0});
+        p.take(h);
+        QVERIFY(p.all().unsupported && p.all().samples == 2);
+    }
+
+    void functionSymbols()
+    {
+        const std::string elf = std::string(TEST_DATA) + "/kernel.elf";
+        const auto all = probe::readFunctions(elf);
+        const probe::SourceLines lines(elf);
+        QVERIFY(std::is_sorted(all.begin(), all.end(), [](const auto &a, const auto &b) { return a.address < b.address; }));
+        for (const auto &f : all)
+            QVERIFY(!(f.address & 1) && !lines.symbol(f.address).empty());
+        QVERIFY(probe::readFunctions("/nowhere").empty());
+        QVERIFY(probe::SourceLines("/nowhere").symbol(0).empty());
     }
 
     void cpuRegisters()

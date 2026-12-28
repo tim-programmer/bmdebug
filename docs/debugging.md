@@ -194,6 +194,23 @@ buffers through the ELF, so the control block has to be a variable of SEGGER's n
 - Colours and other control codes are left out, and SEGGER's virtual terminals are shown as one.
 - A buffer that is being plotted as a stream is not read here. Two buffers at once work.
 
+## Profile
+
+*Profile* (Alt+5) shows which functions take the time, without any change to the firmware. While it is open, each
+sample also reads where the core is (DWT_PCSR). Open a function to see the lines in it, and double-click to go to the source.
+
+- **Since the start** counts everything until you press **Start over**.
+- **What the plot shows** only counts the part that is in view. Freeze the plot and zoom in on something odd to see
+  what ran just then.
+- It shows time in the function itself, not in what it calls. Code that the compiler inlined counts for the function it was written in.
+- While the core sleeps, the time goes to the function with the `wfi` instruction. That is how the MCXN947 does it; others were not tried.
+- Functions that are not in the debug info, such as the C library's, get their name from the symbol table, and
+  addresses instead of lines.
+- **It takes many samples.** Something with 1% of the time gets about 120 of 12,000 samples a second. Short and
+  rare things can be missed entirely.
+- It slows down sampling: with one variable plotted, from 17,800 to 11,900 samples a second. Closed, it costs nothing.
+- Time while the core is halted does not count.
+
 ## Breakpoints
 
 **Breakpoints** (Ctrl+B) works with or without the source view.

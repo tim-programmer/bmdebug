@@ -96,6 +96,10 @@ zero", even while you are only plotting.
 The *Machine* menu has memory (also while running), disassembly and the CPU registers. Its *Peripherals* shows the chip's peripheral registers and fields by name, live and editable. See
 `docs/debugging.md` for what is read, and what is not.
 
+### Profile
+
+*Profile* shows which functions and lines take the time, for the whole recording or only the part in the plot.
+
 ### Terminal
 
 *Terminal* shows text that the firmware prints through SEGGER RTT, and sends it what you type.
@@ -222,6 +226,10 @@ A program of over 250 KB as a fourth argument also tests cancelling:
 `terminal_test` checks text through RTT in both directions:
 
     QT_QPA_PLATFORM=offscreen build/terminal_test poc/firmware/build/poc.elf /tmp
+
+`profile_test` checks the profile of the PoC program:
+
+    QT_QPA_PLATFORM=offscreen build/profile_test poc/firmware/build/poc.elf /tmp
 
 `register_test` reads and changes peripheral registers. It hangs the chip's bus on purpose and resets the board
 through its pin, so the program in RAM is gone afterwards:

@@ -2,6 +2,7 @@
 #include "app/cpu_panel.h"
 #include "app/disassembly_panel.h"
 #include "app/memory_panel.h"
+#include "app/profile_panel.h"
 #include "app/terminal_panel.h"
 #include "app/csv.h"
 #include "app/debugger.h"
@@ -208,6 +209,18 @@ MainWindow::MainWindow()
     m_memoryDock = addPanel(tr("Memory"), "memory", m_memory, Qt::BottomDockWidgetArea);
     m_disassemblyDock = addPanel(tr("Disassembly"), "disassembly", m_disassembly, Qt::RightDockWidgetArea);
     m_cpuDock = addPanel(tr("CPU registers"), "cpu", m_cpu, Qt::RightDockWidgetArea);
+    m_profilePanel = new ProfilePanel;
+    m_profileDock = addPanel(tr("Profile"), "profile", m_profilePanel, Qt::RightDockWidgetArea);
+    connect(m_profilePanel, &ProfilePanel::startOver, this, [this] {
+        m_profile.clear();
+        m_profileTimer.invalidate();
+    });
+    connect(m_profilePanel, &ProfilePanel::rangeChanged, this, [this] { m_profileTimer.invalidate(); });
+    connect(m_profilePanel, &ProfilePanel::placeRequested, this, [this](const QString &file, int line) {
+        showSource(true);
+        m_debugger->source()->open(file, line);
+    });
+    connect(m_profilePanel, &ProfilePanel::codeRequested, m_cpu, &CpuPanel::codeRequested);
     m_terminal = new TerminalPanel;
     m_terminalDock = addPanel(tr("Terminal"), "terminal", m_terminal, Qt::BottomDockWidgetArea);
     connect(m_terminal, &TerminalPanel::entered, this, &MainWindow::sendRtt);
@@ -356,11 +369,17 @@ MainWindow::MainWindow()
     connect(m_sourceAction, &QAction::toggled, this, &MainWindow::showSource);
     auto *registers = m_registersDock->toggleViewAction();
     registers->setToolTip(tr("The chip's peripheral registers"));
+    auto *profile = m_profileDock->toggleViewAction();
+    profile->setIcon(QIcon::fromTheme(QStringLiteral("office-chart-bar"), QIcon::fromTheme(QStringLiteral("view-statistics"))));
+    profile->setShortcut(Qt::ALT | Qt::Key_5);
+    profile->setToolTip(tr("Which functions take the time (Alt+5)"));
+    connect(profile, &QAction::toggled, this, &MainWindow::updateProfile, Qt::QueuedConnection);
     auto *terminal = m_terminalDock->toggleViewAction();
     terminal->setIcon(QIcon::fromTheme(QStringLiteral("utilities-terminal")));
     terminal->setShortcut(Qt::ALT | Qt::Key_4);
     terminal->setToolTip(tr("What the firmware prints through SEGGER RTT (Alt+4)"));
     bar->addAction(terminal);
+    bar->addAction(profile);
     auto *machine = new QToolButton;
     machine->setText(tr("Machine"));
     machine->setIcon(QIcon::fromTheme(QStringLiteral("cpu"), style()->standardIcon(QStyle::SP_ComputerIcon)));
@@ -648,6 +667,8 @@ bool MainWindow::openElf(const QString &path, bool quiet)
         setStream({});
 
     m_taskHistory.setVariables({});
+    m_profile.forgetPlaces();
+    m_profile.clear();
     applySelection();
     updateTimeline();
     for (const auto &name : plotted)
@@ -703,6 +724,40 @@ void MainWindow::showTask(const probe::RtosTask &task)
         gdb.showCore();
     else
         gdb.showTask(QString::fromUtf8(task.name), task.savedStack);
+}
+
+CodePlace MainWindow::placeOf(uint32_t address) const
+{
+    // What runs now comes first, as programs can have code at the same addresses.
+    std::vector<const probe::SourceLines *> all{linesOfCore(), m_lines.get()};
+    for (const auto &o : m_others)
+        all.push_back(o->lines.get());
+    for (const auto *lines : all) {
+        if (!lines)
+            continue;
+        const auto place = lines->find(address);
+        const auto name = place.function.empty() ? lines->symbol(address) : place.function;
+        if (!name.empty())
+            return {QString::fromStdString(name), QString::fromStdString(place.file), place.line};
+    }
+    return {};
+}
+
+void MainWindow::updateProfile()
+{
+    const bool on = !m_profileDock->isHidden();
+    if (on == m_codeHistory.variables().empty()) {
+        m_codeHistory.setVariables(on ? std::vector{Profile::counter()} : std::vector<probe::Variable>());
+        applySelection();
+    }
+    if (!on)
+        return;
+    m_profile.take(m_codeHistory);
+    if (m_codeHistory.empty() || (m_profileTimer.isValid() && m_profileTimer.elapsed() < 500))
+        return;
+    m_profileTimer.start();
+    const double end = m_plot->viewEnd();
+    m_profilePanel->show(m_profilePanel->onlyPlot() ? m_profile.between(m_codeHistory, end - m_plot->span(), end) : m_profile.all());
 }
 
 void MainWindow::updateLoad()
@@ -762,9 +817,10 @@ void MainWindow::applySelection()
     m_history.setVariables(m_selected);
     updateLanes();
     auto sampled = m_selected;
-    for (const auto &v : m_taskHistory.variables())
-        if (std::find(sampled.begin(), sampled.end(), v) == sampled.end())
-            sampled.push_back(v);
+    for (const auto *extra : {&m_taskHistory, &m_codeHistory})
+        for (const auto &v : extra->variables())
+            if (std::find(sampled.begin(), sampled.end(), v) == sampled.end())
+                sampled.push_back(v);
     if (!sampled.empty() && !m_others.empty()) // tells with each sample which program it is from
         sampled.push_back(kVectors);
     m_sampler.setVariables(sampled);
@@ -1256,6 +1312,8 @@ void MainWindow::start(bool pinReset)
         config.others.push_back({o->program.codeAddress, o->program.code});
     m_history.clear();
     m_taskHistory.clear();
+    m_codeHistory.clear();
+    m_profile.clear();
     m_streamHistory.clear();
     m_plot->setResets({});
     m_plot->setPaused(false);
@@ -1477,6 +1535,7 @@ void MainWindow::tick()
         blankOthers(batch);
         m_history.append(*batch.variables, batch.rows);
         m_taskHistory.append(*batch.variables, batch.rows);
+        m_codeHistory.append(*batch.variables, batch.rows);
     }
     if (m_stream->currentIndex() > 0)
         for (const auto &batch : m_sampler.pollStream()) {
@@ -1520,6 +1579,7 @@ void MainWindow::tick()
     m_spectrum->refresh(m_plot->viewEnd(), !m_timer.isActive());
     updateValues(status);
     updateLoad();
+    updateProfile();
     readLimits(status);
     showStatus(status);
 }

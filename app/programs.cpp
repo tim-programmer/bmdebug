@@ -50,6 +50,7 @@ bool MainWindow::addProgram(const QString &path, bool quiet)
         const auto old = std::find_if(m_others.begin(), m_others.end(), [&](const auto &o) { return o->path == full; });
         if (old == m_others.end()) {
             m_others.push_back(std::move(other));
+            m_profile.forgetPlaces(); // some may be in this one
         } else { // built again
             const bool was = m_shown == old->get();
             if (was)

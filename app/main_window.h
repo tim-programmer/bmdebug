@@ -2,6 +2,7 @@
 #include "app/packs.h"
 #include "app/register_panel.h"
 #include "probe/rtt.h"
+#include "app/profile.h"
 #include "app/task_load.h"
 #include "probe/stages.h"
 #include "app/history.h"
@@ -25,6 +26,7 @@ class CpuPanel;
 class DisassemblyPanel;
 class MemoryPanel;
 class TerminalPanel;
+class ProfilePanel;
 class Debugger;
 class PlotWidget;
 class SpectrumWidget;
@@ -96,6 +98,7 @@ public:
     DisassemblyPanel *disassembly() const { return m_disassembly; }
     CpuPanel *cpu() const { return m_cpu; }
     TerminalPanel *terminal() const { return m_terminal; }
+    ProfilePanel *profile() const { return m_profilePanel; }
     void showMemory(const QString &expression); // opens the panel
     probe::LiveSampler &sampler() { return m_sampler; }
     TaskPanel *tasks() const { return m_tasks; }
@@ -128,6 +131,8 @@ private:
     void updateGdb(); // starts or ends it, depending on what is shown
     void updateTimeline(); // starts or ends sampling the running task
     void updateLoad();
+    void updateProfile();
+    CodePlace placeOf(uint32_t address) const; // in any of the programs
     void showTask(const probe::RtosTask &task); // its call stack
     void readLimits(const probe::LiveSampler::Status &status);
     void showEndpoint();
@@ -145,6 +150,11 @@ private:
     QString haltText(const probe::LiveSampler::Status &status);
 
     History m_history, m_streamHistory;
+    History m_codeHistory; // the program counter, while the profile is open
+    Profile m_profile{[this](uint32_t address) { return placeOf(address); }};
+    ProfilePanel *m_profilePanel;
+    QDockWidget *m_profileDock;
+    QElapsedTimer m_profileTimer;
     History m_taskHistory; // which task ran, at the times of m_history
     probe::LiveSampler m_sampler;
     std::unique_ptr<probe::GdbServer> m_gdb; // uses the sampler, so it must go first

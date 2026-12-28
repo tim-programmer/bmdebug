@@ -17,6 +17,9 @@ public:
         int line = 0;
     };
     Place find(uint32_t address) const;
+    // The function's name from the symbol table, which also has those without debug info, such
+    // as the C library's. Empty if there is none.
+    std::string symbol(uint32_t address) const;
 
 private:
     struct Impl;

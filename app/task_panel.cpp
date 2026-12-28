@@ -1,4 +1,5 @@
 #include "app/task_panel.h"
+#include "app/bar_delegate.h"
 
 #include <QApplication>
 #include <QCheckBox>
@@ -8,36 +9,13 @@
 #include <QLabel>
 #include <QMenu>
 #include <QLocale>
-#include <QPainter>
 #include <QSortFilterProxyModel>
-#include <QStyledItemDelegate>
 #include <QTreeView>
 #include <QVBoxLayout>
 
 namespace {
 
 constexpr double kNearlyFull = 0.9;
-
-// Draws a bar behind the numbers.
-class BarDelegate : public QStyledItemDelegate {
-public:
-    using QStyledItemDelegate::QStyledItemDelegate;
-
-    void paint(QPainter *painter, const QStyleOptionViewItem &option, const QModelIndex &index) const override
-    {
-        const QVariant fill = index.data(TaskModel::FillRole);
-        if (fill.isValid() && !(option.state & QStyle::State_Selected)) {
-            QRect r = option.rect.adjusted(1, 2, -1, -2);
-            QColor color = option.palette.color(QPalette::Highlight);
-            color.setAlphaF(0.12f);
-            painter->fillRect(r, color);
-            r.setWidth(qRound(r.width() * std::clamp(fill.toDouble(), 0.0, 1.0)));
-            color.setAlphaF(0.35f);
-            painter->fillRect(r, color);
-        }
-        QStyledItemDelegate::paint(painter, option, index);
-    }
-};
 
 QString stateText(probe::RtosTask::State state)
 {
@@ -197,7 +175,7 @@ TaskPanel::TaskPanel(QWidget *parent) : QWidget(parent)
     m_table->setAllColumnsShowFocus(true);
     m_table->setSortingEnabled(true);
     m_table->sortByColumn(TaskModel::Priority, Qt::DescendingOrder);
-    auto *delegate = new BarDelegate(this);
+    auto *delegate = new BarDelegate(TaskModel::FillRole, this);
     m_table->setItemDelegateForColumn(TaskModel::Load, delegate);
     m_table->setItemDelegateForColumn(TaskModel::StackNow, delegate);
     m_table->setItemDelegateForColumn(TaskModel::StackPeak, delegate);
