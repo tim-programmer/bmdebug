@@ -8,6 +8,7 @@
 #include <QHash>
 #include <QSet>
 
+class BreakpointPanel;
 class QTreeWidget;
 class QTreeWidgetItem;
 
@@ -19,7 +20,7 @@ public:
     SourceView *source() const { return m_source; }
     QTreeWidget *stack() const { return m_stack; }
     QTreeWidget *locals() const { return m_locals; }
-    QTreeWidget *breakpointList() const { return m_breaks; }
+    BreakpointPanel *breakpointPanel() const { return m_breaks; }
     GdbSession &gdb() { return m_gdb; }
 
     // Starts GDB when `on`, and ends it otherwise. Breakpoints are kept.
@@ -28,11 +29,14 @@ public:
     bool hasBreakpoints() const; // enabled ones
 
     void toggleBreakpoint(const QString &file, int line);
+    // Code by function, FILE:LINE or *ADDRESS, and data by the variable's name.
+    void addBreakpoint(const QString &expression, GdbSession::Breakpoint::Kind kind);
     void toggleBreakpointAtCursor();
 
 signals:
     void breakpointAdded(); // the window may have to connect for it to take effect
     void message(const QString &text);
+    void sourceWanted(); // something was opened in the source view
     // The user opened the menu on an expression in the source, and it gets extra entries.
     void expressionMenu(QMenu *menu, const QString &expression);
 
@@ -52,7 +56,8 @@ private:
 
     GdbSession m_gdb;
     SourceView *m_source;
-    QTreeWidget *m_stack, *m_locals, *m_breaks;
+    QTreeWidget *m_stack, *m_locals;
+    BreakpointPanel *m_breaks;
     QString m_elf;
     QElapsedTimer m_started;
     bool m_enabled = false, m_filling = false, m_restoring = false;

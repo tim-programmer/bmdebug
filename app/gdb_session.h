@@ -22,12 +22,17 @@ public:
         int line = 0;
     };
     struct Breakpoint {
+        enum class Kind { Code, Write, Read, Access };
         int number = 0; // GDB's
-        QString file;
+        QString file;   // empty for data, and for code without debug information
         int line = 0;
         QString condition;
         bool enabled = true;
         int hits = 0;
+        Kind kind = Kind::Code;
+        QString expression; // the variable, or for code what it was set by, unless that is the line
+        QString function;
+        QSet<quint32> addresses; // of code: none, or several if the compiler has copied it
     };
     struct Value {
         QString name, type, value;
@@ -61,6 +66,8 @@ public:
     int currentFrame() const { return m_frame; }
     // GDB's word for why the core stopped, such as "breakpoint-hit".
     const QString &stopReason() const { return m_reason; }
+    int stopBreakpoint() const { return m_stopNumber; } // the breakpoint's number, or 0
+    const QString &stopDetail() const { return m_stopDetail; } // how a watched variable changed
     void selectFrame(int level);
     const std::vector<Value> &locals() const { return m_locals; }
     void children(const QString &handle, std::function<void(std::vector<Value>)> then);
@@ -68,7 +75,9 @@ public:
 
     // A running core is halted for a moment to change breakpoints.
     const std::vector<Breakpoint> &breakpoints() const { return m_breakpoints; }
-    void addBreakpoint(const QString &file, int line, const QString &condition = {}, bool enabled = true);
+    void addBreakpoint(const QString &file, int line);
+    // By `expression` if it has one, or else by file and line. `number` and `hits` do not matter.
+    void addBreakpoint(const Breakpoint &wanted);
     void removeBreakpoint(int number);
     void setCondition(int number, const QString &condition);
     void setEnabled(int number, bool enabled);
@@ -97,6 +106,9 @@ private:
     void refresh();
     void readLocals();
     void updateBreakpoint(const QVariantMap &data);
+    // Switches off what the chip had no room for, if that is what `error` is about.
+    bool dropRefused(const MiRecord &error);
+    void resumeOurs();
     // Runs `f` while GDB accepts commands, that is, not while the core runs.
     void whileHalted(std::function<void()> f);
     static Frame frameOf(const QVariantMap &data);
@@ -104,7 +116,8 @@ private:
     QProcess m_process{this};
     QByteArray m_buffer;
     State m_state = State::Off;
-    int m_token = 0;
+    int m_token = 0, m_runToken = 0; // the latter started the core
+    QString m_notes; // what GDB has said since its last answer
     QHash<int, Reply> m_replies;
     const bool m_log = qEnvironmentVariableIsSet("BMDEBUG_LOG_GDB"); // to stderr, for finding faults
     bool m_quitting = false;
@@ -113,7 +126,8 @@ private:
     std::vector<Frame> m_frames;
     int m_frame = 0;
     bool m_shown = false; // whether the views hold anything
-    QString m_reason;
+    QString m_reason, m_stopDetail;
+    int m_stopNumber = 0;
     std::vector<Value> m_locals;
     unsigned m_epoch = 0;       // counts stops and frame changes, to drop late replies
     QStringList m_handles;

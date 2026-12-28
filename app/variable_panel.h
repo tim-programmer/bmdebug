@@ -36,6 +36,7 @@ signals:
     void toggled(const probe::Variable &variable, bool on); // to be plotted
     void edited(const probe::Edit &edit);
     void message(const QString &text);
+    void breakRequested(const QString &path); // stop when it changes
     void watchRequested(const QString &path, bool on);
     void hexadecimalRequested(const QString &path, bool on);
 

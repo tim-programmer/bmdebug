@@ -1,0 +1,53 @@
+// The breakpoints window: a list that can be edited in place, and a line to add more.
+#pragma once
+#include "app/gdb_session.h"
+
+#include <QWidget>
+#include <optional>
+
+class QComboBox;
+class QLabel;
+class QLineEdit;
+class QTreeWidget;
+class QTreeWidgetItem;
+
+class BreakpointPanel : public QWidget {
+    Q_OBJECT
+public:
+    enum Column { Where, When, Condition, Hits, Columns };
+
+    explicit BreakpointPanel(QWidget *parent = nullptr);
+
+    void show(const std::vector<GdbSession::Breakpoint> &breakpoints);
+    void setHit(int number); // the one that stopped the core, or 0
+    // How many the chip has. Unknown until connected.
+    struct Limits { int code = 0, data = 0; };
+    void setLimits(std::optional<Limits> limits);
+
+    QTreeWidget *tree() const { return m_tree; }
+    QLineEdit *input() const { return m_input; }
+    QComboBox *kind() const { return m_kind; }
+    QLabel *usage() const { return m_usage; }
+    void remove(const QList<QTreeWidgetItem *> &items);
+
+signals:
+    void addRequested(const QString &text, GdbSession::Breakpoint::Kind kind);
+    void removeRequested(int number);
+    void enableRequested(int number, bool on);
+    void conditionRequested(int number, const QString &condition);
+    void openRequested(int number); // in the source view
+
+private:
+    void add();
+    void showUsage();
+    void showMenu(const QPoint &pos);
+
+    QTreeWidget *m_tree;
+    QLineEdit *m_input;
+    QComboBox *m_kind;
+    QLabel *m_usage;
+    std::vector<GdbSession::Breakpoint> m_breakpoints;
+    std::optional<Limits> m_limits;
+    int m_hit = 0;
+    bool m_filling = false;
+};

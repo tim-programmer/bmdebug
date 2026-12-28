@@ -33,7 +33,7 @@
 #include <algorithm>
 
 using State = probe::LiveSampler::State;
-static constexpr int kLayout = 4; // raise this when toolbars or docks are added, or old settings misplace them
+static constexpr int kLayout = 5; // raise this when toolbars or docks are added, or old settings misplace them
 
 static QString spanText(double s)
 {
@@ -122,13 +122,27 @@ MainWindow::MainWindow()
     auto *sourceDock = addDock(tr("Source"), "source", m_debugger->source(), Qt::RightDockWidgetArea);
     auto *stackDock = addDock(tr("Call stack"), "stack", m_debugger->stack(), Qt::RightDockWidgetArea);
     auto *localsDock = addDock(tr("Local variables"), "locals", m_debugger->locals(), Qt::RightDockWidgetArea);
-    auto *breaksDock = addDock(tr("Breakpoints"), "breakpoints", m_debugger->breakpointList(), Qt::RightDockWidgetArea);
     splitDockWidget(stackDock, localsDock, Qt::Horizontal);
-    tabifyDockWidget(stackDock, breaksDock);
-    stackDock->raise();
     resizeDocks({sourceDock, stackDock}, {420, 180}, Qt::Vertical);
     resizeDocks({sourceDock}, {560}, Qt::Horizontal);
     connect(m_debugger, &Debugger::message, this, [this](const QString &text) { statusBar()->showMessage(text, 8000); });
+    m_breaksDock = new QDockWidget(tr("Breakpoints"));
+    m_breaksDock->setObjectName(QStringLiteral("breakpoints"));
+    m_breaksDock->setWidget(m_debugger->breakpointPanel());
+    addDockWidget(Qt::BottomDockWidgetArea, m_breaksDock);
+    m_breaksDock->hide();
+    connect(m_debugger, &Debugger::sourceWanted, this, [this] { showSource(true); });
+    connect(&m_debugger->gdb(), &GdbSession::framesChanged, this, [this] {
+        const auto &gdb = m_debugger->gdb();
+        if (gdb.state() == GdbSession::State::Halted && gdb.stopBreakpoint() && !gdb.frames().empty() && !m_sourceAction->isChecked())
+            showSource(true); // to show where that is
+    });
+    for (auto *panel : {m_variables, m_watch})
+        connect(panel, &VariablePanel::breakRequested, this, [this](const QString &path) {
+            m_breaksDock->show();
+            updateGdb();
+            m_debugger->addBreakpoint(path, GdbSession::Breakpoint::Kind::Write);
+        });
     connect(m_debugger, &Debugger::breakpointAdded, this, [this] {
         if (m_sampler.status().state == State::Running && !m_debugger->gdb().attached())
             attachDebugger(m_sampler.status().core != probe::RunControl::State::Halted);
@@ -205,8 +219,14 @@ MainWindow::MainWindow()
                                     tr("Source"));
     m_sourceAction->setCheckable(true);
     m_sourceAction->setShortcut(Qt::Key_F4);
-    m_sourceAction->setToolTip(tr("Show source, call stack, local variables and breakpoints (F4)"));
+    m_sourceAction->setToolTip(tr("Show source, call stack and local variables (F4)"));
     connect(m_sourceAction, &QAction::toggled, this, &MainWindow::showSource);
+    auto *breaks = m_breaksDock->toggleViewAction();
+    breaks->setIcon(QIcon::fromTheme(QStringLiteral("breakpoint"), QIcon::fromTheme(QStringLiteral("media-record"))));
+    breaks->setShortcut(Qt::CTRL | Qt::Key_B);
+    breaks->setToolTip(tr("Show the breakpoints, and add some for code or data (Ctrl+B)"));
+    bar->addAction(breaks);
+    connect(breaks, &QAction::toggled, this, &MainWindow::updateGdb, Qt::QueuedConnection); // the dock follows after this
     bar->addSeparator();
 
     bar->addWidget(new QLabel(tr(" Show ")));
@@ -333,6 +353,7 @@ MainWindow::MainWindow()
             m_sourceAction->setChecked(true);
             break;
         }
+    updateGdb();
     m_timer.setInterval(33);
     connect(&m_timer, &QTimer::timeout, this, &MainWindow::tick);
     showStatus(m_sampler.status());
@@ -800,9 +821,44 @@ void MainWindow::showSource(bool on)
     }
     for (auto *d : m_sourceDocks)
         d->setVisible(on);
-    m_debugger->setEnabled(on);
-    m_attachTried = false;
+    updateGdb();
     showStatus(m_sampler.status());
+}
+
+void MainWindow::updateGdb()
+{
+    // While GDB is in charge of the core it stays, whatever is shown.
+    m_debugger->setEnabled(m_sourceAction->isChecked() || !m_breaksDock->isHidden() || m_debugger->gdb().attached());
+    m_attachTried = false;
+}
+
+// Asks the chip how many breakpoints it has room for.
+void MainWindow::readLimits(const probe::LiveSampler::Status &status)
+{
+    if (status.state != State::Running) {
+        if (m_limits)
+            m_debugger->breakpointPanel()->setLimits({});
+        m_limits.reset();
+        m_limitsRead = {};
+        return;
+    }
+    if (!m_limits && m_debugger->gdb().attached()) {
+        m_limits = std::make_shared<BreakpointPanel::Limits>();
+        try {
+            m_limitsRead = m_sampler.post([limits = m_limits](probe::Memory &m, probe::RunControl &) {
+                const uint32_t fp = m.read32(0xE0002000), dwt = m.read32(0xE0001000); // FP_CTRL, DWT_CTRL
+                *limits = {int((fp >> 4 & 0xF) | (fp >> 8 & 0x70)), int(dwt >> 28)};
+            });
+        } catch (const std::exception &) { // it is about to stop
+        }
+    }
+    if (m_limitsRead.valid() && m_limitsRead.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        try {
+            m_limitsRead.get();
+            m_debugger->breakpointPanel()->setLimits(*m_limits);
+        } catch (const std::exception &) { // a GDB server that does not let us look
+        }
+    }
 }
 
 bool MainWindow::attachDebugger(bool thenContinue)
@@ -860,7 +916,9 @@ QString MainWindow::haltText(const probe::LiveSampler::Status &status)
                                                        QFileInfo(QString::fromStdString(at.file)).fileName()).arg(at.line);
     }
     if (m_debugger->gdb().state() == GdbSession::State::Halted) { // it knows why it stopped the core
-        const QString &reason = m_debugger->gdb().stopReason();
+        const QString &reason = m_debugger->gdb().stopReason(), &detail = m_debugger->gdb().stopDetail();
+        if (!detail.isEmpty())
+            return tr("%1, at %2").arg(detail, m_place);
         return (reason == QLatin1String("breakpoint-hit") ? tr("breakpoint at %1")
                 : reason.contains(QLatin1String("watchpoint")) ? tr("watchpoint, at %1")
                 : status.haltReason == Reason::Fault ? tr("fault at %1") : tr("halted at %1")).arg(m_place);
@@ -880,6 +938,7 @@ void MainWindow::stop()
     m_debugger->gdb().disconnected();
     m_sampler.stop();
     tick(); // collect the last samples
+    updateGdb();
 }
 
 void MainWindow::tick()
@@ -920,6 +979,7 @@ void MainWindow::tick()
         m_plot->update();
     m_spectrum->refresh(m_plot->viewEnd(), !m_timer.isActive());
     updateValues(status);
+    readLimits(status);
     showStatus(status);
 }
 

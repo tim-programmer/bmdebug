@@ -99,6 +99,7 @@ MiRecord parseMi(const QByteArray &line)
     case '*': r.kind = MiRecord::Kind::Exec; break;
     case '=': r.kind = MiRecord::Kind::Notify; break;
     case '~': r.kind = MiRecord::Kind::Console; r.text = p.string(); return r;
+    case '&': r.kind = MiRecord::Kind::Log; r.text = p.string(); return r;
     default: return r;
     }
     r.name = QString::fromLatin1(p.word());

@@ -287,7 +287,7 @@ int main(int argc, char **argv)
     CHECK(again.openElf(argv[1]));
     again.showSource(true);
     WAIT(again.debugger()->gdb().breakpoints().size() == 1);
-    CHECK(again.debugger()->breakpointList()->topLevelItemCount() == 1);
+    CHECK(again.debugger()->breakpointPanel()->tree()->topLevelItemCount() == 1);
     std::printf("%d failure(s)\n", failures);
     return failures != 0;
 }

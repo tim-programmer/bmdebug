@@ -1,4 +1,5 @@
 #include "app/debugger.h"
+#include "app/breakpoint_panel.h"
 
 #include <QApplication>
 #include <QClipboard>
@@ -32,8 +33,7 @@ Debugger::Debugger(QObject *parent) : QObject(parent)
     m_source = new SourceView;
     m_stack = makeTree({tr("Function"), tr("Location")}, false);
     m_locals = makeTree({tr("Name"), tr("Value"), tr("Type")}, true);
-    m_breaks = makeTree({tr("Breakpoint"), tr("Condition"), tr("Hits")}, false);
-    m_breaks->setContextMenuPolicy(Qt::CustomContextMenu);
+    m_breaks = new BreakpointPanel;
 
     connect(m_source, &SourceView::opened, this, &Debugger::setUpEdit);
     connect(&m_gdb, &GdbSession::framesChanged, this, &Debugger::showFrames);
@@ -67,18 +67,21 @@ Debugger::Debugger(QObject *parent) : QObject(parent)
         openItem(item);
     });
     connect(m_locals, &QTreeWidget::itemCollapsed, this, [this](QTreeWidgetItem *item) { m_open.remove(pathOf(item)); });
-    connect(m_breaks, &QTreeWidget::itemChanged, this, [this](QTreeWidgetItem *item, int column) {
-        if (column == 0 && !m_filling)
-            m_gdb.setEnabled(item->data(0, kNumber).toInt(), item->checkState(0) == Qt::Checked);
+    connect(&m_gdb, &GdbSession::stateChanged, this, [this] {
+        if (m_gdb.state() != GdbSession::State::Halted)
+            m_breaks->setHit(0);
     });
-    connect(m_breaks, &QTreeWidget::itemActivated, this, [this](QTreeWidgetItem *item) {
+    connect(m_breaks, &BreakpointPanel::addRequested, this, &Debugger::addBreakpoint);
+    connect(m_breaks, &BreakpointPanel::removeRequested, &m_gdb, &GdbSession::removeBreakpoint);
+    connect(m_breaks, &BreakpointPanel::enableRequested, &m_gdb, &GdbSession::setEnabled);
+    connect(m_breaks, &BreakpointPanel::conditionRequested, &m_gdb, &GdbSession::setCondition);
+    connect(m_breaks, &BreakpointPanel::openRequested, this, [this](int number) {
         for (const auto &b : m_gdb.breakpoints())
-            if (b.number == item->data(0, kNumber).toInt())
+            if (b.number == number && !b.file.isEmpty()) {
+                emit sourceWanted();
                 m_source->open(b.file, b.line);
-    });
-    connect(m_breaks, &QWidget::customContextMenuRequested, this, [this](const QPoint &pos) {
-        if (const auto *item = m_breaks->itemAt(pos))
-            breakpointMenu(item->data(0, kNumber).toInt(), m_breaks->viewport()->mapToGlobal(pos));
+                return;
+            }
     });
 }
 
@@ -103,8 +106,10 @@ void Debugger::setElf(const QString &path)
         const auto all = QSettings().value(QStringLiteral("breakpoints")).toMap();
         for (const QVariant &v : all[m_elf].toList()) {
             const QVariantList b = v.toList();
-            if (b.size() == 4)
-                m_kept.push_back({0, b[0].toString(), b[1].toInt(), b[2].toString(), b[3].toBool(), 0});
+            if (b.size() == 4 || b.size() == 6) { // 4: from before there were others than lines
+                m_kept.push_back({0, b[0].toString(), b[1].toInt(), b[2].toString(), b[3].toBool(), 0,
+                                  GdbSession::Breakpoint::Kind(b.value(4).toInt()), b.value(5).toString(), {}, {}});
+            }
         }
     }
     if (m_enabled)
@@ -126,7 +131,7 @@ void Debugger::startGdb()
     m_gdb.start(gdb, m_elf);
     m_restoring = true; // so that the list is not saved half full
     for (const auto &b : std::vector(m_kept))
-        m_gdb.addBreakpoint(b.file, b.line, b.condition, b.enabled);
+        m_gdb.addBreakpoint(b);
     // Its answer comes after those for the breakpoints.
     m_gdb.codeLines({}, [this](const QSet<int> &) {
         m_restoring = false;
@@ -152,6 +157,17 @@ void Debugger::toggleBreakpoint(const QString &file, int line)
             return;
         }
     m_gdb.addBreakpoint(file, line);
+    emit breakpointAdded();
+}
+
+void Debugger::addBreakpoint(const QString &expression, GdbSession::Breakpoint::Kind kind)
+{
+    if (m_gdb.state() == GdbSession::State::Off)
+        return;
+    GdbSession::Breakpoint b;
+    b.kind = kind;
+    b.expression = expression;
+    m_gdb.addBreakpoint(b);
     emit breakpointAdded();
 }
 
@@ -222,6 +238,7 @@ void Debugger::askCondition(int number)
 
 void Debugger::showFrames()
 {
+    m_breaks->setHit(m_gdb.stopBreakpoint());
     const QSignalBlocker block(m_stack);
     m_filling = true;
     m_stack->clear();
@@ -310,17 +327,7 @@ void Debugger::showBreakpoints()
 {
     if (m_restoring)
         return;
-    m_filling = true;
-    m_breaks->clear();
-    for (const auto &b : m_gdb.breakpoints()) {
-        auto *item = new QTreeWidgetItem(m_breaks, {QStringLiteral("%1:%2").arg(QFileInfo(b.file).fileName()).arg(b.line),
-                                                    b.condition, QString::number(b.hits)});
-        item->setData(0, kNumber, b.number);
-        item->setCheckState(0, b.enabled ? Qt::Checked : Qt::Unchecked);
-        item->setToolTip(0, b.file);
-    }
-    m_breaks->resizeColumnToContents(0);
-    m_filling = false;
+    m_breaks->show(m_gdb.breakpoints());
     updateMarks();
     if (m_gdb.state() != GdbSession::State::Off) {
         m_kept = m_gdb.breakpoints();
@@ -346,7 +353,7 @@ void Debugger::save() const
     auto all = settings.value(QStringLiteral("breakpoints")).toMap();
     QVariantList list;
     for (const auto &b : m_kept)
-        list << QVariant(QVariantList{b.file, b.line, b.condition, b.enabled});
+        list << QVariant(QVariantList{b.file, b.line, b.condition, b.enabled, int(b.kind), b.expression});
     if (all.value(m_elf).toList() == list)
         return;
     list.isEmpty() ? void(all.remove(m_elf)) : void(all[m_elf] = list);

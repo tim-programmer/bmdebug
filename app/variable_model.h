@@ -12,7 +12,7 @@
 class VariableModel : public QStandardItemModel {
     Q_OBJECT
 public:
-    enum Role { EntryRole = Qt::UserRole + 1, PathRole, ChoicesRole };
+    enum Role { EntryRole = Qt::UserRole + 1, PathRole, ChoicesRole, BreakableRole };
     enum Column { Name, Value, Type, Address, Columns };
 
     using QStandardItemModel::QStandardItemModel;

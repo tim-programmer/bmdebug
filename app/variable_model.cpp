@@ -243,6 +243,13 @@ QVariant VariableModel::data(const QModelIndex &index, int role) const
 {
     if (role == Qt::ForegroundRole && index.column() == Value && !m_live)
         return QGuiApplication::palette().brush(QPalette::Disabled, QPalette::Text);
+    if (role == BreakableRole) { // what one of the chip's comparators can watch
+        const Entry *e = index.isValid() ? entry(index) : nullptr;
+        if (!e || e->group || m_program->childCount(e->node) > 0)
+            return false;
+        const uint32_t size = m_program->types[size_t(e->node.type)].size;
+        return (size == 1 || size == 2 || size == 4) && e->node.address % size == 0;
+    }
     if (role == ChoicesRole && index.isValid()) {
         QStringList names;
         for (const auto &name : probe::choices(*m_program, entry(index)->node))

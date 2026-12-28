@@ -1,5 +1,6 @@
 #pragma once
 #include "app/history.h"
+#include "app/breakpoint_panel.h"
 #include "probe/gdb_server.h"
 #include "probe/live_sampler.h"
 #include "probe/rtos.h"
@@ -85,6 +86,8 @@ private:
     void updateValues(const probe::LiveSampler::Status &status);
     void writeValue(const probe::Edit &edit);
     void showStatus(const probe::LiveSampler::Status &status);
+    void updateGdb(); // starts or ends it, depending on what is shown
+    void readLimits(const probe::LiveSampler::Status &status);
     void showEndpoint();
     // Hands run control to the source debugger's GDB, which halts the core for a moment.
     bool attachDebugger(bool thenContinue);
@@ -112,6 +115,9 @@ private:
 
     Debugger *m_debugger;
     std::vector<QDockWidget *> m_sourceDocks;
+    QDockWidget *m_breaksDock;
+    std::shared_ptr<BreakpointPanel::Limits> m_limits; // null until asked for
+    std::future<void> m_limitsRead;
     VariablePanel *m_variables, *m_watch;
     QDockWidget *m_watchDock;
     QStringList m_watched, m_hexadecimal; // paths

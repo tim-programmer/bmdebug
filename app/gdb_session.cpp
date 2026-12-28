@@ -1,5 +1,6 @@
 #include "app/gdb_session.h"
 
+#include <QRegularExpression>
 #include <QFileInfo>
 #include <QSet>
 #include <QStandardPaths>
@@ -106,6 +107,8 @@ void GdbSession::send(const QString &command, Reply reply)
 
 void GdbSession::readOutput()
 {
+    if (m_quitting) // whoever listens may be gone already
+        return;
     m_buffer += m_process.readAllStandardOutput();
     for (qsizetype end; (end = m_buffer.indexOf('\n')) >= 0;) {
         const QByteArray line = m_buffer.left(end).trimmed();
@@ -121,11 +124,19 @@ void GdbSession::handle(const MiRecord &r)
     switch (r.kind) {
     case MiRecord::Kind::Result:
         if (const auto it = m_replies.find(r.token); it != m_replies.end()) {
-            const Reply reply = std::move(*it);
-            m_replies.erase(it);
+            const Reply reply = *it;
+            if (r.name == QLatin1String("running")) { // an error may still follow
+                if (m_runToken != r.token)
+                    m_replies.remove(m_runToken);
+                m_runToken = r.token;
+            } else {
+                m_replies.erase(it);
+            }
             reply(r);
         }
+        m_notes.clear();
         break;
+    case MiRecord::Kind::Log: m_notes += r.text; break;
     case MiRecord::Kind::Exec:
         if (r.name == QLatin1String("running") && m_state == State::Halted)
             setState(State::Running);
@@ -135,6 +146,11 @@ void GdbSession::handle(const MiRecord &r)
     case MiRecord::Kind::Notify:
         if (r.name == QLatin1String("breakpoint-modified"))
             updateBreakpoint(r.data[QStringLiteral("bkpt")].toMap());
+        else if (r.name == QLatin1String("breakpoint-deleted")) { // such as one for a local variable that is gone
+            const int number = r.data[QStringLiteral("id")].toInt();
+            if (std::erase_if(m_breakpoints, [&](const auto &b) { return b.number == number; }) > 0)
+                emit breakpointsChanged();
+        }
         break;
     default: break;
     }
@@ -226,16 +242,21 @@ void GdbSession::stopped(const QVariantMap &data)
         f();
     if (ours) {
         // Its reply comes after those of everything that was just sent.
-        send(QStringLiteral("-exec-continue"), [this](const MiRecord &r) {
-            m_pausing = false;
-            if (r.name == QLatin1String("error")) {
-                emit message(r.data[QStringLiteral("msg")].toString());
-                refresh();
-            }
-        });
+        resumeOurs();
         return;
     }
     m_reason = reason;
+    m_stopNumber = data[QStringLiteral("bkptno")].toInt();
+    m_stopDetail.clear();
+    for (const char *key : {"wpt", "hw-rwpt", "hw-awpt"})
+        if (const auto w = data[QLatin1String(key)].toMap(); !w.isEmpty()) {
+            const auto value = data[QStringLiteral("value")].toMap();
+            const QString name = w[QStringLiteral("exp")].toString(), old = value[QStringLiteral("old")].toString(),
+                          now = value.contains(QStringLiteral("new")) ? value[QStringLiteral("new")].toString()
+                                                                       : value[QStringLiteral("value")].toString();
+            m_stopNumber = w[QStringLiteral("number")].toInt();
+            m_stopDetail = old.isEmpty() ? tr("%1 was used, and is %2").arg(name, now) : tr("%1 changed from %2 to %3").arg(name, old, now);
+        }
     refresh();
 }
 
@@ -342,16 +363,56 @@ void GdbSession::execute(const QString &command)
 {
     if (m_state != State::Halted || m_pausing)
         return;
-    send(command, [this](const MiRecord &r) {
+    send(command, [this, command](const MiRecord &r) {
         if (r.name != QLatin1String("error"))
             return;
-        emit message(r.data[QStringLiteral("msg")].toString());
+        const bool dropped = dropRefused(r);
+        if (!dropped)
+            emit message(r.data[QStringLiteral("msg")].toString());
         if (m_state == State::Running) {
+            setState(State::Halted);
+            dropped ? execute(command) : refresh();
+        }
+    });
+    setState(State::Running); // from here on GDB takes no other command
+}
+
+// Lets the core go on after halting it for a moment.
+void GdbSession::resumeOurs()
+{
+    send(QStringLiteral("-exec-continue"), [this](const MiRecord &r) {
+        if (r.name == QLatin1String("error") && dropRefused(r)) {
+            resumeOurs();
+            return;
+        }
+        m_pausing = false;
+        if (r.name == QLatin1String("error")) {
+            emit message(r.data[QStringLiteral("msg")].toString());
             setState(State::Halted);
             refresh();
         }
     });
-    setState(State::Running); // from here on GDB takes no other command
+}
+
+bool GdbSession::dropRefused(const MiRecord &error)
+{
+    // "Could not insert hardware watchpoint 5." or "Cannot insert hardware breakpoint 5."
+    static const QRegularExpression refused(QStringLiteral("insert (?:hardware )?(?:break|watch)point (\\d+)"));
+    QStringList names; // the details come before the error itself
+    for (auto it = refused.globalMatch(m_notes + error.data[QStringLiteral("msg")].toString()); it.hasNext();) {
+        const int number = it.next().captured(1).toInt();
+        for (auto &b : m_breakpoints)
+            if (b.number == number && b.enabled) {
+                b.enabled = false;
+                names << (b.expression.isEmpty() ? QStringLiteral("%1:%2").arg(QFileInfo(b.file).fileName()).arg(b.line) : b.expression);
+                send(QStringLiteral("-break-disable %1").arg(number));
+            }
+    }
+    if (names.isEmpty())
+        return false;
+    emit breakpointsChanged();
+    emit message(tr("The chip has no room for the breakpoint on %1, so it is switched off").arg(names.join(QStringLiteral(", "))));
+    return true;
 }
 
 void GdbSession::resume() { execute(QStringLiteral("-exec-continue")); }
@@ -422,37 +483,84 @@ void GdbSession::updateBreakpoint(const QVariantMap &b)
     emit breakpointsChanged();
 }
 
-void GdbSession::addBreakpoint(const QString &file, int line, const QString &condition, bool enabled)
+void GdbSession::addBreakpoint(const QString &file, int line)
 {
+    Breakpoint b;
+    b.file = file;
+    b.line = line;
+    addBreakpoint(b);
+}
+
+void GdbSession::addBreakpoint(const Breakpoint &wanted)
+{
+    using Kind = Breakpoint::Kind;
+    const auto same = [](const Breakpoint &a, const Breakpoint &b) {
+        return a.kind == b.kind && a.file == b.file && a.line == b.line && (!a.file.isEmpty() || a.expression == b.expression);
+    };
+    const auto keep = [this, same](const Breakpoint &added) {
+        if (std::any_of(m_breakpoints.begin(), m_breakpoints.end(), [&](const auto &x) { return same(x, added); })) {
+            removeBreakpoint(added.number);
+            return false;
+        }
+        m_breakpoints.push_back(added);
+        return true;
+    };
     whileHalted([=, this] {
+        if (wanted.kind != Kind::Code) {
+            const QString option = wanted.kind == Kind::Read ? QStringLiteral("-r ") : wanted.kind == Kind::Access ? QStringLiteral("-a ") : QString();
+            send(QStringLiteral("-break-watch ") + option + miQuote(wanted.expression), [=, this](const MiRecord &r) {
+                if (r.name == QLatin1String("error")) {
+                    emit message(r.data[QStringLiteral("msg")].toString());
+                    return;
+                }
+                Breakpoint added = wanted;
+                added.condition.clear();
+                added.hits = 0;
+                for (const char *key : {"wpt", "hw-rwpt", "hw-awpt"})
+                    if (r.data.contains(QLatin1String(key)))
+                        added.number = r.data[QLatin1String(key)].toMap()[QStringLiteral("number")].toInt();
+                if (!keep(added))
+                    return;
+                if (!wanted.enabled)
+                    send(QStringLiteral("-break-disable %1").arg(added.number));
+                if (!wanted.condition.isEmpty())
+                    setCondition(added.number, wanted.condition);
+                emit breakpointsChanged();
+            });
+            return;
+        }
         QString command = QStringLiteral("-break-insert ");
-        if (!condition.isEmpty())
-            command += QStringLiteral("-c %1 ").arg(miQuote(condition));
-        if (!enabled)
+        if (!wanted.condition.isEmpty())
+            command += QStringLiteral("-c %1 ").arg(miQuote(wanted.condition));
+        if (!wanted.enabled)
             command += QStringLiteral("-d ");
-        send(command + miQuote(QStringLiteral("%1:%2").arg(file).arg(line)), [=, this](const MiRecord &r) {
+        const QString place = wanted.expression.isEmpty() ? QStringLiteral("%1:%2").arg(wanted.file).arg(wanted.line) : wanted.expression;
+        send(command + miQuote(place), [=, this](const MiRecord &r) {
             if (r.name == QLatin1String("error")) {
                 emit message(r.data[QStringLiteral("msg")].toString());
                 return;
             }
             const QVariantMap b = r.data[QStringLiteral("bkpt")].toMap();
-            // With code in several places, the details are in the locations.
             const QVariantMap at = b.contains(QStringLiteral("line")) ? b
                                  : b[QStringLiteral("locations")].toList().value(0).toMap();
-            Breakpoint added;
+            Breakpoint added = wanted;
             added.number = b[QStringLiteral("number")].toInt();
-            added.file = file;
-            added.line = at.contains(QStringLiteral("line")) ? at[QStringLiteral("line")].toInt() : line; // may have moved
-            added.condition = condition;
-            added.enabled = enabled;
-            const bool twice = std::any_of(m_breakpoints.begin(), m_breakpoints.end(),
-                                           [&](const auto &x) { return x.file == file && x.line == added.line; });
-            if (twice) {
-                removeBreakpoint(added.number);
-                return;
+            added.hits = 0;
+            added.function = at[QStringLiteral("func")].toString();
+            added.addresses.clear();
+            QVariantList places = b[QStringLiteral("locations")].toList();
+            places << b;
+            for (const QVariant &place : places) {
+                bool ok = false;
+                if (const quint32 address = place.toMap()[QStringLiteral("addr")].toString().toUInt(&ok, 0); ok)
+                    added.addresses << address;
             }
-            m_breakpoints.push_back(added);
-            emit breakpointsChanged();
+            if (at.contains(QStringLiteral("line")))
+                added.line = at[QStringLiteral("line")].toInt(); // may have moved
+            if (!wanted.expression.isEmpty())
+                added.file = at[QStringLiteral("fullname")].toString();
+            if (keep(added))
+                emit breakpointsChanged();
         });
     });
 }
@@ -470,6 +578,7 @@ void GdbSession::setCondition(int number, const QString &condition)
         send(QStringLiteral("-break-condition %1 %2").arg(number).arg(condition), [=, this](const MiRecord &r) {
             if (r.name == QLatin1String("error")) {
                 emit message(r.data[QStringLiteral("msg")].toString());
+                emit breakpointsChanged(); // back to the old one
                 return;
             }
             for (auto &b : m_breakpoints)
