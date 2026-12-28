@@ -1,6 +1,7 @@
 #include "app/gdb_session.h"
 
 #include <QRegularExpression>
+#include <memory>
 #include <QFileInfo>
 #include <QSet>
 #include <QStandardPaths>
@@ -542,6 +543,108 @@ void GdbSession::evaluate(const QString &expression, std::function<void(QString)
          [this, then = std::move(then), epoch = m_epoch](const MiRecord &r) {
         if (epoch == m_epoch && r.name == QLatin1String("done"))
             then(r.data[QStringLiteral("value")].toString());
+    });
+}
+
+void GdbSession::registers(std::function<void(std::vector<Register>)> then)
+{
+    if (m_state != State::Halted || m_pausing)
+        return;
+    // Which there are depends on the chip, and is only known once connected.
+    send(QStringLiteral("-data-list-register-names"), [this, then = std::move(then), epoch = m_epoch](const MiRecord &names) {
+        if (epoch != m_epoch)
+            return;
+        // S registers show what is in the D registers in a more useful way.
+        static const QRegularExpression wanted(QStringLiteral("^(r\\d+|sp|lr|pc|xpsr|msp|psp|primask|basepri|faultmask|control|s\\d+|fpscr)$"));
+        QStringList all, numbers;
+        for (const QVariant &n : names.data[QStringLiteral("register-names")].toList()) {
+            if (wanted.match(n.toString()).hasMatch())
+                numbers << QString::number(all.size());
+            all << n.toString();
+        }
+        const QString ask = QStringLiteral("-data-list-register-values --thread 1 --frame %1 --skip-unavailable %2 %3").arg(m_frame);
+        const auto values = std::make_shared<QHash<int, QString>>();
+        const auto read = [](const MiRecord &r, QHash<int, QString> &to) {
+            for (const QVariant &v : r.data[QStringLiteral("register-values")].toList())
+                to[v.toMap()[QStringLiteral("number")].toInt()] = v.toMap()[QStringLiteral("value")].toString();
+        };
+        send(ask.arg(QStringLiteral("x"), numbers.join(QLatin1Char(' '))), [read, values](const MiRecord &r) { read(r, *values); });
+        send(ask.arg(QStringLiteral("N"), numbers.join(QLatin1Char(' '))), [=, this](const MiRecord &r) {
+            if (epoch != m_epoch)
+                return;
+            QHash<int, QString> natural;
+            read(r, natural);
+            std::vector<Register> list;
+            for (const QString &n : numbers) {
+                const int i = n.toInt();
+                if (!values->contains(i))
+                    continue;
+                Register reg{all[i], values->value(i), {}};
+                if (reg.name.startsWith(QLatin1Char('s')) && reg.name != QLatin1String("sp")) {
+                    reg.value = natural.value(i);
+                } else {
+                    static const QRegularExpression symbol(QStringLiteral("<(.+)>"));
+                    reg.symbol = symbol.match(natural.value(i)).captured(1);
+                    bool ok = false;
+                    const uint32_t v = reg.value.toUInt(&ok, 0);
+                    if (ok)
+                        reg.value = QStringLiteral("0x%1").arg(v, reg.name.endsWith(QLatin1String("mask")) || reg.name == QLatin1String("basepri") || reg.name == QLatin1String("control") ? 2 : 8, 16, QLatin1Char('0'));
+                }
+                list.push_back(std::move(reg));
+            }
+            // GDB puts the S registers last, after its own numbering.
+            std::stable_partition(list.begin(), list.end(), [](const Register &x) { return x.name == QLatin1String("sp") || !x.name.startsWith(QLatin1Char('s')); });
+            then(std::move(list));
+        });
+    });
+}
+
+void GdbSession::setRegister(const QString &name, const QString &value)
+{
+    if (m_state != State::Halted || m_pausing || !m_task.isEmpty() || m_frame != 0)
+        return;
+    send(QStringLiteral("-data-evaluate-expression --thread 1 --frame 0 ") + miQuote(QStringLiteral("$%1 = (%2)").arg(name, value)), [this, epoch = m_epoch](const MiRecord &r) {
+        if (r.name == QLatin1String("error"))
+            emit message(r.data[QStringLiteral("msg")].toString());
+        else if (epoch == m_epoch)
+            refresh(); // it may be somewhere else now
+    });
+}
+
+void GdbSession::disassemble(const QString &place, std::function<void(std::vector<CodeLine>, QString)> then)
+{
+    if ((m_state != State::Halted && m_state != State::Offline) || m_pausing)
+        return;
+    const auto instructions = [](const QVariant &list) {
+        std::vector<Instruction> all;
+        for (const QVariant &v : list.toList()) {
+            const QVariantMap i = v.toMap();
+            all.push_back({i[QStringLiteral("address")].toString().toUInt(nullptr, 0), i[QStringLiteral("func-name")].toString(),
+                           i[QStringLiteral("inst")].toString(), i[QStringLiteral("opcodes")].toString(), i[QStringLiteral("offset")].toInt()});
+        }
+        return all;
+    };
+    send(QStringLiteral("-data-disassemble -a %1 -- 5").arg(miQuote(place)), [=, this](const MiRecord &r) {
+        if (r.name != QLatin1String("error")) {
+            std::vector<CodeLine> lines;
+            for (const QVariant &v : r.data[QStringLiteral("asm_insns")].toList()) {
+                const QVariantMap l = v.toMap();
+                if (l.contains(QStringLiteral("address"))) // without debug info it is just the instructions
+                    return then({{{}, 0, instructions(r.data[QStringLiteral("asm_insns")])}}, {});
+                lines.push_back({localName(l[QStringLiteral("fullname")].toString()), l[QStringLiteral("line")].toInt(), instructions(l[QStringLiteral("line_asm_insn")])});
+            }
+            return then(std::move(lines), {});
+        }
+        bool isNumber = false;
+        const uint32_t address = place.toUInt(&isNumber, 0) & ~1u;
+        if (!isNumber)
+            return then({}, r.data[QStringLiteral("msg")].toString());
+        send(QStringLiteral("-data-disassemble -s %1 -e %2 -- 2").arg(address).arg(uint64_t(address) + 64), [=](const MiRecord &raw) {
+            auto all = instructions(raw.data[QStringLiteral("asm_insns")]);
+            if (all.empty())
+                return then({}, raw.data[QStringLiteral("msg")].toString());
+            then({{{}, 0, std::move(all)}}, {});
+        });
     });
 }
 

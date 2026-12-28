@@ -88,9 +88,9 @@ limits and what was tested: `docs/debugging.md`.
 If the firmware ends up in a fault handler, the status bar says why, such as "division by
 zero", even while you are only plotting.
 
-### Registers
+### Memory and registers
 
-*Registers* shows the chip's peripheral registers and fields by name, live and editable. See
+The *Machine* menu has memory (also while running), disassembly and the CPU registers. Its *Peripherals* shows the chip's peripheral registers and fields by name, live and editable. See
 `docs/debugging.md` for what is read, and what is not.
 
 ### Tasks
@@ -207,6 +207,10 @@ programs in the board's RAM. The first loads its own, and load the PoC program a
 A program of over 250 KB as a fourth argument also tests cancelling:
 
     make -C poc/firmware flash && QT_QPA_PLATFORM=offscreen build/flash_test poc/firmware/build/poc.elf poc/firmware/build/poc-flash.elf /tmp
+
+`machine_test` checks memory, disassembly and CPU registers:
+
+    QT_QPA_PLATFORM=offscreen build/machine_test poc/firmware/build/poc.elf /tmp
 
 `register_test` reads and changes peripheral registers. It hangs the chip's bus on purpose and resets the board
 through its pin, so the program in RAM is gone afterwards:

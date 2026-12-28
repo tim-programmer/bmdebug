@@ -149,6 +149,7 @@ void VariablePanel::showMenu(const QPoint &pos)
     menu.addSeparator();
     if (index.data(VariableModel::BreakableRole).toBool())
         menu.addAction(tr("Stop when it changes"), this, [this, path] { emit breakRequested(path); });
+    menu.addAction(tr("Show in memory"), this, [this, path] { emit memoryRequested(path); });
     if (m_kind == Kind::All)
         menu.addAction(tr("Watch %1").arg(path), this, [this, path] { emit watchRequested(path, true); });
     else if (!index.parent().isValid())

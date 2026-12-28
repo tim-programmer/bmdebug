@@ -1,5 +1,6 @@
 #include "app/mi.h"
 #include "app/csv.h"
+#include "app/cpu_panel.h"
 #include "app/history.h"
 #include "app/packs.h"
 #include "app/path_map.h"
@@ -1264,6 +1265,19 @@ private slots:
         h.append({b, a}, std::vector<double>{2, 20, 12});
         QCOMPARE(h.value(0, 2), 20.0);
         QCOMPARE(h.value(1, 2), 12.0);
+    }
+
+    void cpuRegisters()
+    {
+        QCOMPARE(CpuPanel::meaning("xpsr", 0x6100000F), "-ZC--, SysTick");
+        QCOMPARE(CpuPanel::meaning("xpsr", 0x89000000), "N---Q, thread mode");
+        QCOMPARE(CpuPanel::meaning("xpsr", 0x01000013), "-----, interrupt 3");
+        QVERIFY(CpuPanel::meaning("xpsr", 0x00000000).contains("not Thumb"));
+        QCOMPARE(CpuPanel::meaning("control", 6), "privileged, on psp, uses the FPU");
+        QCOMPARE(CpuPanel::meaning("primask", 1), "interrupts off");
+        QCOMPARE(CpuPanel::meaning("lr", 0xFFFFFFBC), "return from an exception to thread mode, on psp");
+        QCOMPARE(CpuPanel::meaning("lr", 0xFFFFFFF1), "return from an exception to a handler, on msp");
+        QVERIFY(CpuPanel::meaning("lr", 0x20020001).isEmpty() && CpuPanel::meaning("r0", 1).isEmpty());
     }
 
     void registerMaps()

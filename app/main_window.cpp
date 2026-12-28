@@ -1,4 +1,7 @@
 #include "app/main_window.h"
+#include "app/cpu_panel.h"
+#include "app/disassembly_panel.h"
+#include "app/memory_panel.h"
 #include "app/csv.h"
 #include "app/debugger.h"
 #include "app/plot_widget.h"
@@ -161,7 +164,7 @@ MainWindow::MainWindow()
     m_breaksDock->hide();
 
     m_registers = new RegisterPanel;
-    m_registersDock = new QDockWidget(tr("Registers"));
+    m_registersDock = new QDockWidget(tr("Peripherals"));
     m_registersDock->setObjectName(QStringLiteral("registers"));
     m_registersDock->setWidget(m_registers);
     addDockWidget(Qt::RightDockWidgetArea, m_registersDock);
@@ -189,6 +192,41 @@ MainWindow::MainWindow()
         }
         loadRegisters(); // the chip may have changed meanwhile
     });
+    m_memory = new MemoryPanel;
+    m_memory->resolve = [this](const QString &text) { return addressOf(text); };
+    m_disassembly = new DisassemblyPanel(m_debugger->gdb());
+    m_cpu = new CpuPanel(m_debugger->gdb());
+    const auto addPanel = [&](const QString &title, const char *name, QWidget *widget, Qt::DockWidgetArea area) {
+        auto *d = new QDockWidget(title);
+        d->setObjectName(QLatin1String(name));
+        d->setWidget(widget);
+        addDockWidget(area, d);
+        d->hide();
+        return d;
+    };
+    m_memoryDock = addPanel(tr("Memory"), "memory", m_memory, Qt::BottomDockWidgetArea);
+    m_disassemblyDock = addPanel(tr("Disassembly"), "disassembly", m_disassembly, Qt::RightDockWidgetArea);
+    m_cpuDock = addPanel(tr("CPU registers"), "cpu", m_cpu, Qt::RightDockWidgetArea);
+    const auto say = [this](const QString &text) { statusBar()->showMessage(text, 8000); };
+    connect(m_memory->view(), &MemoryView::edited, this, &MainWindow::writeValue);
+    connect(m_memory->view(), &MemoryView::message, this, say);
+    connect(m_disassembly, &DisassemblyPanel::message, this, say);
+    connect(m_disassembly, &DisassemblyPanel::breakpointToggled, this, [this](uint32_t address) {
+        for (const auto &b : m_debugger->gdb().breakpoints())
+            if (b.addresses.contains(address)) {
+                m_debugger->gdb().removeBreakpoint(b.number);
+                return;
+            }
+        m_debugger->addBreakpoint(QStringLiteral("*0x%1").arg(address, 8, 16, QLatin1Char('0')), GdbSession::Breakpoint::Kind::Code);
+    });
+    connect(m_cpu, &CpuPanel::memoryRequested, this, [this](uint32_t address) { showMemory(QStringLiteral("0x%1").arg(address, 8, 16, QLatin1Char('0'))); });
+    connect(m_cpu, &CpuPanel::codeRequested, this, [this](uint32_t address) {
+        m_disassemblyDock->show();
+        m_disassemblyDock->raise();
+        m_disassembly->open(QStringLiteral("0x%1").arg(address, 8, 16, QLatin1Char('0')));
+    });
+    for (auto *panel : {m_variables, m_watch})
+        connect(panel, &VariablePanel::memoryRequested, this, &MainWindow::showMemory);
     connect(m_debugger, &Debugger::sourceWanted, this, [this] { showSource(true); });
     connect(&m_debugger->gdb(), &GdbSession::framesChanged, this, [this] {
         const auto &gdb = m_debugger->gdb();
@@ -314,7 +352,24 @@ MainWindow::MainWindow()
     connect(m_sourceAction, &QAction::toggled, this, &MainWindow::showSource);
     auto *registers = m_registersDock->toggleViewAction();
     registers->setToolTip(tr("The chip's peripheral registers"));
-    bar->addAction(registers);
+    auto *machine = new QToolButton;
+    machine->setText(tr("Machine"));
+    machine->setIcon(QIcon::fromTheme(QStringLiteral("cpu"), style()->standardIcon(QStyle::SP_ComputerIcon)));
+    machine->setToolTip(tr("Memory, instructions and registers"));
+    machine->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    machine->setPopupMode(QToolButton::InstantPopup);
+    auto *machineMenu = new QMenu(machine);
+    for (auto *d : {m_registersDock, m_cpuDock, m_memoryDock, m_disassemblyDock})
+        machineMenu->addAction(d->toggleViewAction());
+    m_cpuDock->toggleViewAction()->setShortcut(Qt::ALT | Qt::Key_1);
+    m_memoryDock->toggleViewAction()->setShortcut(Qt::ALT | Qt::Key_2);
+    m_disassemblyDock->toggleViewAction()->setShortcut(Qt::ALT | Qt::Key_3);
+    for (auto *d : {m_cpuDock, m_memoryDock, m_disassemblyDock})
+        addAction(d->toggleViewAction()); // for the shortcuts
+    for (auto *d : {m_cpuDock, m_disassemblyDock}) // these come from GDB
+        connect(d->toggleViewAction(), &QAction::toggled, this, &MainWindow::updateGdb, Qt::QueuedConnection);
+    machine->setMenu(machineMenu);
+    bar->addWidget(machine);
     auto *breaks = m_breaksDock->toggleViewAction();
     breaks->setIcon(QIcon::fromTheme(QStringLiteral("breakpoint"), QIcon::fromTheme(QStringLiteral("media-record"))));
     breaks->setShortcut(Qt::CTRL | Qt::Key_B);
@@ -859,6 +914,7 @@ void MainWindow::updateValues(const probe::LiveSampler::Status &status)
     const bool elsewhere = !m_running.isEmpty() && m_running != m_elfPath;
     m_tasks->setLive(live && !elsewhere);
     m_registers->setLive(live);
+    m_memory->view()->setLive(live);
     if (!live) {
         m_fault.clear();
         m_smallReads.clear();
@@ -869,6 +925,7 @@ void MainWindow::updateValues(const probe::LiveSampler::Status &status)
         for (auto *panel : {m_variables, m_watch})
             panel->showValues(*snapshot);
         m_registers->showValues(*snapshot);
+        m_memory->view()->showValues(*snapshot);
         const auto faults = probe::readFaults(*snapshot);
         m_fault = faults && probe::inFaultHandler(*faults) ? QString::fromStdString(probe::describeFault(*faults)) : QString();
         // Not every reset breaks the connection. Reading the flag has cleared it, so pass it on.
@@ -900,6 +957,7 @@ void MainWindow::updateValues(const probe::LiveSampler::Status &status)
     for (auto *panel : {m_variables, m_watch})
         panel->addWords(words);
     m_registers->addWords(words);
+    m_memory->view()->addWords(words);
     probe::addFaultWords(words);
     words.push_back(kDhcsr);
     if (!m_others.empty())
@@ -912,6 +970,31 @@ void MainWindow::updateValues(const probe::LiveSampler::Status &status)
     }
     watcher.request(std::move(words));
     m_valueTimer.start();
+}
+
+uint32_t MainWindow::addressOf(const QString &expression) const
+{
+    // A name or a number, and possibly something to add.
+    static const QRegularExpression form(QStringLiteral("^&?\\s*(.+?)\\s*(?:([+-])\\s*(0x[0-9a-fA-F]+|\\d+))?$"));
+    const auto m = form.match(expression);
+    const QString name = m.captured(1);
+    bool ok = false;
+    uint32_t address = name.toUInt(&ok, 0);
+    if (!ok) {
+        const auto node = shown().node(name.toStdString());
+        if (!node)
+            throw std::runtime_error(tr("%1 is neither an address nor a variable").arg(expression).toStdString());
+        address = node->address;
+    }
+    const uint32_t offset = m.captured(3).toUInt(nullptr, 0);
+    return m.captured(2) == QLatin1String("-") ? address - offset : address + offset;
+}
+
+void MainWindow::showMemory(const QString &expression)
+{
+    m_memoryDock->show();
+    m_memoryDock->raise();
+    m_memory->open(expression);
 }
 
 void MainWindow::writeValue(const probe::Edit &edit)
@@ -1101,7 +1184,7 @@ void MainWindow::showSource(bool on)
 void MainWindow::updateGdb()
 {
     // While GDB is in charge of the core it stays, whatever is shown.
-    m_debugger->setEnabled(m_sourceAction->isChecked() || !m_breaksDock->isHidden() || m_debugger->gdb().attached());
+    m_debugger->setEnabled(m_sourceAction->isChecked() || !m_breaksDock->isHidden() || !m_cpuDock->isHidden() || !m_disassemblyDock->isHidden() || m_debugger->gdb().attached());
     m_attachTried = false;
 }
 
@@ -1445,6 +1528,9 @@ void MainWindow::busStuck()
     QStringList names;
     for (const uint32_t address : suspects)
         names << m_registers->model()->peripheralsAt(address);
+    if (names.isEmpty())
+        if (const auto memory = m_memory->view()->untried(); !memory.empty())
+            m_stuckAt = tr("memory at 0x%1").arg(memory.front(), 8, 16, QLatin1Char('0'));
     names.removeDuplicates();
     if (names.isEmpty() || !m_registersOf)
         return;

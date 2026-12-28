@@ -20,6 +20,9 @@
 #include <future>
 #include <memory>
 
+class CpuPanel;
+class DisassemblyPanel;
+class MemoryPanel;
 class Debugger;
 class PlotWidget;
 class SpectrumWidget;
@@ -87,6 +90,10 @@ public:
     VariablePanel *variables() const { return m_variables; }
     VariablePanel *watch() const { return m_watch; }
     RegisterPanel *registers() const { return m_registers; }
+    MemoryPanel *memory() const { return m_memory; }
+    DisassemblyPanel *disassembly() const { return m_disassembly; }
+    CpuPanel *cpu() const { return m_cpu; }
+    void showMemory(const QString &expression); // opens the panel
     probe::LiveSampler &sampler() { return m_sampler; }
     TaskPanel *tasks() const { return m_tasks; }
     // Adds a variable, or a part of one, to the watch list or takes it off again.
@@ -253,6 +260,11 @@ private:
     QString m_stuckAt;
     QAction *m_pinReset;
     RegisterPanel *m_registers;
+    uint32_t addressOf(const QString &expression) const; // throws if there is none
+    MemoryPanel *m_memory;
+    DisassemblyPanel *m_disassembly;
+    CpuPanel *m_cpu;
+    QDockWidget *m_memoryDock, *m_disassemblyDock, *m_cpuDock;
     QDockWidget *m_registersDock;
     std::optional<Chip> m_registersOf; // whose are shown, or being read
     std::future<std::shared_ptr<const RegisterMap>> m_registersLoading;

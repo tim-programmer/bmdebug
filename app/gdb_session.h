@@ -90,6 +90,28 @@ public:
     void children(const QString &handle, std::function<void(std::vector<Value>)> then);
     void evaluate(const QString &expression, std::function<void(QString)> then);
 
+    struct Register {
+        QString name, value; // hexadecimal, or a decimal fraction
+        QString symbol;      // where it points into the program, if it does
+    };
+    // Those of the frame that is shown. Only answers while the core is halted.
+    void registers(std::function<void(std::vector<Register>)> then);
+    void setRegister(const QString &name, const QString &value); // of the core itself
+
+    struct Instruction {
+        uint32_t address = 0;
+        QString function, text, opcodes;
+        int offset = 0; // in the function
+    };
+    struct CodeLine {
+        QString file; // as in Frame
+        int line = 0; // 0: unknown
+        std::vector<Instruction> instructions;
+    };
+    // The function by that name or around that address, or a few instructions if there is none.
+    // Does nothing while the core runs. `then` gets nothing and an error if that fails.
+    void disassemble(const QString &place, std::function<void(std::vector<CodeLine>, QString error)> then);
+
     // A running core is halted for a moment to change breakpoints.
     const std::vector<Breakpoint> &breakpoints() const { return m_breakpoints; }
     void addBreakpoint(const QString &file, int line);

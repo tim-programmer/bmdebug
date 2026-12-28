@@ -140,7 +140,7 @@ build server, the ELF has paths that do not exist here. There are two ways to fi
 
 ## Peripheral registers
 
-*Registers* in the toolbar opens a tree of the chip's peripherals, registers and fields. The descriptions
+*Machine > Peripherals* in the toolbar opens a tree of the chip's peripherals, registers and fields. The descriptions
 are in the same CMSIS pack that flash programming uses, so the first time it asks which chip this is.
 
 - **Values** are live, but only for what is open and in view. A register that just changed is bold.
@@ -157,6 +157,29 @@ either. On the MCXN947 that is the RTC, so it is read only on request. About 145
 one register each, and none did this; those that protect or program the chip were left out. If another one does this, the status bar names it, and it is left alone from then on. If
 it could have been one of several, they all are. Only the reset pin helps: *Reset > Reset through the pin*. This
 starts what is in flash, so a program that was only in RAM has to be loaded again. For a J-Link this is untested.
+
+## Memory, instructions and CPU registers
+
+All three are in the *Machine* menu in the toolbar.
+
+**Memory** (Alt+2) also works while the core runs, and only reads what is in view. Give it an address, a variable or
+something like `buffer + 16`, or choose *Show in memory* for a variable.
+
+- Bytes, 16 or 32 bits, or floats, with text next to them. What just changed is bold.
+- Type at the cursor to change a value, and press Enter. Escape leaves it alone. Numbers are hexadecimal.
+- Dashes mean that there is no memory, or that it cannot be read.
+- Registers, at 0x40000000 and up, are not read here, since that can change them or hang the chip. External
+  memory from 0x60000000 to 0x9FFFFFFF is, and that is untested.
+- Flash cannot be changed here.
+
+**Disassembly** (Alt+3) follows the core whenever it halts, or the caller or task chosen in the call stack. Give it
+a function or an address to look elsewhere, also without a target. Double-click an instruction for a
+breakpoint. *Instruction* (Ctrl+F10) steps one at a time.
+
+**CPU registers** (Alt+1) shows those of the halted core, or of the chosen caller or task. xPSR, CONTROL and the like are
+explained. Double-click to change one, but only those of the core itself. C expressions such as `$sp + 8` work too.
+
+The last two come from GDB, so opening them starts it, and it takes charge of the core when that halts.
 
 ## Breakpoints
 
