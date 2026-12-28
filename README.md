@@ -131,6 +131,8 @@ If the program contains FreeRTOS, a **Tasks** panel appears: every task with its
 priority, what it waits for and for how much longer, and its stack. It updates about twice a
 second while the core runs, and cost about 1% of the sampling speed with 17 tasks.
 
+For exact times, and interrupts too, the firmware can record events itself: see `docs/events.md`.
+
 **CPU load and timeline** also samples which task is running, along with the plotted variables.
 The plot then shows when each task ran, on the same time axis, and the table each one's share
 of the core over the last second. With the plot frozen, it is the share of the visible part.
@@ -251,6 +253,12 @@ A program of over 250 KB as a fourth argument also tests cancelling:
 `expression_test` checks plots of expressions against the variables in them:
 
     QT_QPA_PLATFORM=offscreen build/expression_test poc/firmware/build/poc.elf /tmp
+
+`event_test` checks the events of `poc/events` against that program's own record. It needs the FreeRTOS kernel and SEGGER's target sources:
+
+    make -C poc/events FREERTOS_DIR=... SYSVIEW_DIR=...
+    poc/.venv/bin/python poc/host/load.py poc/events/build/events.elf
+    QT_QPA_PLATFORM=offscreen build/event_test poc/events/build/events.elf /tmp
 
 `profile_test` checks the profile of the PoC program:
 

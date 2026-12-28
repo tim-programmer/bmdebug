@@ -1,10 +1,13 @@
 // Live plot: one lane per variable, each with its own scale, on a shared time axis.
 #pragma once
+#include "app/event_log.h"
 #include "app/history.h"
 
 #include <QColor>
 #include <QWidget>
 #include <optional>
+
+QString durationText(double seconds); // such as "12.5 µs"
 
 class PlotWidget : public QWidget {
     Q_OBJECT
@@ -34,6 +37,9 @@ public:
     void setTaskHistory(const History *history) { m_taskHistory = history; }
     void setTasks(std::vector<TaskRow> rows);
     const std::vector<TaskRow> &tasks() const { return m_tasks; }
+    // What the firmware has recorded itself. While set, it takes the place of the above.
+    void setEvents(const EventLog *log);
+    void showTime(double t); // pauses, with that in the middle
 
     // Times at which the target was reset, in order.
     void setResets(std::vector<double> times);
@@ -63,8 +69,10 @@ private:
     void moveView(double end);
     QRectF plotArea() const;
     QRectF laneArea() const; // without the timeline
-    bool hasTimeline() const { return m_taskHistory && !m_taskHistory->variables().empty(); }
+    bool hasTimeline() const { return m_events || (m_taskHistory && !m_taskHistory->variables().empty()); }
+    size_t timelineRows() const { return m_events ? m_events->rows().size() : m_tasks.size() + 1; }
     void drawResets(QPainter &p, const QRectF &area) const;
+    void drawEvents(QPainter &p, const QRectF &area, const std::vector<double> &timeTicks) const;
     void drawTimeline(QPainter &p, const QRectF &area, const std::vector<double> &timeTicks) const;
 
     // Times of the oldest and newest samples of anything plotted.
@@ -72,6 +80,7 @@ private:
 
     const std::vector<const History *> m_histories;
     const History *m_taskHistory = nullptr;
+    const EventLog *m_events = nullptr;
     std::vector<TaskRow> m_tasks;
     std::vector<int> m_colors;
     std::vector<double> m_resets;

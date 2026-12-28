@@ -10,13 +10,12 @@ of them was tried out. What the app can do already is in `README.md` and `docs/d
   **text from the target** through RTT (was 3), **profiling** (was 4) and **snapshots** (was 5): see
   `docs/debugging.md`.
 - **Plots of expressions**, such as `a - b` or `raw * 0.1`: see `README.md`.
+- **Interrupts and events on the timeline**, through SEGGER SystemView: see `docs/events.md`.
 
 ## Later, in no order yet
 
-- **Interrupts and events on the timeline**, next to the tasks. SystemView's format over RTT is a candidate, as
-  FreeRTOS already has hooks for it.
 - **SWO**: exact times, and output without polling. Needs a probe that supports it and the pin wired.
-- **More in snapshots**: chosen peripheral registers, and the plot up to that moment.
+- **More in snapshots**: chosen peripheral registers, the plot and events up to that moment.
 - **Scripting** for repeated measurements and tests.
 - **Syntax highlighting** for Alloy and Jai, and a **Windows** version: not decided.
 

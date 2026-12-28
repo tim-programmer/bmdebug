@@ -4,5 +4,6 @@ poc/firmware/build/
 poc/rtos/build/
 poc/faults/build/
 poc/boot/build/
+poc/events/build/
 poc/results/
 build/

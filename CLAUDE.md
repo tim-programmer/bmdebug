@@ -22,7 +22,7 @@ A C++ probe library (`probe/`), a command-line sampler (`tools/`) and a first Qt
 window with live plots and an FFT view (`app/`) also work: see `README.md`.
 Run control, a source view (driven by a hidden GDB), a built-in GDB server, and connections through a J-Link (untested for lack of
 one) or an external GDB server work too, as do a breakpoints window, explained faults, a table of FreeRTOS tasks,
-programming flash through CMSIS packs, views of memory, instructions and registers, an RTT terminal, a profile of where the time goes, snapshots to look at without the board, and several ELFs at once (bootloaders): see
+programming flash through CMSIS packs, views of memory, instructions and registers, an RTT terminal, a profile of where the time goes, interrupts and events through SystemView (`docs/events.md`), snapshots to look at without the board, and several ELFs at once (bootloaders): see
 `docs/debugging.md` and `README.md`. What is planned next is in `docs/features.md`.
 Block capture works through our own format and SEGGER RTT: see `docs/block-capture.md`. The Pico probe work (the
 rest of step 3, and step 4) is on hold as of 2026-12-28. Items marked PROPOSED came out of planning and are not final: confirm before building on them.

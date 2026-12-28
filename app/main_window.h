@@ -7,6 +7,7 @@
 #include "app/task_load.h"
 #include "probe/stages.h"
 #include "app/history.h"
+#include "app/event_log.h"
 #include "app/expression.h"
 #include "app/breakpoint_panel.h"
 #include "probe/gdb_server.h"
@@ -28,6 +29,7 @@ class CpuPanel;
 class DisassemblyPanel;
 class MemoryPanel;
 class TerminalPanel;
+class EventPanel;
 class ProfilePanel;
 class Debugger;
 class PlotWidget;
@@ -63,6 +65,8 @@ public:
     // cannot be plotted. Also takes an expression, and `error` says what is wrong with it.
     bool setPlotted(const QString &name, bool on, QString *error = nullptr);
     QLineEdit *expression() const { return m_expression; }
+    const EventLog &events() const { return m_eventLog; }
+    EventPanel *eventPanel() const { return m_eventPanel; }
     void start(bool pinReset = false);
     void stop();
 
@@ -281,6 +285,15 @@ private:
     std::vector<probe::Variable> m_selected;
     std::vector<Expression> m_expressions; // those of m_selected that are
     QLineEdit *m_expression;
+    EventLog m_eventLog;
+    EventPanel *m_eventPanel;
+    QDockWidget *m_eventDock;
+    QElapsedTimer m_eventTimer;
+    std::shared_ptr<std::vector<std::pair<uint32_t, uint32_t>>> m_handlers; // of interrupts, being read
+    std::future<void> m_handlersRead;
+    const probe::Program &runningProgramData() const;
+    void updateEvents();
+    void nameInterrupts();
     QString m_changing; // the expression that the next one replaces
     void plotExpression();
     std::vector<int> m_slots; // colour of each selected variable

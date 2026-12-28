@@ -295,6 +295,9 @@ try {
         WAIT(w.status().core == RunControl::State::Halted);
         QTest::qWait(500);
         const QStringList live = lines();
+        WAIT(w.debugger()->gdb().state() == GdbSession::State::Halted && !place(w).isEmpty());
+        const QStringList stopped = place(w); // it can be in an interrupt
+        std::printf("      halted at %s\n", qPrintable(stopped.value(0)));
         std::printf("      live: %lld lines, the last is %s\n", static_cast<long long>(live.size()), qPrintable(live.last()));
         save(w, path);
         w.stop();
@@ -322,7 +325,7 @@ try {
             CHECK(a.open(QIODevice::ReadOnly) && b.open(QIODevice::ReadOnly) && a.readAll() == b.readAll());
         }
         CHECK(w.watch()->model()->rowCount() == 1); // as for the user's own
-        WAIT(w.debugger()->gdb().state() == GdbSession::State::Halted && place(w).value(0).contains("start"));
+        WAIT(w.debugger()->gdb().state() == GdbSession::State::Halted && !stopped.isEmpty() && place(w) == stopped);
         CHECK(!barText(w).contains(QChar(0x26A0)));
         w.stop();
         std::puts("-- back to the board means back to the user's own program");

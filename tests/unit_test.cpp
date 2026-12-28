@@ -1,6 +1,7 @@
 #include "app/mi.h"
 #include "app/csv.h"
 #include "app/cpu_panel.h"
+#include "app/event_log.h"
 #include "app/expression.h"
 #include "app/history.h"
 #include "app/packs.h"
@@ -1668,6 +1669,125 @@ private slots:
         QBuffer out;
         QVERIFY(out.open(QIODevice::WriteOnly) && writeCsv(h, 0, 2, out));
         QCOMPARE(out.data(), QByteArray("time_s,a - b\n0.100000000,8\n0.200000000,17\n"));
+    }
+
+    void sysview()
+    {
+        using probe::TargetEvent, probe::SysviewDecoder, probe::formatMessage;
+        using K = TargetEvent::Kind;
+        std::vector<uint8_t> all(10, 0);
+        const auto put = [&](std::vector<uint8_t> bytes) { all.insert(all.end(), bytes.begin(), bytes.end()); };
+        put({10, 5});                                                        // the recording starts
+        put({24, 12, 0x80, 0xB6, 0xDC, 5, 0x80, 0xB6, 0xDC, 5, 0x80, 0x80, 0x80, 1, 5}); // with a length that is too short for all
+        std::vector<TargetEvent> out;
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, SysviewDecoder().feed(all, out));
+        out.clear();
+        all.assign(10, 0);
+        put({10, 5});
+        put({24, 14, 0x80, 0xB6, 0xDC, 5, 0x80, 0xB6, 0xDC, 5, 0x80, 0x80, 0x80, 0x80, 2, 2, 5}); // 12 MHz twice, 0x20000000, shift 2
+        put({14, 16, 'N', '=', 'a', ',', 'I', '#', '1', '5', '=', 'T', 'i', 'c', 'k', ',', 'I', '#', 0});
+        put({9, 0x90, 3, 4, 3, 'o', 'n', 'e', 10});                          // task 0x20000640, priority 4
+        put({4, 0x90, 3, 0xF4, 3});                                          // runs, 500 later
+        put({2, 47, 1});
+        put({40, 3, 1, 2, 3, 7});                                            // the kernel's own, of no use here
+        put({3, 1});
+        put({1, 0xF4, 3, 0x80, 0x80, 0x10});                                 // 501 lost, 0x40000 later
+        put({26, 13, 5, 'n', '=', '%', 'd', '!', 1, 1, 0xFB, 0xFF, 0xFF, 0xFF, 0x0F, 2});
+        put({31, 2, 0, 7, 1});                                               // a mark
+        put({1, 0xF9, 3, 1});                                                // 5 more, as it counts on, and the first
+        SysviewDecoder whole;
+        whole.feed(all, out);
+        QVERIFY(whole.whole() && whole.started());
+        QCOMPARE(whole.frequency(), 12000000u);
+        const std::vector<K> kinds{K::Started, K::InterruptNamed, K::TaskNamed, K::TaskRuns, K::InterruptEnter, K::InterruptExit, K::Lost, K::Message, K::Mark, K::Lost};
+        QCOMPARE(out.size(), kinds.size());
+        for (size_t i = 0; i < kinds.size(); i++)
+            QVERIFY2(out[i].kind == kinds[i], qPrintable(QString::number(i)));
+        QVERIFY(out[1].id == 15 && out[1].text == "Tick" && out[2].id == 0x20000640 && out[2].value == 4 && out[2].text == "one");
+        QVERIFY(out[3].id == 0x20000640 && out[3].cycles == out[2].cycles + 500 && out[4].id == 47);
+        QVERIFY(out[5].cycles == out[4].cycles + 8 && out[6].value == 501 && out[9].value == 6 && out[6].cycles == out[5].cycles + 0x40000);
+        QCOMPARE(out[7].text, "n=-5!");
+        QVERIFY(out[7].value == 1 && out[8].id == 7 && out[9].cycles == whole.clock());
+
+        // The same in pieces of any size.
+        for (size_t piece = 1; piece < 20; piece++) {
+            SysviewDecoder d;
+            std::vector<TargetEvent> again;
+            for (size_t i = 0; i < all.size(); i += piece)
+                d.feed(std::span(all).subspan(i, std::min(piece, all.size() - i)), again);
+            QVERIFY(d.whole() && again.size() == out.size() && again.back().cycles == out.back().cycles && again[7].text == out[7].text);
+        }
+        // Damaged: it may complain or make something of it, but no more than that.
+        uint32_t seed = 1;
+        int complaints = 0;
+        for (int round = 0; round < 20000; round++) {
+            auto bad = all;
+            for (int k = 0; k < 1 + round % 4; k++) {
+                seed = seed * 1664525 + 1013904223;
+                bad[(seed >> 8) % bad.size()] = uint8_t(seed >> 24);
+            }
+            std::vector<TargetEvent> some;
+            try {
+                SysviewDecoder().feed(bad, some);
+            } catch (const std::runtime_error &) {
+                complaints++;
+            }
+            QVERIFY(some.size() < 200);
+        }
+        QVERIFY(complaints > 100);
+
+        const uint32_t n[] = {uint32_t(-7), 255, 65};
+        QCOMPARE(formatMessage("%d %04x %c", n), "-7 00ff A");
+        QCOMPARE(formatMessage("%5d|%-5u|%lu %%", n), "   -7|255  |65 %");
+        QCOMPARE(formatMessage("%s %n %d %d %d %d", n), "%s %n -7 255 65 %d");
+        QCOMPARE(formatMessage("%99999999d %.99f %", n), "%99999999d %.99f %");
+        QCOMPARE(formatMessage("%*d", n), "%*d");
+    }
+
+    void eventLog()
+    {
+        using probe::TargetEvent, probe::SysviewDecoder, probe::formatMessage;
+        using K = TargetEvent::Kind;
+        using W = EventLog::What;
+        const auto at = [](double t, K kind, uint32_t id = 0, uint32_t value = 0, const char *text = "") { return TargetEvent{kind, id, value, 0, t, text}; };
+        EventLog log;
+        log.add({at(0, K::TaskNamed, 1, 2, "one"), at(0, K::TaskNamed, 2, 5, "two"), at(1, K::TaskRuns, 1), at(2, K::InterruptEnter, 15), at(2.25, K::InterruptEnter, 40),
+                 at(2.5, K::InterruptExit), at(2.75, K::TaskReady, 2), at(3, K::InterruptToScheduler), at(3.5, K::TaskRuns, 2), at(4.5, K::TaskWaits, 2),
+                 at(5, K::TaskRuns, 1), at(6, K::Idle)});
+        const auto s = [&](W what, uint32_t id = 0) { return log.stats().at(EventLog::key(what, id)); };
+        // One ran from 1 to 2 and from 5 to 6. What came in between is counted elsewhere.
+        QVERIFY(s(W::Task, 1).total == 2 && s(W::Task, 1).count == 2 && s(W::Task, 1).longest == 2.5);
+        QVERIFY(s(W::Interrupt, 15).total == 0.75 && s(W::Interrupt, 15).longest == 1 && s(W::Interrupt, 15).longestAt == 2);
+        QVERIFY(s(W::Interrupt, 40).total == 0.25 && s(W::Scheduler).total == 0.5);
+        QVERIFY(s(W::Task, 2).total == 1.5 && s(W::Task, 2).longestWait == 0.75);
+        QVERIFY(s(W::Task, 1).longestWait == 1.5 && log.waits().size() == 2 && log.known() == 5);
+        const std::vector<EventLog::Key> rows{EventLog::key(W::Interrupt, 15), EventLog::key(W::Interrupt, 40), EventLog::key(W::Task, 2), EventLog::key(W::Task, 1), EventLog::key(W::Idle), EventLog::key(W::Scheduler)};
+        QVERIFY(log.rows() == rows);
+        QCOMPARE(log.name(rows[2]), "two");
+        QCOMPARE(log.unnamedInterrupts(), (std::vector<uint32_t>{15, 40}));
+
+        // One that waits for something without a word, as with FreeRTOS, is not kept waiting.
+        EventLog quiet;
+        quiet.add({at(1, K::TaskRuns, 2), at(2, K::TaskRuns, 1), at(8, K::TaskReady, 2), at(8.5, K::TaskRuns, 2)});
+        QVERIFY(quiet.stats().at(EventLog::key(W::Task, 2)).longestWait == 0.5 && quiet.waits().size() == 1);
+
+        // A pause does not count, and what it cuts in two is not the longest.
+        log.startOver();
+        log.add({at(7, K::InterruptEnter, 15), at(7.5, K::Paused), at(100, K::Resumed), at(100.5, K::InterruptExit), at(101, K::TaskRuns, 1)});
+        QVERIFY(s(W::Interrupt, 15).total == 1 && s(W::Interrupt, 15).longest == 0 && log.known() < 4);
+        // After a loss, nothing is known until something begins.
+        log.startOver();
+        log.add({at(102, K::Lost, 0, 9), at(103, K::InterruptExit), at(104, K::InterruptEnter, 40), at(105, K::InterruptExit), at(106, K::TaskRuns, 2), at(107, K::Idle)});
+        QVERIFY(log.lost() == 9 && s(W::Interrupt, 40).total == 1 && s(W::Task, 2).total == 1);
+        QVERIFY(!log.stats().contains(EventLog::key(W::Interrupt, 15)) && log.notes().back().level == EventLog::Note::Level::Lost);
+        // Marks and timers.
+        log.add({at(108, K::MarkNamed, 3, 0, "load"), at(108, K::MarkStart, 3), at(110, K::MarkStop, 3), at(110, K::MarkStop, 3), at(111, K::Mark, 3), at(112, K::TaskRuns, 1),
+                 at(113, K::TimerEnter, 8), at(114, K::TaskRuns, 2), at(115, K::TaskRuns, 1), at(116, K::TimerExit), at(117, K::Message, 0, 1, "hey")});
+        QVERIFY(s(W::Mark, 3).total == 2 && s(W::Mark, 3).count == 1 && log.marked().size() == 1);
+        QVERIFY(s(W::Timer, 8).total == 2 && s(W::Timer, 8).longest == 3);
+        QVERIFY(log.notes().size() == 3 && log.notes()[1].text == "load" && log.notes()[2].level == EventLog::Note::Level::Warning);
+        log.clear();
+        QVERIFY(log.runs().empty() && log.stats().empty() && log.name(rows[2]) == "two");
     }
 };
 

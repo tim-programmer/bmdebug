@@ -9,12 +9,13 @@
 #include <QWheelEvent>
 #include <algorithm>
 #include <cmath>
+#include <unordered_map>
 
 using namespace axes;
 
 namespace {
 
-constexpr double kMinSpan = 0.001, kMaxSpan = 60;
+constexpr double kMinSpan = 0.0001, kMaxSpan = 60;
 
 QString valueLabel(double v, probe::Type type)
 {
@@ -23,7 +24,29 @@ QString valueLabel(double v, probe::Type type)
     return type == probe::Type::F32 || type == probe::Type::F64 ? QString::number(v, 'g', 6) : QString::number(v, 'f', 0);
 }
 
+// A bar whose shade tells how much of each column's time there was something. In a few steps, so
+// that neighbours can be drawn as one. Even a little shows.
+void drawShares(QPainter &p, const QRectF &bar, const std::vector<float> &share, const QColor &base, const QColor &full)
+{
+    constexpr int kShades = 12;
+    const auto shade = [&](size_t x) { return share[x] <= 0 ? 0 : std::clamp(int(std::ceil(share[x] * kShades - 0.01f)), 1, kShades); };
+    for (size_t x = 0; x < share.size();) {
+        const int s = shade(x);
+        const size_t start = x;
+        while (x < share.size() && shade(x) == s)
+            x++;
+        if (s > 0)
+            p.fillRect(QRectF(bar.left() + double(start), bar.top(), double(x - start), bar.height()), mix(base, full, 0.25 + 0.75 * s / kShades));
+    }
+}
+
 } // namespace
+
+QString durationText(double seconds)
+{
+    const auto text = [](double v, const char *unit) { return QStringLiteral("%1 %2").arg(v, 0, 'g', v >= 100 ? 4 : 3).arg(QString::fromUtf8(unit)); };
+    return seconds >= 1 ? text(seconds, "s") : seconds >= 1e-3 ? text(seconds * 1e3, "ms") : text(seconds * 1e6, "µs");
+}
 
 QColor PlotWidget::color(int slot, const QPalette &palette)
 {
@@ -90,6 +113,10 @@ std::optional<std::pair<double, double>> PlotWidget::recorded() const
         const double first = h->time(h->begin()), last = h->time(h->end() - 1);
         range = range ? std::pair(std::min(range->first, first), std::max(range->second, last)) : std::pair(first, last);
     }
+    if (m_events && !m_events->runs().empty()) {
+        const double first = m_events->runs().front().begin, last = m_events->end();
+        range = range ? std::pair(std::min(range->first, first), std::max(range->second, last)) : std::pair(first, last);
+    }
     return range;
 }
 
@@ -117,7 +144,7 @@ QRectF PlotWidget::laneArea() const
     if (!hasTimeline())
         return area;
     const QFontMetricsF fm(font());
-    const double header = fm.height() + 6, wanted = header + double(m_tasks.size() + 1) * (fm.height() + 2);
+    const double header = fm.height() + 6, wanted = header + double(timelineRows()) * (fm.height() + 2);
     const bool lanes = !lanesOf(m_histories).empty();
     area.setHeight(area.height() - (lanes ? std::min(wanted, area.height() * 0.5) + 8 : area.height()));
     return area;
@@ -129,6 +156,18 @@ void PlotWidget::setTasks(std::vector<TaskRow> rows)
         return;
     m_tasks = std::move(rows);
     update();
+}
+
+void PlotWidget::setEvents(const EventLog *log)
+{
+    m_events = log;
+    update();
+}
+
+void PlotWidget::showTime(double t)
+{
+    setPaused(true);
+    moveView(t + m_span / 2);
 }
 
 void PlotWidget::setEmptyText(const QString &text)
@@ -246,18 +285,125 @@ void PlotWidget::drawTimeline(QPainter &p, const QRectF &area, const std::vector
         p.setPen(QPen(grid, 1));
         p.drawLine(QPointF(plot.left(), top + rowH), QPointF(plot.right(), top + rowH));
         const QColor full = r < other && m_tasks[r].idle ? mix(base, ink, 0.35) : accent;
-        // Shades in a few steps, so that neighbours can be drawn as one. Even a little shows.
-        constexpr int kShades = 12;
-        const auto shade = [&](size_t x) { return share[r][x] <= 0 ? 0 : std::clamp(int(std::ceil(share[r][x] * kShades - 0.01f)), 1, kShades); };
-        for (size_t x = 0; x < columns;) {
-            const int s = shade(x);
-            const size_t start = x;
-            while (x < columns && shade(x) == s)
-                x++;
-            if (s > 0)
-                p.fillRect(QRectF(plot.left() + double(start), top + 2, double(x - start), std::max(1.0, rowH - 3)),
-                           mix(base, full, 0.25 + 0.75 * s / kShades));
+        drawShares(p, QRectF(plot.left(), top + 2, plot.width(), std::max(1.0, rowH - 3)), share[r], base, full);
+    }
+}
+
+void PlotWidget::drawEvents(QPainter &p, const QRectF &area, const std::vector<double> &timeTicks) const
+{
+    using What = EventLog::What;
+    using Level = EventLog::Note::Level;
+    const QColor base = palette().color(QPalette::Base), ink = palette().color(QPalette::Text);
+    const QColor muted = mix(base, ink, 0.65), grid = mix(base, ink, 0.12);
+    const QFontMetricsF fm(font());
+    const double t1 = viewEnd(), t0 = t1 - m_span, headerH = fm.height() + 6;
+    const QRectF plot = area.adjusted(0, headerH, 0, 0);
+    const auto toX = [&](double t) { return plot.left() + (t - t0) / m_span * plot.width(); };
+    const size_t columns = size_t(std::max(1.0, std::ceil(plot.width())));
+
+    const auto keys = m_events->rows();
+    std::vector<std::vector<float>> has(keys.size(), std::vector<float>(columns)), waits = has;
+    std::vector<float> unknown(columns), halted(columns);
+    std::unordered_map<EventLog::Key, size_t> rowOf;
+    for (size_t r = 0; r < keys.size(); r++)
+        rowOf[keys[r]] = r;
+    const auto add = [&](std::vector<float> &share, double begin, double end) {
+        const double a = std::max(0.0, toX(begin) - plot.left()), b = std::min(double(columns), toX(end) - plot.left());
+        for (size_t x = size_t(a); double(x) < b; x++)
+            share[x] += float(std::min(b, double(x + 1)) - std::max(a, double(x)));
+    };
+    const auto &runs = m_events->runs();
+    auto run = std::upper_bound(runs.begin(), runs.end(), t0, [](double t, const auto &r) { return t < r.begin; });
+    if (run != runs.begin())
+        run--;
+    for (; run != runs.end() && run->begin < t1; run++) {
+        const double end = std::next(run) != runs.end() ? std::next(run)->begin : m_events->end();
+        if (const auto r = rowOf.find(run->key); r != rowOf.end())
+            add(has[r->second], run->begin, end);
+        else
+            add(EventLog::what(run->key) == What::Paused ? halted : unknown, run->begin, end);
+    }
+    for (const auto *spans : {&m_events->waits(), &m_events->marked()})
+        for (auto s = std::lower_bound(spans->begin(), spans->end(), t0, [](const auto &x, double t) { return x.end < t; }); s != spans->end(); s++) {
+            if (s->begin > t1 && s->end > t1 + 60)
+                break;
+            if (const auto r = rowOf.find(s->key); r != rowOf.end())
+                add((spans == &m_events->marked() ? has : waits)[r->second], s->begin, s->end);
         }
+
+    p.setPen(QPen(grid, 1));
+    for (double t : timeTicks)
+        p.drawLine(QPointF(toX(t), plot.top()), QPointF(toX(t), plot.bottom()));
+
+    // What had the core at the cursor, and for how long.
+    std::optional<size_t> at;
+    QString what;
+    if (m_cursorX && *m_cursorX >= plot.left() && *m_cursorX <= plot.right() && !runs.empty()) {
+        const double t = t0 + (*m_cursorX - plot.left()) / plot.width() * m_span;
+        auto here = std::upper_bound(runs.begin(), runs.end(), t, [](double x, const auto &r) { return x < r.begin; });
+        if (here != runs.begin() && t <= m_events->end()) {
+            const double end = here != runs.end() ? here->begin : m_events->end();
+            here--;
+            what = tr("%1 for %2").arg(m_events->name(here->key), durationText(end - here->begin));
+            if (const auto r = rowOf.find(here->key); r != rowOf.end())
+                at = r->second;
+        }
+    }
+    p.setPen(ink);
+    p.drawText(QPointF(plot.left(), area.top() + fm.ascent()), tr("Events"));
+    const double free = plot.right() - fm.horizontalAdvance(what) - 12;
+    p.drawText(QRectF(plot.left(), area.top(), plot.width(), fm.height()), Qt::AlignRight | Qt::AlignTop, what);
+
+    const double rowH = keys.empty() ? plot.height() : std::min(plot.height() / double(keys.size()), fm.height() + 2);
+    const double bottom = keys.empty() ? plot.bottom() : plot.top() + rowH * double(keys.size());
+    const QColor accent = palette().color(QPalette::Highlight);
+    for (size_t r = 0; r < keys.size(); r++) {
+        const double top = plot.top() + double(r) * rowH;
+        const What kind = EventLog::what(keys[r]);
+        if (rowH >= fm.height() * 0.8) {
+            p.setPen(at == r ? ink : muted);
+            p.drawText(QRectF(4, top, plot.left() - 10, rowH), Qt::AlignRight | Qt::AlignVCenter,
+                       fm.elidedText(m_events->name(keys[r]), Qt::ElideRight, plot.left() - 10));
+        }
+        p.setPen(QPen(grid, 1));
+        p.drawLine(QPointF(plot.left(), top + rowH), QPointF(plot.right(), top + rowH));
+        const QRectF bar(plot.left(), top + 2, plot.width(), std::max(1.0, rowH - 3));
+        // Waiting is a thin line at the bottom of the row.
+        drawShares(p, bar.adjusted(0, bar.height() * 0.7, 0, 0), waits[r], base, mix(base, ink, 0.45));
+        drawShares(p, bar, has[r], base,
+                   kind == What::Interrupt ? color(1, palette()) : kind == What::Mark ? color(2, palette())
+                   : kind == What::Idle || kind == What::Scheduler ? mix(base, ink, 0.35) : accent);
+    }
+    const auto across = [&](const std::vector<float> &share, Qt::BrushStyle style) {
+        for (size_t x = 0; x < columns; x++) {
+            const size_t start = x;
+            while (x < columns && share[x] > 0.5f)
+                x++;
+            if (x > start)
+                p.fillRect(QRectF(plot.left() + double(start), plot.top(), double(x - start), bottom - plot.top()), QBrush(muted, style));
+        }
+    };
+    across(unknown, Qt::BDiagPattern);
+    across(halted, Qt::Dense6Pattern);
+
+    // Marks and messages, with their text where there is room for it.
+    const auto &notes = m_events->notes();
+    double next = plot.left() + fm.horizontalAdvance(tr("Events")) + 12, last = -1;
+    for (auto n = std::lower_bound(notes.begin(), notes.end(), t0, [](const auto &x, double t) { return x.time < t; }); n != notes.end() && n->time <= t1; n++) {
+        const double x = toX(n->time);
+        const QColor c = n->level == Level::Error || n->level == Level::Lost ? color(7, palette()) : n->level == Level::Warning ? color(3, palette()) : color(2, palette());
+        if (x - last < 1 && n->level < Level::Warning)
+            continue;
+        last = x;
+        p.setPen(QPen(c, 1));
+        p.drawLine(QPointF(x, plot.top() - 3), QPointF(x, bottom));
+        const QString text = fm.elidedText(n->text, Qt::ElideRight, 160);
+        const double w = fm.horizontalAdvance(text);
+        if (x < next || x + w > free)
+            continue;
+        p.setPen(muted);
+        p.drawText(QPointF(x, area.top() + fm.ascent()), text);
+        next = x + w + 10;
     }
 }
 
@@ -320,7 +466,7 @@ void PlotWidget::paintEvent(QPaintEvent *)
                tr("time since start (s)"));
 
     if (hasTimeline())
-        drawTimeline(p, area.adjusted(0, lanes.empty() ? 0 : upper.height() + gap, 0, 0), timeTicks);
+        (this->*(m_events ? &PlotWidget::drawEvents : &PlotWidget::drawTimeline))(p, area.adjusted(0, lanes.empty() ? 0 : upper.height() + gap, 0, 0), timeTicks);
 
     for (size_t v = 0; v < lanes.size(); v++) {
         const History &h = *lanes[v].history;

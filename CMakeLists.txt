@@ -17,7 +17,7 @@ find_package(Threads REQUIRED)
 
 # Probe and ELF access. No GUI dependency belongs in here.
 add_library(probe STATIC probe/cmsis_dap.cpp probe/mem_ap.cpp probe/elf_symbols.cpp
-            probe/variables.cpp probe/values.cpp probe/watcher.cpp probe/rtos.cpp probe/freertos.cpp probe/faults.cpp probe/saved_context.cpp probe/flash.cpp probe/definitions.cpp probe/stages.cpp probe/live_sampler.cpp probe/stream.cpp probe/rtt.cpp
+            probe/variables.cpp probe/values.cpp probe/watcher.cpp probe/rtos.cpp probe/freertos.cpp probe/faults.cpp probe/saved_context.cpp probe/flash.cpp probe/definitions.cpp probe/stages.cpp probe/live_sampler.cpp probe/stream.cpp probe/rtt.cpp probe/sysview.cpp
             probe/core_debug.cpp probe/gdb_server.cpp probe/gdb_remote.cpp probe/swd_bits.cpp
             probe/jlink.cpp probe/connection.cpp probe/core_file.cpp probe/source_lines.cpp)
 target_include_directories(probe PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
@@ -35,7 +35,7 @@ target_link_libraries(sampler PRIVATE probe)
 
 find_package(Qt6 REQUIRED COMPONENTS Widgets Test)
 qt_standard_project_setup()
-add_library(gui STATIC app/history.cpp app/expression.cpp app/plot_widget.cpp app/variable_model.cpp app/variable_panel.cpp app/task_panel.cpp app/task_load.cpp app/path_map.cpp app/path_dialog.cpp app/packs.cpp app/registers.cpp app/register_panel.cpp app/terminal_panel.cpp app/profile.cpp app/profile_panel.cpp app/memory_panel.cpp app/disassembly_panel.cpp app/cpu_panel.cpp app/programs.cpp app/snapshots.cpp app/zip_file.cpp app/chip_dialog.cpp app/breakpoint_panel.cpp app/spectrum.cpp app/csv.cpp
+add_library(gui STATIC app/history.cpp app/expression.cpp app/event_log.cpp app/event_panel.cpp app/plot_widget.cpp app/variable_model.cpp app/variable_panel.cpp app/task_panel.cpp app/task_load.cpp app/path_map.cpp app/path_dialog.cpp app/packs.cpp app/registers.cpp app/register_panel.cpp app/terminal_panel.cpp app/profile.cpp app/profile_panel.cpp app/memory_panel.cpp app/disassembly_panel.cpp app/cpu_panel.cpp app/programs.cpp app/snapshots.cpp app/zip_file.cpp app/chip_dialog.cpp app/breakpoint_panel.cpp app/spectrum.cpp app/csv.cpp
             app/spectrum_widget.cpp app/main_window.cpp app/mi.cpp app/gdb_session.cpp app/source_view.cpp
             app/debugger.cpp)
 target_include_directories(gui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
@@ -92,6 +92,9 @@ target_link_libraries(machine_test PRIVATE gui Qt6::Test)
 # Text through RTT. Needs the board running the PoC program.
 add_executable(terminal_test tests/terminal_test.cpp)
 target_link_libraries(terminal_test PRIVATE gui Qt6::Test)
+# Events that the firmware records. Needs the board running poc/events.
+add_executable(event_test tests/event_test.cpp)
+target_link_libraries(event_test PRIVATE gui Qt6::Test)
 # Plots of expressions. Needs the board running the PoC program.
 add_executable(expression_test tests/expression_test.cpp)
 target_link_libraries(expression_test PRIVATE gui Qt6::Test)

@@ -6,6 +6,7 @@
 #include "app/terminal_panel.h"
 #include "app/csv.h"
 #include "app/debugger.h"
+#include "app/event_panel.h"
 #include "app/plot_widget.h"
 #include "app/spectrum_widget.h"
 #include "app/variable_model.h"
@@ -245,6 +246,14 @@ MainWindow::MainWindow()
         m_debugger->source()->open(file, line);
     });
     connect(m_profilePanel, &ProfilePanel::codeRequested, m_cpu, &CpuPanel::codeRequested);
+    m_eventPanel = new EventPanel;
+    m_eventDock = addPanel(tr("Events"), "events", m_eventPanel, Qt::BottomDockWidgetArea);
+    tabifyDockWidget(m_tasksDock, m_eventDock);
+    connect(m_eventPanel, &EventPanel::startOver, this, [this] {
+        m_eventLog.startOver();
+        m_eventTimer.invalidate();
+    });
+    connect(m_eventPanel, &EventPanel::timeRequested, m_plot, &PlotWidget::showTime);
     m_terminal = new TerminalPanel;
     m_terminalDock = addPanel(tr("Terminal"), "terminal", m_terminal, Qt::BottomDockWidgetArea);
     connect(m_terminal, &TerminalPanel::entered, this, &MainWindow::sendRtt);
@@ -404,6 +413,16 @@ MainWindow::MainWindow()
     terminal->setToolTip(tr("What the firmware prints through SEGGER RTT (Alt+4)"));
     bar->addAction(terminal);
     bar->addAction(profile);
+    auto *events = m_eventDock->toggleViewAction();
+    events->setIcon(QIcon::fromTheme(QStringLiteral("view-calendar-timeline"), QIcon::fromTheme(QStringLiteral("view-list-details"))));
+    events->setShortcut(Qt::ALT | Qt::Key_6);
+    events->setToolTip(tr("Tasks, interrupts and messages that the firmware records with SEGGER SystemView (Alt+6)"));
+    connect(events, &QAction::toggled, this, &MainWindow::updateEvents, Qt::QueuedConnection);
+    connect(events, &QAction::triggered, this, [this](bool on) {
+        if (on)
+            m_eventDock->raise();
+    });
+    bar->addAction(events);
     auto *machine = new QToolButton;
     machine->setText(tr("Machine"));
     machine->setIcon(QIcon::fromTheme(QStringLiteral("cpu"), style()->standardIcon(QStyle::SP_ComputerIcon)));
@@ -669,6 +688,8 @@ bool MainWindow::openElf(const QString &path, bool quiet)
             statusBar()->showMessage(tr("Compile the source files of %1 with -g to see its tasks.").arg(QString::fromStdString(kernel)), 15000);
     m_elfPath = QFileInfo(path).absoluteFilePath();
     m_elfOrigin.clear();
+    m_eventLog = {};
+    m_eventPanel->clear();
     m_elfTime = QFileInfo(path).lastModified();
     m_elfHash = hashOf(path);
     m_entry = 0;
@@ -1132,12 +1153,81 @@ void MainWindow::updateValues(const probe::LiveSampler::Status &status)
     m_valueTimer.start();
 }
 
-uint32_t MainWindow::rttAddress() const
+const probe::Program &MainWindow::runningProgramData() const
 {
     for (const auto &o : m_others)
         if (o->path == m_running)
-            return o->program.rttAddress;
-    return m_program.rttAddress;
+            return o->program;
+    return m_program;
+}
+
+uint32_t MainWindow::rttAddress() const { return runningProgramData().rttAddress; }
+
+void MainWindow::updateEvents()
+{
+    const auto &program = runningProgramData();
+    // Goes by the symbols of the recorder. Without its debug information this finds nothing.
+    const auto last = program.find("_SYSVIEW_Globals.LastTxTimeStamp"), dropped = program.find("_SYSVIEW_Globals.DropCount");
+    const auto status = m_sampler.status();
+    const bool on = !m_eventDock->isHidden(), possible = last && program.rttAddress;
+    m_sampler.setEvents(on && possible ? std::optional(probe::EventSource{program.rttAddress, last->address, dropped ? dropped->address : 0}) : std::nullopt);
+    const auto events = m_sampler.pollEvents();
+    if (on)
+        m_eventLog.add(events);
+    m_plot->setEvents(on && !m_eventLog.runs().empty() ? &m_eventLog : nullptr);
+    if (!on || (m_eventTimer.isValid() && m_eventTimer.elapsed() < 250))
+        return;
+    m_eventTimer.start();
+    nameInterrupts();
+    m_eventPanel->show(m_eventLog);
+    using S = probe::LiveSampler::Status::Events;
+    m_eventPanel->setNote(
+        m_elfPath.isEmpty() ? QString()
+        : !possible ? tr("This program does not use SEGGER SystemView, or its SEGGER_SYSVIEW.c was compiled without -g.")
+        : status.recorded ? tr("A snapshot holds no events.")
+        : status.state != State::Running ? (m_eventLog.events() ? tr("%L1 events").arg(m_eventLog.events()) : tr("Not connected."))
+        : !status.liveReads ? tr("This connection cannot read while the core runs, which events need.")
+        : status.events == S::Failed ? tr("No events: %1").arg(QString::fromStdString(status.eventsError))
+        : status.events == S::Waiting ? tr("The firmware has not set up SystemView so far.")
+        : status.events == S::Silent ? tr("Asked the firmware to start, but it has not recorded anything yet.")
+        : tr("%L1 events").arg(m_eventLog.events()) + (m_eventLog.lost() ? tr(", %L1 lost: the buffer of %L2 bytes is too small for so many").arg(m_eventLog.lost()).arg(status.eventBuffer) : QString()));
+}
+
+// Interrupts that the firmware gives no name are called after their handlers.
+void MainWindow::nameInterrupts()
+{
+    if (m_handlers) {
+        if (m_handlersRead.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+            return;
+        const auto handlers = std::exchange(m_handlers, nullptr);
+        try {
+            m_handlersRead.get();
+        } catch (const std::exception &) {
+            return;
+        }
+        for (const auto &[number, address] : *handlers) {
+            const auto key = EventLog::key(EventLog::What::Interrupt, number);
+            QString name = placeOf(address & ~1u).function;
+            for (const char *ending : {"_IRQHandler", "_DriverIRQHandler", "_Handler", "_isr", "_ISR"})
+                if (name.endsWith(QLatin1String(ending)) && name.size() > qsizetype(qstrlen(ending)))
+                    name.chop(qsizetype(qstrlen(ending)));
+            m_eventLog.setName(key, name.isEmpty() ? m_eventLog.name(key) : name); // and do not ask again
+        }
+        return;
+    }
+    const auto numbers = m_eventLog.unnamedInterrupts();
+    if (numbers.empty() || m_sampler.status().state != State::Running)
+        return;
+    const auto handlers = std::make_shared<std::vector<std::pair<uint32_t, uint32_t>>>();
+    try {
+        m_handlersRead = m_sampler.post([handlers, numbers](probe::Memory &memory, probe::RunControl &) {
+            const uint32_t vectors = memory.read32(0xE000ED08);
+            handlers->clear();
+            for (const uint32_t n : numbers)
+                handlers->push_back({n, n < 512 ? memory.read32(vectors + 4 * n) : 0});
+        });
+        m_handlers = handlers;
+    } catch (const std::exception &) { } // it is about to stop
 }
 
 void MainWindow::addRttWords(std::vector<uint32_t> &words) const
@@ -1199,8 +1289,12 @@ void MainWindow::checkRtt(const probe::Snapshot &snapshot)
         m_terminal->setNote(tr("This buffer is being plotted as a stream."));
         return;
     }
-    m_terminal->setNote({});
     const auto &up = m_rtt->up[size_t(channel)];
+    if (up.name == "SysView") {
+        m_terminal->setNote(tr("This buffer is for events. Open Events to see them."));
+        return;
+    }
+    m_terminal->setNote({});
     if (m_sampler.status().recorded) { // the last of it, once, though it has been shown before
         if (std::exchange(m_rttKept, channel) != channel) {
             m_terminal->clear();
@@ -1420,6 +1514,8 @@ void MainWindow::begin(probe::LiveSampler::Config config)
     m_codeHistory.clear();
     m_profile.clear();
     m_streamHistory.clear();
+    m_eventLog.clear();
+    m_eventPanel->clear();
     m_plot->setResets({});
     m_plot->setPaused(false);
     m_plot->setEmptyText(config.endpoint.kind == probe::Endpoint::Kind::File ? tr("A snapshot is of one moment, so there is nothing to plot.") : QString());
@@ -1697,6 +1793,7 @@ void MainWindow::tick()
     updateValues(status);
     updateLoad();
     updateProfile();
+    updateEvents();
     readLimits(status);
     showStatus(status);
 }

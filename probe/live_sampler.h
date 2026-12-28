@@ -2,6 +2,7 @@
 #pragma once
 #include "probe/connection.h"
 #include "probe/stream.h"
+#include "probe/sysview.h"
 #include "probe/variables.h"
 #include "probe/watcher.h"
 
@@ -60,6 +61,11 @@ public:
         uint64_t streamLost = 0;                  // frames; an estimate for RTT
         bool streamOverrun = false;               // see StreamReader::overrun()
 
+        enum class Events { Off, Waiting, Silent, Running, Failed } events = Events::Off; // Silent: asked, but no answer
+        std::string eventsError;
+        uint64_t eventBytes = 0; // received so far
+        uint32_t eventBuffer = 0; // its size in bytes
+
         uint64_t dropped = 0;         // samples thrown away because poll() was not called
     };
 
@@ -76,13 +82,15 @@ public:
 
     // Does not reset or halt the target by itself, but call() can, and so do most GDB
     // servers for a moment on connecting. It writes only to switch on the cycle counter and,
-    // for an RTT stream, to move that buffer's read position.
+    // for an RTT stream, to move that buffer's read position. For events see setEvents().
     void start(Config config);
     void stop();
     // Can be called while running; an empty list pauses sampling.
     void setVariables(std::vector<Variable> variables);
 
     void setStream(std::optional<StreamSource> source);
+    // Has the firmware record events, and collects them. Writes to its SystemView buffers.
+    void setEvents(std::optional<EventSource> source);
 
     // Runs `f` on the sampling thread, between samples, and waits for it. Rethrows what `f`
     // throws, and throws if there is no connection. Sampling pauses while the core is
@@ -100,6 +108,7 @@ public:
     // Hands over what has arrived since the last call.
     std::vector<Batch> poll();
     std::vector<Batch> pollStream(); // one "variable" per channel, on the same time line
+    std::vector<TargetEvent> pollEvents(); // on the same time line
     Status status() const;
 
 private:
@@ -113,9 +122,14 @@ private:
     void sample(Connection &connection);
     void sampleUntilError(Connection &connection, TimeLine &time);
     void finish(State state, const std::string &error);
+    struct Events;
     bool sampleFast(Memory &mem, const VariableList &vars, TimeLine &time, bool prompt);
+    // With a stream, events, or both.
     void sampleWithStream(Memory &mem, RunControl &core, const VariableList &vars, const std::shared_ptr<const StreamSource> &source,
-                          StreamReader &reader, TimeLine &time);
+                          StreamReader *reader, Events *events, TimeLine &time);
+    void openEvents(Memory &mem, Events &events, TimeLine &time);
+    void lastEvents(Memory &mem, Events &events, TimeLine &time);
+    void queueEvents(std::vector<TargetEvent> &found);
     void queue(std::vector<Batch> &batches, const VariableList &vars, const std::vector<double> &rows);
 
     Watcher m_watcher;
@@ -125,6 +139,9 @@ private:
     // Guarded by m_mutex.
     VariableList m_variables = std::make_shared<std::vector<Variable>>();
     std::shared_ptr<const StreamSource> m_stream;
+    std::shared_ptr<const EventSource> m_events;
+    std::vector<TargetEvent> m_found;
+    bool m_foundTooMany = false;
     std::deque<std::shared_ptr<Job>> m_jobs;
     bool m_stop = false;
     Status m_status;

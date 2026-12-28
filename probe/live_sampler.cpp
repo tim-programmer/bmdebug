@@ -82,6 +82,8 @@ void LiveSampler::start(Config config)
         m_status.state = State::Connecting;
         m_batches.clear();
         m_streamBatches.clear();
+        m_found.clear();
+        m_foundTooMany = false;
         m_queued = 0;
     }
     m_watcher.clear();
@@ -139,6 +141,25 @@ void LiveSampler::setStream(std::optional<StreamSource> source)
             m_queued += b.rows.size();
     }
     m_wake.notify_all();
+}
+
+void LiveSampler::setEvents(std::optional<EventSource> source)
+{
+    {
+        const std::lock_guard lock(m_mutex);
+        if (m_events ? source && *m_events == *source : !source)
+            return;
+        m_events = source ? std::make_shared<const EventSource>(*source) : nullptr;
+        m_found.clear();
+        m_foundTooMany = false;
+    }
+    m_wake.notify_all();
+}
+
+std::vector<TargetEvent> LiveSampler::pollEvents()
+{
+    const std::lock_guard lock(m_mutex);
+    return std::exchange(m_found, {});
 }
 
 LiveSampler::Status LiveSampler::status() const
@@ -312,6 +333,88 @@ struct LiveSampler::TimeLine {
     }
 };
 
+struct LiveSampler::Events {
+    std::shared_ptr<const EventSource> source;
+    EventReader reader;
+    double nextTry = 0; // to open it, or to ask again
+    std::string error = {}; // then it stays closed
+    uint64_t bytes = 0;
+    std::optional<uint32_t> haltedAt = {}; // cycle count
+};
+
+// Called with m_mutex held.
+void LiveSampler::queueEvents(std::vector<TargetEvent> &found)
+{
+    constexpr size_t kMost = 500'000;
+    if (found.empty())
+        return;
+    if (m_found.size() + found.size() > kMost) { // poll() is not called
+        m_foundTooMany = true;
+    } else {
+        if (std::exchange(m_foundTooMany, false))
+            m_found.push_back({.time = found.front().time});
+        m_found.insert(m_found.end(), std::make_move_iterator(found.begin()), std::make_move_iterator(found.end()));
+    }
+    found.clear();
+}
+
+void LiveSampler::openEvents(Memory &mem, Events &events, TimeLine &time)
+{
+    if (!events.error.empty() || time.host() < events.nextTry || (events.reader.isOpen() && !events.reader.silent()))
+        return;
+    using S = Status::Events;
+    if (time.hz <= 0) {
+        events.error = "events need the cycle counter, which this chip does not have or stops at times";
+    } else if (!events.source->lastTime) {
+        events.error = "compile SEGGER_SYSVIEW.c with -g, or there is no telling when the events were";
+    } else if (events.reader.isOpen()) {
+        events.reader.askToStart(mem);
+        events.nextTry = time.host() + 0.5;
+    } else {
+        events.nextTry = time.host() + 0.1;
+        try {
+            if (events.reader.open(mem))
+                events.nextTry = time.host() + 0.5;
+        } catch (const std::exception &) {
+            mem.clearErrors();
+            mem.read32(CPUID); // throws if it is the connection that failed
+        }
+    }
+    const std::lock_guard lock(m_mutex);
+    m_status.events = !events.error.empty() ? S::Failed : events.reader.isOpen() ? S::Silent : S::Waiting;
+    m_status.eventsError = events.error;
+    m_status.eventBuffer = events.reader.isOpen() ? events.reader.bufferSize() : 0;
+}
+
+// The core has just halted, so nothing is added to the buffer and there is time to empty it.
+void LiveSampler::lastEvents(Memory &mem, Events &events, TimeLine &time)
+{
+    std::vector<TargetEvent> found;
+    const uint32_t now = mem.read32(CYCCNT);
+    const double t = time.now + (time.seen >= 0 ? double(now - time.cycles) / time.hz : 0);
+    // One round to see what is there, one to read it, one to acknowledge that and see its time again.
+    for (int round = 0; round < 6 && events.reader.isOpen(); round++) {
+        std::vector<Memory::Op> ops;
+        if (const auto ack = events.reader.acknowledge())
+            ops.push_back(*ack);
+        std::vector<uint8_t> data;
+        for (const auto &r : events.reader.reads(1 << 24)) {
+            const auto bytes = mem.readBytes(r.address, r.bytes);
+            data.insert(data.end(), bytes.begin(), bytes.end());
+        }
+        events.reader.addStatus(ops);
+        const auto raw = mem.batch(ops);
+        events.bytes += data.size();
+        if (!events.reader.finish(data, raw.data(), now, t, time.hz, found))
+            events.reader.close();
+    }
+    events.haltedAt = now;
+    found.push_back({.kind = TargetEvent::Kind::Paused, .cycles = now, .time = t});
+    const std::lock_guard lock(m_mutex);
+    m_status.eventBytes = events.bytes;
+    queueEvents(found);
+}
+
 // Called with m_mutex held.
 void LiveSampler::queue(std::vector<Batch> &batches, const VariableList &vars, const std::vector<double> &rows)
 {
@@ -374,6 +477,7 @@ void LiveSampler::sampleUntilError(Connection &connection, TimeLine &time)
     const bool live = connection.liveReads();
     std::shared_ptr<const StreamSource> source;
     std::optional<StreamReader> reader; // outlives changes to the variables
+    std::optional<Events> events;       // as well
     bool halted = false, standstill = false;
     unsigned resets = core.resets(), restarts = status().restarts;
     time.check();
@@ -383,12 +487,20 @@ void LiveSampler::sampleUntilError(Connection &connection, TimeLine &time)
         std::deque<std::shared_ptr<Job>> jobs;
         {
             std::unique_lock lock(m_mutex);
-            if (halted || !live || (m_variables->empty() && !m_stream && !source))
+            const auto due = [&] { return m_events != (events ? events->source : nullptr) || (events && events->error.empty()); };
+            if (halted || !live || (m_variables->empty() && !m_stream && !source && !due()))
                 m_wake.wait_for(lock, std::chrono::milliseconds(20), [&] {
-                    return m_stop || !m_jobs.empty() || (!halted && live && (!m_variables->empty() || m_stream));
+                    return m_stop || !m_jobs.empty() || (!halted && live && (!m_variables->empty() || m_stream || due()));
                 });
             if (m_stop) {
                 lock.unlock();
+                if (events && live) { // so that the firmware does not go on with it for nobody
+                    try {
+                        events->reader.askToStop(mem);
+                    } catch (const std::exception &) {
+                        mem.clearErrors();
+                    }
+                }
                 core.detach();
                 return;
             }
@@ -437,7 +549,11 @@ void LiveSampler::sampleUntilError(Connection &connection, TimeLine &time)
                 times.erase(times.begin());
             times.push_back(broke.value_or(time.host()));
         }
+        if (restarted && events)
+            events->reader.close();
         if (state == RunControl::State::Halted) {
+            if (!halted && events && !restarted && resets == core.resets() && time.hz > 0)
+                lastEvents(mem, *events, time);
             if (!halted || asked || restarted) { // it may have moved
                 const auto reason = core.reason();
                 const uint32_t pc = core.readRegister(15);
@@ -471,14 +587,20 @@ void LiveSampler::sampleUntilError(Connection &connection, TimeLine &time)
             time.interrupted = true;
             time.seen = -10;
             reader.reset();
+            if (events) {
+                events->reader.close();
+                events->haltedAt.reset();
+            }
             const std::lock_guard lock(m_mutex);
             m_status.coreHz = time.hz;
         }
 
         VariableList vars;
+        std::shared_ptr<const EventSource> wanted;
         {
             const std::lock_guard lock(m_mutex);
             vars = m_variables;
+            wanted = m_events;
             if (source != m_stream) {
                 source = m_stream;
                 reader.reset();
@@ -489,12 +611,23 @@ void LiveSampler::sampleUntilError(Connection &connection, TimeLine &time)
                 m_status.streamOverrun = false;
             }
         }
+        if (live && wanted != (events ? events->source : nullptr)) {
+            if (events)
+                events->reader.askToStop(mem);
+            events.reset();
+            if (wanted)
+                events.emplace(wanted, EventReader(*wanted));
+            const std::lock_guard lock(m_mutex);
+            m_status.events = wanted ? Status::Events::Waiting : Status::Events::Off;
+            m_status.eventsError.clear();
+            m_status.eventBytes = 0;
+        }
         if (!live) {
             // Only run control works.
-        } else if (source) {
-            if (!reader)
+        } else if (source || (events && events->error.empty())) {
+            if (source && !reader)
                 reader.emplace(*source);
-            sampleWithStream(mem, core, vars, source, *reader, time);
+            sampleWithStream(mem, core, vars, source, source ? &*reader : nullptr, events ? &*events : nullptr, time);
         } else if (!vars->empty()) {
             standstill = sampleFast(mem, vars, time, time.host() - lastJob < 0.5);
         } else {
@@ -571,7 +704,7 @@ bool LiveSampler::sampleFast(Memory &mem, const VariableList &vars, TimeLine &ti
         queue(m_batches, vars, rows);
         standstill = standstill || time.drifted();
         // Without a cycle counter, go and look for a halt now and then.
-        return !m_stop && m_variables == vars && !m_stream && m_jobs.empty() && !standstill &&
+        return !m_stop && m_variables == vars && !m_stream && (m_events != nullptr) == (m_status.events == Status::Events::Failed) && m_jobs.empty() && !standstill &&
                ((base && !prompt) || arrival - began < 0.1);
     }, prompt, &m_watcher);
     return standstill;
@@ -580,8 +713,8 @@ bool LiveSampler::sampleFast(Memory &mem, const VariableList &vars, TimeLine &ti
 // Works in rounds of a few milliseconds. Samples of the variables are spread evenly
 // between pieces of the stream's data, so that they stay evenly spaced in time.
 void LiveSampler::sampleWithStream(Memory &mem, RunControl &core, const VariableList &vars,
-                                   const std::shared_ptr<const StreamSource> &source, StreamReader &reader,
-                                   TimeLine &time)
+                                   const std::shared_ptr<const StreamSource> &source, StreamReader *reader,
+                                   Events *events, TimeLine &time)
 {
     const Words words(*vars);
     const size_t base = time.hz > 0 ? 1 : 0;
@@ -598,11 +731,11 @@ void LiveSampler::sampleWithStream(Memory &mem, RunControl &core, const Variable
     VariableList channels;
     const auto describe = [&] {
         std::vector<Variable> list;
-        for (size_t i = 0; i < reader.channels().size(); i++)
-            list.push_back({source->name + ":" + std::to_string(i), source->address, reader.channels()[i]});
+        for (size_t i = 0; i < reader->channels().size(); i++)
+            list.push_back({source->name + ":" + std::to_string(i), source->address, reader->channels()[i]});
         channels = std::make_shared<const std::vector<Variable>>(std::move(list));
     };
-    if (reader.isOpen())
+    if (reader && reader->isOpen())
         describe();
     double nextTry = 0;
     bool failed = false;
@@ -611,11 +744,11 @@ void LiveSampler::sampleWithStream(Memory &mem, RunControl &core, const Variable
     std::vector<double> rows, streamRows;
     std::vector<uint8_t> data;
     for (;;) {
-        if (!reader.isOpen() && !failed && time.host() >= nextTry) {
+        if (reader && !reader->isOpen() && !failed && time.host() >= nextTry) {
             nextTry = time.host() + 0.1;
             std::string error;
             try {
-                if (reader.open(mem))
+                if (reader->open(mem))
                     describe();
             } catch (const std::exception &e) {
                 mem.read32(CPUID); // throws if it is the connection that failed
@@ -623,7 +756,7 @@ void LiveSampler::sampleWithStream(Memory &mem, RunControl &core, const Variable
                 failed = true;
             }
             const std::lock_guard lock(m_mutex);
-            m_status.streamNominalHz = reader.nominalRate();
+            m_status.streamNominalHz = reader->nominalRate();
             m_status.streamError = error;
             m_status.stream = failed ? Status::Stream::Failed : Status::Stream::Waiting;
         }
@@ -631,15 +764,30 @@ void LiveSampler::sampleWithStream(Memory &mem, RunControl &core, const Variable
         // Lay out the round.
         std::vector<StreamReader::Range> ranges;
         ops.clear();
-        if (reader.isOpen()) {
-            if (const auto ack = reader.acknowledge())
+        if (reader && reader->isOpen()) {
+            if (const auto ack = reader->acknowledge())
                 ops.push_back(*ack);
-            ranges = reader.reads(8192);
+            ranges = reader->reads(8192);
+        }
+        size_t streamBytes = 0;
+        for (const auto &r : ranges)
+            streamBytes += r.bytes;
+        if (events) {
+            openEvents(mem, *events, time);
+            if (!events->error.empty() && !reader)
+                return;
+        }
+        const bool eventful = events && events->reader.isOpen();
+        if (eventful) {
+            if (const auto ack = events->reader.acknowledge())
+                ops.push_back(*ack);
+            for (const auto &r : events->reader.reads(8192))
+                ranges.push_back({r.address, r.bytes});
         }
         size_t bytes = 0;
         for (const auto &r : ranges)
             bytes += r.bytes;
-        const size_t polls = vars->empty() ? 0 : std::max<size_t>(8, (bytes + 127) / 128);
+        const size_t polls = vars->empty() ? 0 : std::max<size_t>(!eventful ? 8 : events->reader.bufferSize() >= 2048 ? 32 : 16, (bytes + 127) / 128);
         const size_t piece = polls ? std::max<size_t>(4, (bytes / polls + 4) & ~size_t(3)) : 1024;
         // Errands go in between too, a few words at a time, for the same reason.
         constexpr size_t kEvery = 4;
@@ -684,10 +832,14 @@ void LiveSampler::sampleWithStream(Memory &mem, RunControl &core, const Variable
             pieces.push_back({0, 0, watched.size() - asked});
             ask(watched.size() - asked);
         }
-        if (reader.isOpen()) {
+        if (reader && reader->isOpen()) {
             if (base)
                 ops.push_back({CYCCNT});
-            ops.push_back(reader.status());
+            ops.push_back(reader->status());
+        }
+        if (eventful) {
+            events->reader.addStatus(ops);
+            ops.push_back({CYCCNT});
         }
         const uint32_t haltFlag = core.haltFlagAddress();
         if (haltFlag)
@@ -744,9 +896,26 @@ void LiveSampler::sampleWithStream(Memory &mem, RunControl &core, const Variable
         }
         if (!watched.empty())
             m_watcher.done(seen);
-        if (reader.isOpen()) {
+        if (reader && reader->isOpen()) {
             const double t = base ? time.at(*p++) : ended;
-            reader.finish(data, p, t, streamRows);
+            reader->finish({data.begin(), data.begin() + ptrdiff_t(streamBytes)}, p, t, streamRows);
+            p += reader->status().words;
+        }
+        std::vector<TargetEvent> found;
+        if (eventful) {
+            const uint32_t now = p[EventReader::kStatusWords];
+            const double t = time.at(now);
+            if (const auto from = std::exchange(events->haltedAt, std::nullopt)) // it stood still, so this is exact
+                found.push_back({.kind = TargetEvent::Kind::Resumed, .cycles = *from, .time = t - double(now - *from) / time.hz});
+            if (!events->reader.finish(std::span(data).subspan(streamBytes), p, now, t, time.hz, found)) {
+                events->reader.close();
+                found.push_back({.time = t}); // some are lost
+            }
+            events->bytes += data.size() - streamBytes;
+            if (events->reader.otherClock()) {
+                events->reader.askToStop(mem);
+                events->error = "the time stamps of the events do not come from the cycle counter, which is the default";
+            }
         }
         if (!base)
             time.now = ended;
@@ -754,19 +923,26 @@ void LiveSampler::sampleWithStream(Memory &mem, RunControl &core, const Variable
         {
             std::unique_lock lock(m_mutex);
             queue(m_batches, vars, rows);
-            if (m_stop || m_variables != vars || m_stream != source || !m_jobs.empty()) {
+            queueEvents(found);
+            if (events) {
+                m_status.eventBytes = events->bytes;
+                m_status.eventsError = events->error;
+                m_status.events = !events->error.empty() ? Status::Events::Failed : !events->reader.isOpen() ? Status::Events::Waiting
+                                : events->reader.silent() ? Status::Events::Silent : Status::Events::Running;
+            }
+            if (m_stop || m_variables != vars || m_stream != source || m_events != (events ? events->source : nullptr) || !m_jobs.empty()) {
                 if (m_stream == source && channels)
                     queue(m_streamBatches, channels, streamRows);
                 return;
             }
             if (channels)
                 queue(m_streamBatches, channels, streamRows);
-            if (reader.isOpen()) {
-                m_status.streamHz = reader.rate();
-                m_status.streamLost = reader.lost();
-                m_status.streamOverrun = reader.overrun();
-                m_status.stream = reader.rate() > 0 ? Status::Stream::Running : Status::Stream::Measuring;
-            } else if (vars->empty()) { // nothing to do for now
+            if (reader && reader->isOpen()) {
+                m_status.streamHz = reader->rate();
+                m_status.streamLost = reader->lost();
+                m_status.streamOverrun = reader->overrun();
+                m_status.stream = reader->rate() > 0 ? Status::Stream::Running : Status::Stream::Measuring;
+            } else if (vars->empty() && !eventful) { // nothing to do for now
                 m_wake.wait_for(lock, std::chrono::milliseconds(failed ? 1000 : 50));
             }
         }
