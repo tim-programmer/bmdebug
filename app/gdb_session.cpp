@@ -4,6 +4,7 @@
 #include <memory>
 #include <QFileInfo>
 #include <QSet>
+#include <QDir>
 #include <QStandardPaths>
 #include <QTimer>
 #include <algorithm>
@@ -41,6 +42,16 @@ QString GdbSession::findGdb()
     for (const char *name : {"arm-none-eabi-gdb", "gdb-multiarch"})
         if (const QString path = QStandardPaths::findExecutable(QLatin1String(name)); !path.isEmpty())
             return path;
+#ifdef Q_OS_WIN
+    // Arm's installer does not add it to the path by itself.
+    for (const char *variable : {"ProgramFiles", "ProgramFiles(x86)"})
+        for (const char *vendor : {"/Arm GNU Toolchain arm-none-eabi", "/Arm", "/GNU Arm Embedded Toolchain"}) {
+            const QDir folder(qEnvironmentVariable(variable) + QLatin1String(vendor));
+            for (const QString &version : folder.entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name | QDir::Reversed))
+                if (const QString path = folder.filePath(version + QStringLiteral("/bin/arm-none-eabi-gdb.exe")); QFile::exists(path))
+                    return path;
+        }
+#endif
     return {};
 }
 
@@ -309,7 +320,7 @@ void GdbSession::connectTarget(quint16 port, bool thenContinue, bool faulted)
     setState(State::Connecting);
     m_pausing = thenContinue;
     m_faultedBefore = faulted;
-    send(QStringLiteral("-target-select remote localhost:%1").arg(port), [this](const MiRecord &r) {
+    send(QStringLiteral("-target-select remote 127.0.0.1:%1").arg(port), [this](const MiRecord &r) {
         if (m_stale > 0) {
             m_stale--;
             return;

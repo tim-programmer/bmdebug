@@ -1,15 +1,11 @@
 #include "probe/gdb_remote.h"
 #include "probe/rsp.h"
+#include "probe/tcp_socket.h"
 
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
-#include <netdb.h>
-#include <netinet/tcp.h>
-#include <poll.h>
-#include <sys/socket.h>
-#include <unistd.h>
 #include <utility>
 
 namespace probe {
@@ -34,54 +30,14 @@ class GdbRemote::Socket {
 public:
     Socket(const std::string &host, uint16_t port)
     {
-        addrinfo hints{}, *list;
-        hints.ai_socktype = SOCK_STREAM;
-        if (const int rc = getaddrinfo(host.c_str(), std::to_string(port).c_str(), &hints, &list))
-            throw std::runtime_error("cannot find " + host + ": " + gai_strerror(rc));
-        int error = 0;
-        for (const addrinfo *a = list; a && m_fd < 0; a = a->ai_next) {
-            m_fd = socket(a->ai_family, a->ai_socktype | SOCK_CLOEXEC | SOCK_NONBLOCK, a->ai_protocol);
-            if (m_fd < 0)
-                continue;
-            error = ::connect(m_fd, a->ai_addr, a->ai_addrlen) ? errno : 0;
-            if (error == EINPROGRESS) {
-                pollfd p{m_fd, POLLOUT, 0};
-                socklen_t size = sizeof error;
-                if (::poll(&p, 1, 3000) <= 0)
-                    error = ETIMEDOUT;
-                else
-                    getsockopt(m_fd, SOL_SOCKET, SO_ERROR, &error, &size);
-            }
-            if (error) {
-                close(m_fd);
-                m_fd = -1;
-            }
+        try {
+            m_socket = TcpSocket::connect(host, port, 3000);
+        } catch (const std::exception &e) {
+            throw std::runtime_error("no GDB server at " + host + ":" + std::to_string(port) + " (" + e.what() + ")");
         }
-        freeaddrinfo(list);
-        if (m_fd < 0)
-            throw std::runtime_error("no GDB server at " + host + ":" + std::to_string(port) + " (" +
-                                     std::strerror(error) + ")");
-        // Without this, every request can wait 40 ms for an acknowledgement.
-        const int on = 1;
-        setsockopt(m_fd, IPPROTO_TCP, TCP_NODELAY, &on, sizeof on);
     }
-    ~Socket() { close(m_fd); }
-    Socket(const Socket &) = delete;
-    Socket &operator=(const Socket &) = delete;
 
-    void send(std::string_view data)
-    {
-        while (!data.empty()) {
-            const ssize_t n = ::send(m_fd, data.data(), data.size(), MSG_NOSIGNAL);
-            if (n > 0) {
-                data.remove_prefix(size_t(n));
-                continue;
-            }
-            pollfd p{m_fd, POLLOUT, 0};
-            if (n == 0 || (errno != EAGAIN && errno != EINTR) || ::poll(&p, 1, 3000) == 0)
-                throw std::runtime_error("lost the GDB server");
-        }
-    }
+    void send(std::string_view data) { m_socket.send(data, 3000); }
 
     // Without no-ack mode, waits for the server to confirm. Some servers cannot take a
     // second packet before that.
@@ -136,22 +92,13 @@ private:
     // Waits for more data. Returns false if none came in time.
     bool fill(int timeoutMs)
     {
-        pollfd p{m_fd, POLLIN, 0};
-        const int ready = ::poll(&p, 1, timeoutMs);
-        if (ready < 0 && errno == EINTR)
-            return true;
-        if (ready <= 0)
-            return false;
         char data[16384];
-        const ssize_t n = recv(m_fd, data, sizeof data, 0);
-        if (n == 0 || (n < 0 && errno != EAGAIN && errno != EINTR))
-            throw std::runtime_error("the GDB server closed the connection");
-        if (n > 0)
-            m_buffer.append(data, size_t(n));
-        return true;
+        const auto some = m_socket.receive(data, sizeof data, timeoutMs);
+        m_buffer.append(some.value_or(std::string_view()));
+        return some.has_value();
     }
 
-    int m_fd = -1;
+    TcpSocket m_socket;
     std::string m_buffer;
 };
 

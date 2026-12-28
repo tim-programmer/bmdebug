@@ -2,6 +2,7 @@
 // Usage: register_test POC_ELF SCREENSHOT_DIR
 #include "app/main_window.h"
 #include "app/value_delegate.h"
+#include "tests/memory_use.h"
 
 #include <QAction>
 #include <QApplication>
@@ -18,19 +19,11 @@
 #include <QTreeView>
 #include <cstdio>
 #include <fstream>
-#include <unistd.h>
 
 using namespace probe;
 static int failures = 0;
 #define CHECK(x) ((x) ? void(std::printf("ok    %s\n", #x)) : void((std::printf("FAIL  %s\n", #x), failures++)))
 #define WAIT(x) CHECK(QTest::qWaitFor([&] { return bool(x); }, 5000))
-
-static double residentMb()
-{
-    long total = 0, resident = 0;
-    std::ifstream("/proc/self/statm") >> total >> resident;
-    return double(resident) * double(sysconf(_SC_PAGESIZE)) / 1e6;
-}
 
 int main(int argc, char **argv)
 {

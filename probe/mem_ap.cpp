@@ -1,4 +1,5 @@
 #include "probe/mem_ap.h"
+#include "probe/pause.h"
 
 #include <algorithm>
 #include <chrono>
@@ -7,7 +8,6 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
-#include <thread>
 
 namespace probe {
 namespace {
@@ -80,7 +80,7 @@ void MemAp::reconnect()
     for (int i = 0; (readReg(DP_CTRL_STAT) & 0xA0000000) != 0xA0000000; i++) {
         if (i == 100)
             throw std::runtime_error("debug port did not power up");
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        pauseFor(std::chrono::milliseconds(1));
     }
 
     writeReg(DP_SELECT, uint32_t(ap) << 24 | 0xF0);
@@ -104,7 +104,7 @@ bool MemAp::openMailbox()
     const auto within = [this](int ms, auto done) {
         const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
         for (;;) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            pauseFor(std::chrono::milliseconds(10));
             try {
                 if (done())
                     return true;

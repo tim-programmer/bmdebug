@@ -1,9 +1,9 @@
 // Reads parts of a 32-bit little-endian ELF file. Firmware ELFs are mostly debug information, so
 // not all of it.
 #pragma once
+#include "probe/elf_format.h"
 #include "probe/memory.h"
 
-#include <elf.h>
 #include <fstream>
 #include <string>
 #include <vector>

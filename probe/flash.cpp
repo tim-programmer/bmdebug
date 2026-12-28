@@ -1,17 +1,17 @@
 #include "probe/flash.h"
+#include "probe/elf_format.h"
+#include "probe/pause.h"
 
 #include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
-#include <elf.h>
 #include <fstream>
 #include <iterator>
 #include <map>
 #include <optional>
 #include <stdexcept>
-#include <thread>
 
 namespace probe {
 namespace {
@@ -395,7 +395,7 @@ ProgramResult programTarget(Memory &memory, RunControl &core, std::span<const Fl
             }
         }
         check(progress);
-        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        pauseFor(std::chrono::milliseconds(5));
         core.recover();
     }
 
@@ -499,7 +499,7 @@ ProgramResult programTarget(Memory &memory, RunControl &core, std::span<const Fl
     core.resume();
     const auto end = Clock::now() + std::chrono::seconds(3);
     while (core.state() != RunControl::State::Halted && Clock::now() < end)
-        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        pauseFor(std::chrono::milliseconds(2));
     const bool there = core.state() == RunControl::State::Halted;
     core.clearBreakpoint(stop);
     if (!there)

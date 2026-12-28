@@ -1,4 +1,5 @@
 #include "probe/live_sampler.h"
+#include "probe/pause.h"
 
 #include <algorithm>
 #include <chrono>
@@ -53,9 +54,9 @@ double measureClock(Memory &mem)
     const Mark a = mark(mem);
     // Over a slow connection the marks are less exact, so put them further apart.
     const double wait1 = std::clamp(100 * a.took, 0.04, 0.5), wait2 = std::clamp(250 * a.took, 0.11, 1.0);
-    std::this_thread::sleep_for(std::chrono::duration<double>(wait1));
+    pauseFor(std::chrono::microseconds(int64_t(wait1 * 1e6)));
     const Mark b = mark(mem);
-    std::this_thread::sleep_for(std::chrono::duration<double>(wait2));
+    pauseFor(std::chrono::microseconds(int64_t(wait2 * 1e6)));
     const Mark c = mark(mem);
     const double first = rate(a, b), second = rate(b, c);
     const double tolerance = std::max(0.01, std::max({a.took, b.took, c.took}) * (1 / wait1 + 1 / wait2));
@@ -218,7 +219,7 @@ void LiveSampler::run(const Config &config)
                 while (!connection->core().recover()) {
                     if (Clock::now() > end)
                         throw;
-                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                    pauseFor(std::chrono::milliseconds(1));
                 }
             }
             if (config.catchResets)
@@ -241,7 +242,7 @@ void LiveSampler::run(const Config &config)
                     giveUp = Clock::now() + std::chrono::seconds(1);
                 }
             }
-            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            pauseFor(std::chrono::milliseconds(5));
         }
         {
             const std::lock_guard lock(m_mutex);
@@ -456,7 +457,7 @@ void LiveSampler::sample(Connection &connection)
                 }
                 if ((back = connection.core().recover()) || time.host() - now > 2)
                     break;
-                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                pauseFor(std::chrono::milliseconds(1));
             }
             // One reset can cause several errors.
             if (std::exchange(restarts, connection.core().restarts()) != connection.core().restarts())
@@ -948,7 +949,7 @@ void LiveSampler::sampleWithStream(Memory &mem, RunControl &core, const Variable
         }
         // Leave the probe a little time off when there is next to nothing to read.
         if (vars->empty() && bytes < 256)
-            std::this_thread::sleep_for(std::chrono::microseconds(200));
+            pauseFor(std::chrono::microseconds(200));
     }
 }
 

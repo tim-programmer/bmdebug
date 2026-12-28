@@ -1,9 +1,9 @@
 #include "probe/core_debug.h"
+#include "probe/pause.h"
 
 #include <algorithm>
 #include <chrono>
 #include <stdexcept>
-#include <thread>
 #include <utility>
 
 namespace probe {
@@ -246,7 +246,7 @@ void CoreDebug::reset(bool stop)
         m_mem.write32(AIRCR, 0x05FA0004); // SYSRESETREQ
     } catch (const std::exception &) { // the connection may drop as the reset hits
     }
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    pauseFor(std::chrono::milliseconds(50));
     const auto end = Clock::now() + std::chrono::seconds(2);
     for (;;) {
         try {
@@ -256,7 +256,7 @@ void CoreDebug::reset(bool stop)
         } catch (const std::exception &) {
             if (Clock::now() > end)
                 throw std::runtime_error("lost the target after resetting it");
-            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            pauseFor(std::chrono::milliseconds(20));
         }
     }
     if (stop) {

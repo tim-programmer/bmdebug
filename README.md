@@ -20,6 +20,22 @@ source view also need KDE's KSyntaxHighlighting, and are left out if it is missi
 The presets `debug` and `asan` (with sanitizers) build into `build/debug` and `build/asan`. They need Ninja and
 CMake 3.21; older ones can still use `cmake -S . -B build`.
 
+### Windows
+
+Needs Windows 10 version 1903 or later. In the UCRT64 terminal of [MSYS2](https://www.msys2.org):
+
+    pacman -S mingw-w64-ucrt-x86_64-{gcc,cmake,ninja,pkgconf,python,qt6-base,libusb,zlib,libdwarf}
+    cmake --preset default && cmake --build --preset default
+    python tools/windows_zip.py build "$MINGW_PREFIX" bmdebug-windows.zip   # with all DLLs, for other computers
+
+Source debugging needs `arm-none-eabi-gdb.exe` from Arm's GNU Toolchain, on the path or where its installer puts it.
+A J-Link needs the WinUSB driver there, which [Zadig](https://zadig.akeo.ie) can install.
+
+To build it on Linux instead, install MinGW GCC, unpack those packages and what they depend on into `../bmdebug-windows-libs/ucrt64`,
+and use the preset `windows`. Wine runs the result, without USB.
+
+### Use
+
 Tick variables, then press Start (F5). Scroll to zoom in time, drag to look back, F6 to
 freeze or resume, hover for exact values. The ELF, ticked variables and SWD clock are
 remembered. Right-click a lane to stop plotting it. Up to 8 variables, and the last million samples (about a minute at 17k/s).

@@ -25,12 +25,21 @@
         "CMAKE_BUILD_TYPE": "Debug",
         "CMAKE_CXX_FLAGS": "-fsanitize=address,undefined -O1"
       }
+    },
+    {
+      "name": "windows",
+      "displayName": "For Windows, built on Linux with MinGW GCC",
+      "inherits": "default",
+      "binaryDir": "${sourceDir}/build/windows",
+      "toolchainFile": "${sourceDir}/cmake/windows-cross.cmake",
+      "cacheVariables": { "BMDEBUG_WINDOWS_LIBS": "${sourceParentDir}/bmdebug-windows-libs" }
     }
   ],
   "buildPresets": [
     { "name": "default", "configurePreset": "default" },
     { "name": "debug", "configurePreset": "debug" },
-    { "name": "asan", "configurePreset": "asan" }
+    { "name": "asan", "configurePreset": "asan" },
+    { "name": "windows", "configurePreset": "windows" }
   ],
   "testPresets": [
     { "name": "default", "configurePreset": "default", "output": { "outputOnFailure": true } },

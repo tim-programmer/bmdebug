@@ -19,12 +19,10 @@ of them was tried out. What the app can do already is in `README.md` and `docs/d
 
 All asked for on 2026-12-29, in this order:
 
-1. **A Windows build**, cross-compiled with MinGW GCC.
-   - Wine can show the window, but the probe's USB access gets tried on a real Windows computer, which is there.
-   - Needs Qt 6, libusb, zlib and libdwarf for Windows. KSyntaxHighlighting is optional.
-   - To port: sockets in `probe/gdb_server.cpp` and `probe/gdb_remote.cpp`; how ELF files are opened; `<elf.h>`; how GDB is interrupted
-     and found; where packs are kept; that only the user can read a snapshot.
-   - Steps: the probe library and `sampler`, then the window, then a zip file with everything in it, and a preset.
+1. **A Windows build**: it builds, on Linux with MinGW GCC too, and a script makes a zip file of it (see `README.md`). Under Wine, the unit
+   tests pass, the window opens snapshots, and it works with the board through OpenOCD.
+   - Still to try on a real Windows computer: probes over USB, how fast they are, and source debugging with GDB.
+   - `.github/workflows/build.yml` builds and tests on GitHub, once it is pushed. It has not run yet.
 
 ## Later, in no order yet
 

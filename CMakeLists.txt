@@ -1,5 +1,8 @@
 cmake_minimum_required(VERSION 3.20)
 project(bmdebug CXX)
+if(WIN32)
+    enable_language(RC)
+endif()
 
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE RelWithDebInfo CACHE STRING "" FORCE)
@@ -18,10 +21,16 @@ find_package(Threads REQUIRED)
 # Probe and ELF access. No GUI dependency belongs in here.
 add_library(probe STATIC probe/cmsis_dap.cpp probe/mem_ap.cpp probe/elf_file.cpp probe/elf_symbols.cpp probe/dwarf_file.cpp
             probe/variables.cpp probe/values.cpp probe/watcher.cpp probe/rtos.cpp probe/freertos.cpp probe/faults.cpp probe/saved_context.cpp probe/flash.cpp probe/definitions.cpp probe/stages.cpp probe/live_sampler.cpp probe/stream.cpp probe/rtt.cpp probe/sysview.cpp
-            probe/core_debug.cpp probe/gdb_server.cpp probe/gdb_remote.cpp probe/swd_bits.cpp
+            probe/core_debug.cpp probe/gdb_server.cpp probe/gdb_remote.cpp probe/swd_bits.cpp probe/tcp_socket.cpp probe/pause.cpp
             probe/jlink.cpp probe/usb_probe.cpp probe/connection.cpp probe/core_file.cpp probe/source_lines.cpp)
 target_include_directories(probe PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(probe PRIVATE PkgConfig::LIBUSB PkgConfig::LIBDWARF PUBLIC Threads::Threads)
+if(WIN32)
+    target_compile_definitions(probe PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00)
+    target_link_libraries(probe PRIVATE ws2_32)
+    # Every program gets the manifest, as file names are UTF-8.
+    target_sources(probe INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/cmake/windows.rc)
+endif()
 
 add_executable(sampler tools/sampler.cpp)
 target_link_libraries(sampler PRIVATE probe)
@@ -43,6 +52,7 @@ if(KF6SyntaxHighlighting_FOUND)
     target_link_libraries(gui PRIVATE KF6::SyntaxHighlighting)
 endif()
 add_executable(bmdebug app/main.cpp)
+set_target_properties(bmdebug PROPERTIES WIN32_EXECUTABLE ON) # no console
 target_link_libraries(bmdebug PRIVATE gui)
 
 enable_testing()

@@ -1,9 +1,9 @@
 #include "probe/core_file.h"
+#include "probe/elf_format.h"
 
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
-#include <elf.h>
 #include <fstream>
 #include <iterator>
 #include <optional>

@@ -106,7 +106,8 @@ QString PathMap::local(const QString &inElf) const
     const QString path = tidy(inElf);
     if (const auto rule = ruleFor(inElf))
         return apply(*rule, path);
-    return isWindows(path) || path.isEmpty() ? path : QFileInfo(path).absoluteFilePath();
+    // Windows would put a drive in front of what is absolute on Linux.
+    return isWindows(path) || path.isEmpty() || path.startsWith(QLatin1Char('/')) ? path : QFileInfo(path).absoluteFilePath();
 }
 
 std::optional<PathMap::Rule> PathMap::learn(const QString &inElf, const QString &local)

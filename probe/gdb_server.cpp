@@ -3,19 +3,14 @@
 #include "probe/saved_context.h"
 
 #include <algorithm>
-#include <arpa/inet.h>
 #include <charconv>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <functional>
 #include <map>
-#include <netinet/tcp.h>
 #include <optional>
-#include <poll.h>
 #include <stdexcept>
-#include <sys/socket.h>
-#include <unistd.h>
 #include <utility>
 #include <vector>
 
@@ -94,7 +89,7 @@ void needHalt(RunControl &c)
 
 class Session {
 public:
-    Session(LiveSampler &sampler, int fd) : m_sampler(sampler), m_fd(fd) { }
+    Session(LiveSampler &sampler, TcpSocket &socket) : m_sampler(sampler), m_socket(socket) { }
 
     void run(const std::atomic<bool> &stop);
 
@@ -103,7 +98,7 @@ private:
     enum class Input { Packet, Break, Nothing, Closed };
     Input receive(std::string &packet, int timeoutMs);
     void send(const std::string &payload);
-    void sendRaw(const char *data, size_t n);
+    void sendRaw(std::string_view data) { m_socket.send(data, 30000); }
     void core(const std::function<void(Memory &, RunControl &)> &f) { m_sampler.call(f); }
 
     std::string handle(std::string_view packet); // may be kNoReply
@@ -115,7 +110,7 @@ private:
     void go(bool step);
 
     LiveSampler &m_sampler;
-    int m_fd;
+    TcpSocket &m_socket;
     std::string m_buffer;
     bool m_ack = true, m_running = false, m_fresh = false, m_done = false;
     std::chrono::steady_clock::time_point m_interrupted; // when it was not running
@@ -124,21 +119,9 @@ private:
     std::optional<std::map<uint8_t, uint32_t>> m_saved;
 };
 
-void Session::sendRaw(const char *data, size_t n)
-{
-    while (n > 0) {
-        const ssize_t sent = ::send(m_fd, data, n, MSG_NOSIGNAL);
-        if (sent <= 0)
-            throw std::runtime_error("GDB went away");
-        data += sent;
-        n -= size_t(sent);
-    }
-}
-
 void Session::send(const std::string &payload)
 {
-    const std::string out = rsp::frame(payload);
-    sendRaw(out.data(), out.size());
+    sendRaw(rsp::frame(payload));
 }
 
 Session::Input Session::receive(std::string &packet, int timeoutMs)
@@ -154,21 +137,23 @@ Session::Input Session::receive(std::string &packet, int timeoutMs)
         const auto result = m_buffer.empty() ? rsp::Parse::Incomplete : rsp::unframe(m_buffer, packet);
         if (result != rsp::Parse::Incomplete) {
             if (m_ack)
-                sendRaw(result == rsp::Parse::Packet ? "+" : "-", 1);
+                sendRaw(result == rsp::Parse::Packet ? "+" : "-");
             if (result == rsp::Parse::Packet)
                 return Input::Packet;
             continue;
         }
         if (m_buffer.size() > 1 << 20)
             return Input::Closed;
-        pollfd p{m_fd, POLLIN, 0};
-        if (poll(&p, 1, timeoutMs) <= 0)
-            return Input::Nothing;
         char data[4096];
-        const ssize_t n = recv(m_fd, data, sizeof data, 0);
-        if (n <= 0)
+        std::optional<std::string_view> some;
+        try {
+            some = m_socket.receive(data, sizeof data, timeoutMs);
+        } catch (const std::exception &) {
             return Input::Closed;
-        m_buffer.append(data, size_t(n));
+        }
+        if (!some)
+            return Input::Nothing;
+        m_buffer.append(*some);
     }
 }
 
@@ -470,22 +455,12 @@ void Session::loop(const std::atomic<bool> &stop)
 
 GdbServer::GdbServer(LiveSampler &sampler, uint16_t port) : m_sampler(sampler)
 {
-    m_listener = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
-    const int on = 1;
-    setsockopt(m_listener, SOL_SOCKET, SO_REUSEADDR, &on, sizeof on);
-    sockaddr_in address{};
-    address.sin_family = AF_INET;
-    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK); // this computer only
-    address.sin_port = htons(port);
-    socklen_t size = sizeof address;
-    if (m_listener < 0 || bind(m_listener, reinterpret_cast<sockaddr *>(&address), sizeof address) != 0 ||
-        listen(m_listener, 1) != 0 || getsockname(m_listener, reinterpret_cast<sockaddr *>(&address), &size) != 0) {
-        const std::string why = std::strerror(errno);
-        if (m_listener >= 0)
-            close(m_listener);
-        throw std::runtime_error("cannot listen on port " + std::to_string(port) + ": " + why);
+    try {
+        m_listener = TcpSocket::listen(port);
+    } catch (const std::exception &e) {
+        throw std::runtime_error("cannot listen on port " + std::to_string(port) + ": " + e.what());
     }
-    m_port = ntohs(address.sin_port);
+    m_port = m_listener.port();
     m_thread = std::thread([this] { run(); });
 }
 
@@ -493,20 +468,14 @@ GdbServer::~GdbServer()
 {
     m_stop = true;
     m_thread.join();
-    close(m_listener);
 }
 
 void GdbServer::run()
 {
     while (!m_stop) {
-        pollfd p{m_listener, POLLIN, 0};
-        if (poll(&p, 1, 100) <= 0)
+        TcpSocket client = m_listener.accept(100);
+        if (!client)
             continue;
-        const int client = accept4(m_listener, nullptr, nullptr, SOCK_CLOEXEC);
-        if (client < 0)
-            continue;
-        const int on = 1;
-        setsockopt(client, IPPROTO_TCP, TCP_NODELAY, &on, sizeof on);
         m_connected = true;
         try {
             Session(m_sampler, client).run(m_stop);
@@ -517,7 +486,6 @@ void GdbServer::run()
             }
         }
         m_connected = false;
-        close(client);
     }
 }
 

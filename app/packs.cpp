@@ -153,8 +153,13 @@ QStringList findPacks(const QStringList &extra)
             best = {v, path};
     };
     // Both are VENDOR/NAME/VERSION, once as a file and once as a folder.
-    const QString data = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + QStringLiteral("/cmsis-pack-manager");
-    const QString root = qEnvironmentVariable("CMSIS_PACK_ROOT", QDir::homePath() + QStringLiteral("/.cache/arm/packs"));
+    const QString share = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
+#ifdef Q_OS_WIN
+    const QString data = share + QStringLiteral("/cmsis-pack-manager/cmsis-pack-manager"), usual = share + QStringLiteral("/Arm/Packs");
+#else
+    const QString data = share + QStringLiteral("/cmsis-pack-manager"), usual = QDir::homePath() + QStringLiteral("/.cache/arm/packs");
+#endif
+    const QString root = qEnvironmentVariable("CMSIS_PACK_ROOT", usual);
     for (const QString &top : {data, root})
         for (const QString &vendor : QDir(top).entryList(QDir::Dirs | QDir::NoDotAndDotDot))
             for (const QString &name : QDir(top + QLatin1Char('/') + vendor).entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {

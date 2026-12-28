@@ -2,6 +2,7 @@
 // plots keep running while GDB debugs.
 #pragma once
 #include "probe/live_sampler.h"
+#include "probe/tcp_socket.h"
 
 #include <atomic>
 #include <cstdint>
@@ -25,7 +26,7 @@ private:
     void run();
 
     LiveSampler &m_sampler;
-    int m_listener = -1;
+    TcpSocket m_listener;
     uint16_t m_port = 0;
     std::atomic<bool> m_stop = false, m_connected = false;
     std::thread m_thread;

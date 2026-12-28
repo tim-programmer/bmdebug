@@ -2,10 +2,14 @@
 
 #include <algorithm>
 #include <cstring>
-#include <dlfcn.h>
 #include <libusb.h>
 #include <map>
 #include <memory>
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <dlfcn.h>
+#endif
 
 using probe::Bytes;
 
@@ -113,20 +117,29 @@ std::map<const libusb_config_descriptor *, std::unique_ptr<Config>> configs;
 
 } // namespace
 
-#define REAL(name) (reinterpret_cast<decltype(&name)>(dlsym(RTLD_NEXT, #name)))
+static void *real(const char *name)
+{
+#ifdef _WIN32
+    static const HMODULE library = LoadLibraryA("libusb-1.0.dll");
+    return reinterpret_cast<void *>(GetProcAddress(library, name));
+#else
+    return dlsym(RTLD_NEXT, name);
+#endif
+}
+#define REAL(name) (reinterpret_cast<decltype(&name)>(real(#name)))
 
 extern "C" {
 
 ssize_t LIBUSB_CALL libusb_get_device_list(libusb_context *ctx, libusb_device ***list)
 {
-    libusb_device **real;
-    const ssize_t n = REAL(libusb_get_device_list)(ctx, &real);
+    libusb_device **others;
+    const ssize_t n = REAL(libusb_get_device_list)(ctx, &others);
     if (n < 0)
         return n;
     *list = new libusb_device *[size_t(n) + fakeJLinks.size() + 1]();
-    std::copy(real, real + n, *list);
+    std::copy(others, others + n, *list);
     std::transform(fakeJLinks.begin(), fakeJLinks.end(), *list + n, [](auto *f) { return reinterpret_cast<libusb_device *>(f); });
-    lists[*list] = real;
+    lists[*list] = others;
     return n + ssize_t(fakeJLinks.size());
 }
 

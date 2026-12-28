@@ -4,6 +4,7 @@
 #include "app/debugger.h"
 #include "app/main_window.h"
 #include "app/variable_panel.h"
+#include "probe/elf_format.h"
 
 #include <QApplication>
 #include <QFile>
@@ -13,7 +14,6 @@
 #include <QStatusBar>
 #include <QTest>
 #include <cstdio>
-#include <elf.h>
 
 static int failures = 0;
 #define CHECK(x) ((x) ? void(std::printf("ok    %s\n", #x)) : void((std::printf("FAIL  %s\n", #x), failures++)))

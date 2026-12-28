@@ -24,7 +24,7 @@ public:
     // Which rule that takes, if any.
     std::optional<Rule> ruleFor(const QString &inElf) const;
 
-    // The path without "..", and with "/" throughout. GDB and libdw put the build folder in
+    // The path without "..", and with "/" throughout. Debug information has the build folder in
     // front of Windows paths, as in "C:\build/C:\src\main.c", and that is undone too.
     static QString tidy(const QString &inElf);
     static QString fileName(const QString &inElf) { return tidy(inElf).section(QLatin1Char('/'), -1); }

@@ -27,6 +27,8 @@
 #include "probe/values.h"
 #include "probe/variables.h"
 #include "probe/watcher.h"
+#include "probe/pause.h"
+#include "probe/tcp_socket.h"
 
 #include <QBuffer>
 #include <QElapsedTimer>
@@ -41,6 +43,7 @@
 #include <map>
 #include <numbers>
 #include <random>
+#include <thread>
 
 using probe::decodeWord;
 using probe::Type;
@@ -813,6 +816,65 @@ private slots:
         qInfo("full history, 8 variables: %lld ms, %lld MB", t.elapsed(), out.size() >> 20);
     }
 
+    void pauses()
+    {
+        QElapsedTimer t;
+        t.start();
+        for (int i = 0; i < 50; i++)
+            probe::pauseFor(std::chrono::microseconds(1000));
+        QVERIFY2(t.nsecsElapsed() >= 49'000'000 && t.nsecsElapsed() < 400'000'000, qPrintable(QString::number(t.nsecsElapsed())));
+    }
+
+    void sockets()
+    {
+        using probe::TcpSocket;
+        TcpSocket listener = TcpSocket::listen(0);
+        const uint16_t port = listener.port();
+        QVERIFY(port > 0);
+        QVERIFY(!listener.accept(10));
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, TcpSocket::listen(port)); // taken
+
+        TcpSocket a = TcpSocket::connect("localhost", port, 3000), b = listener.accept(3000);
+        QVERIFY(a && b);
+        char buffer[4096];
+        QElapsedTimer t;
+        t.start();
+        QVERIFY(!b.receive(buffer, sizeof buffer, 50));
+        QVERIFY(t.elapsed() >= 45 && t.elapsed() < 1000);
+
+        // More than fits in between, so that sending has to wait.
+        std::string sent(20'000'000, 0), got;
+        for (size_t i = 0; i < sent.size(); i++)
+            sent[i] = char(i * 7 + i / 251);
+        std::thread sender([&] { a.send(sent, 5000); });
+        while (got.size() < sent.size()) {
+            const auto some = b.receive(buffer, sizeof buffer, 5000);
+            if (!some)
+                break;
+            got += *some;
+        }
+        sender.join();
+        QVERIFY(got == sent);
+
+        t.start(); // nothing may hold back small ones
+        for (int i = 0; i < 200; i++) {
+            a.send("?", 1000);
+            QCOMPARE(*b.receive(buffer, sizeof buffer, 1000), "?");
+            b.send("!", 1000);
+            QCOMPARE(*a.receive(buffer, sizeof buffer, 1000), "!");
+        }
+        qInfo("200 round trips in %lld ms", t.elapsed());
+        QVERIFY(t.elapsed() < 1000);
+
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, for (int i = 0; i < 100; i++) a.send(std::string(1'000'000, 'x'), 100)); // nobody reads
+        a = TcpSocket();
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, for (;;) if (!b.receive(buffer, sizeof buffer, 1000)) break);
+        b = TcpSocket();
+        listener = TcpSocket();
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, TcpSocket::connect("127.0.0.1", port, 3000)); // refused
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, TcpSocket::connect("no-such-host.invalid", 1, 3000));
+    }
+
     void tidyPaths_data()
     {
         QTest::addColumn<QString>("raw");
@@ -823,9 +885,15 @@ private slots:
         QTest::newRow("glued to a folder here") << "/home/me/D:/a/b.c" << "D:/a/b.c";
         QTest::newRow("glued relative") << "C:\\fw\\build/..\\src\\main.c" << "C:/fw/src/main.c";
         QTest::newRow("relative") << "./src/main.c" << "src/main.c";
+#ifndef Q_OS_WIN // where that is not possible
         QTest::newRow("backslash in a name here") << "/home/me/a\\b.c" << "/home/me/a\\b.c";
+#endif
         QTest::newRow("empty") << "" << "";
+#ifdef Q_OS_WIN
+        QTest::newRow("drive") << "C:\\" << "C:/";
+#else
         QTest::newRow("drive") << "C:\\" << "C:";
+#endif
     }
     void tidyPaths()
     {
@@ -852,7 +920,11 @@ private slots:
         // A less specific rule wins if only it leads to a file.
         const QString data = TEST_DATA;
         QCOMPARE(map({{"/b", data, {}}, {"/b/paths", "/gone", {}}}, "/b/paths/src/main.c"), data + "/paths/src/main.c");
+#ifdef Q_OS_WIN // finds it under any name
+        QCOMPARE(map({{"E:/b", data, {}}}, "e:\\B\\Paths\\SRC\\Main.C"), data + "/Paths/SRC/Main.C");
+#else
         QCOMPARE(map({{"E:/b", data, {}}}, "e:\\B\\Paths\\SRC\\Main.C"), data + "/paths/src/main.c");
+#endif
         // A file that is where the ELF says stays there if the rule leads nowhere.
         const QByteArray real = (data + "/kernel.c").toUtf8();
         QCOMPARE(map({{"/", "/gone", {}}}, real.constData()), QString(real));

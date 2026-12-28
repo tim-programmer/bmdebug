@@ -4,6 +4,7 @@
 #include "probe/cmsis_dap.h"
 #include "probe/elf_symbols.h"
 #include "probe/mem_ap.h"
+#include "probe/pause.h"
 
 #include <algorithm>
 #include <bit>
@@ -14,7 +15,6 @@
 #include <numbers>
 #include <stdexcept>
 #include <string>
-#include <thread>
 #include <vector>
 
 namespace {
@@ -124,7 +124,7 @@ uint64_t sampleSingle(probe::CmsisDap &dap, const probe::MemAp::ReadPlan &plan, 
             }
             const auto when = start + std::chrono::duration_cast<Clock::duration>(
                                           std::chrono::duration<double>(double(slot) / o.rate));
-            std::this_thread::sleep_until(when - std::chrono::microseconds(150));
+            probe::pauseFor(std::chrono::duration_cast<std::chrono::microseconds>(when - Clock::now()) - std::chrono::microseconds(150));
             while (Clock::now() < when) { }
             slot++;
         }
@@ -244,7 +244,7 @@ void run(const Options &o)
                 dap.packetCount(), dap.packetSize(), o.swdHz / 1e6, mem.dpIdr(), mem.apIdr());
 
     const uint32_t before = mem.read32(address("g_counter"));
-    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    probe::pauseFor(std::chrono::milliseconds(20));
     if (mem.read32(address("g_counter")) == before)
         throw std::runtime_error("g_counter is not moving; start the program with poc/host/livepoll.py");
     mem.write32(DEMCR, mem.read32(DEMCR) | 1u << 24);

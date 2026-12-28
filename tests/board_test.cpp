@@ -8,6 +8,7 @@
 
 #include "probe/cmsis_dap.h"
 #include "probe/mem_ap.h"
+#include "tests/memory_use.h"
 
 #include <QAction>
 #include <QApplication>
@@ -25,19 +26,9 @@
 #include <QTest>
 #include <cmath>
 #include <cstdio>
-#include <fstream>
 
 static int failures = 0;
 #define CHECK(x) ((x) ? void(std::printf("ok    %s\n", #x)) : void((std::printf("FAIL  %s\n", #x), failures++)))
-
-static long memoryKb()
-{
-    std::ifstream f("/proc/self/status");
-    for (std::string line; std::getline(f, line);)
-        if (line.rfind("VmRSS:", 0) == 0)
-            return std::stol(line.substr(6));
-    return 0;
-}
 
 static QString statusText(const MainWindow &w)
 {
@@ -378,7 +369,7 @@ int main(int argc, char **argv)
     for (int i = 0; i < 10; i++)
         w.plot()->grab();
     std::printf("      paint %.1f ms with %llu samples, memory %ld MB\n", double(paint.elapsed()) / 10,
-                static_cast<unsigned long long>(h.end() - h.begin()), memoryKb() / 1024);
+                static_cast<unsigned long long>(h.end() - h.begin()), long(residentMb() * 1000) / 1024);
 
     paint.start();
     w.stop();
@@ -469,7 +460,7 @@ int main(int argc, char **argv)
         QElapsedTimer open;
         open.start();
         CHECK(w.openElf(argv[i], true));
-        std::printf("      opened in %lld ms, memory %ld MB\n", static_cast<long long>(open.elapsed()), memoryKb() / 1024);
+        std::printf("      opened in %lld ms, memory %ld MB\n", static_cast<long long>(open.elapsed()), long(residentMb() * 1000) / 1024);
         filter->setText("st");
         filter->clear();
     }
