@@ -77,6 +77,9 @@ second while the core runs, and cost about 1% of the sampling speed with 17 task
 The plot then shows when each task ran, on the same time axis, and the table each one's share
 of the core over the last second. With the plot frozen, it is the share of the visible part.
 
+**Where a task waits:** halt the core, then double-click the task. The source view shows the line,
+with the task's call stack and local variables. See `docs/debugging.md`.
+
 - `tasks.c` has to be compiled with `-g`. For names of queues and semaphores, `queue.c` too.
 - **Stack now** is from when the task last stopped running. **Stack peak** is the most it ever
   used. It needs `configCHECK_FOR_STACK_OVERFLOW 2` (or anything else that makes FreeRTOS fill
@@ -91,8 +94,8 @@ of the core over the last second. With the plot frozen, it is the share of the v
 - The firmware needs no changes for the load. In a test it was within 0.1 percentage points of
   FreeRTOS's own run-time counters. It is sampled, so the timeline can miss a task that runs for
   less than the time between two samples. Interrupts count for the task that they interrupt.
-- Tested with V11.3.3 on one core. The timeline needs a kernel for one core. Not yet there: call
-  stacks of waiting tasks, and other kernels.
+- Tested with V11.3.3 on one core. The timeline needs a kernel for one core. Other kernels are
+  not supported yet.
 
 ### Spectrum (F7)
 

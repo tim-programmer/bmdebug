@@ -92,6 +92,7 @@ private:
     void updateGdb(); // starts or ends it, depending on what is shown
     void updateTimeline(); // starts or ends sampling the running task
     void updateLoad();
+    void showTask(const probe::RtosTask &task); // its call stack
     void readLimits(const probe::LiveSampler::Status &status);
     void showEndpoint();
     // Hands run control to the source debugger's GDB, which halts the core for a moment.
@@ -131,6 +132,7 @@ private:
     QElapsedTimer m_valueTimer;
     TaskPanel *m_tasks;
     QDockWidget *m_tasksDock;
+    std::optional<probe::RtosTask> m_wantedTask; // to be shown once GDB is there
     QElapsedTimer m_tasksTimer, m_loadTimer;
     std::set<uint32_t> m_ran;             // tasks that ran at all, for the timeline
     std::map<uint32_t, probe::RtosTask> m_seen; // as last known, even if they are gone

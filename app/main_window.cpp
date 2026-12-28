@@ -110,6 +110,7 @@ MainWindow::MainWindow()
     m_tasksDock->hide();
     m_tasksDock->toggleViewAction()->setVisible(false);
     m_plot->setTaskHistory(&m_taskHistory);
+    connect(m_tasks, &TaskPanel::stackRequested, this, &MainWindow::showTask);
     m_tasks->setTimeline(QSettings().value(QStringLiteral("timeline"), true).toBool());
     connect(m_tasks, &TaskPanel::timelineChanged, this, [this](bool on) {
         QSettings().setValue(QStringLiteral("timeline"), on);
@@ -119,6 +120,10 @@ MainWindow::MainWindow()
 
     // Source debugger.
     m_debugger = new Debugger(this);
+    connect(&m_debugger->gdb(), &GdbSession::framesChanged, this, [this] {
+        if (m_wantedTask && m_debugger->gdb().state() == GdbSession::State::Halted)
+            showTask(*std::exchange(m_wantedTask, {}));
+    }, Qt::QueuedConnection);
     const auto addDock = [&](const QString &title, const char *name, QWidget *widget, Qt::DockWidgetArea area) {
         auto *d = new QDockWidget(title);
         d->setObjectName(QLatin1String(name));
@@ -129,7 +134,7 @@ MainWindow::MainWindow()
         return d;
     };
     auto *sourceDock = addDock(tr("Source"), "source", m_debugger->source(), Qt::RightDockWidgetArea);
-    auto *stackDock = addDock(tr("Call stack"), "stack", m_debugger->stack(), Qt::RightDockWidgetArea);
+    auto *stackDock = addDock(tr("Call stack"), "stack", m_debugger->stackPanel(), Qt::RightDockWidgetArea);
     auto *localsDock = addDock(tr("Local variables"), "locals", m_debugger->locals(), Qt::RightDockWidgetArea);
     splitDockWidget(stackDock, localsDock, Qt::Horizontal);
     resizeDocks({sourceDock, stackDock}, {420, 180}, Qt::Vertical);
@@ -475,6 +480,27 @@ void MainWindow::updateTimeline()
         m_tasks->setLoad({});
     applySelection();
     m_plot->update();
+}
+
+void MainWindow::showTask(const probe::RtosTask &task)
+{
+    auto &gdb = m_debugger->gdb();
+    m_wantedTask.reset();
+    if (m_sampler.status().state != State::Running || m_sampler.status().core != probe::RunControl::State::Halted) {
+        statusBar()->showMessage(tr("Halt the core first (F8) to see where a task is."), 8000);
+        return;
+    }
+    statusBar()->clearMessage();
+    if (!m_sourceAction->isChecked())
+        m_sourceAction->trigger();
+    if (gdb.state() != GdbSession::State::Halted) {
+        m_wantedTask = task; // GDB connects by itself while the core is halted
+        return;
+    }
+    if (task.state == probe::RtosTask::State::Running)
+        gdb.showCore();
+    else
+        gdb.showTask(QString::fromUtf8(task.name), task.savedStack);
 }
 
 void MainWindow::updateLoad()
@@ -982,7 +1008,7 @@ QString MainWindow::faultText() const
 {
     const auto &gdb = m_debugger->gdb();
     const QString what = m_fault.isEmpty() ? tr("fault") : tr("fault: %1").arg(m_fault);
-    if (gdb.state() == GdbSession::State::Halted && gdb.currentFrame() > 0 && size_t(gdb.currentFrame()) < gdb.frames().size()) {
+    if (gdb.state() == GdbSession::State::Halted && gdb.shownTask().isEmpty() && gdb.currentFrame() > 0 && size_t(gdb.currentFrame()) < gdb.frames().size()) {
         const auto &f = gdb.frames()[size_t(gdb.currentFrame())];
         return tr("%1, at %2 (%3:%4)").arg(what, f.function, QFileInfo(f.file).fileName()).arg(f.line);
     }

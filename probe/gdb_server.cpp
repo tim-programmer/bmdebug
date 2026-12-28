@@ -1,5 +1,6 @@
 #include "probe/gdb_server.h"
 #include "probe/rsp.h"
+#include "probe/saved_context.h"
 
 #include <algorithm>
 #include <arpa/inet.h>
@@ -8,7 +9,9 @@
 #include <cstdio>
 #include <cstring>
 #include <functional>
+#include <map>
 #include <netinet/tcp.h>
+#include <optional>
 #include <poll.h>
 #include <stdexcept>
 #include <sys/socket.h>
@@ -117,6 +120,8 @@ private:
     bool m_ack = true, m_running = false, m_fresh = false, m_done = false;
     std::chrono::steady_clock::time_point m_interrupted; // when it was not running
     std::vector<Reg> m_regs;
+    // Shown in place of the core's own, until it runs.
+    std::optional<std::map<uint8_t, uint32_t>> m_saved;
 };
 
 void Session::sendRaw(const char *data, size_t n)
@@ -199,7 +204,12 @@ std::string Session::readRegisters(size_t first, size_t count)
             if (r.bits == 64)
                 numbers.push_back(uint8_t(r.number + 1));
         }
-        const auto values = c.readRegisters(numbers);
+        std::vector<uint32_t> values;
+        if (m_saved)
+            for (const uint8_t n : numbers)
+                values.push_back((*m_saved)[n]); // 0 for those that were not saved
+        else
+            values = c.readRegisters(numbers);
         const uint32_t *value = values.data();
         for (size_t i = first; i < first + count; i++) {
             const Reg &r = m_regs[i];
@@ -216,6 +226,8 @@ void Session::writeRegisters(size_t first, const std::vector<uint8_t> &data)
 {
     core([&](Memory &, RunControl &c) {
         needHalt(c);
+        if (m_saved)
+            throw std::runtime_error("these are not the core's registers");
         size_t at = 0;
         for (size_t i = first; at < data.size(); i++) {
             const Reg &r = m_regs.at(i);
@@ -255,14 +267,27 @@ std::string Session::point(std::string_view p)
 std::string Session::monitor(const std::string &command)
 {
     std::string text;
-    if (command == "halt") {
+    // GDB has to be told to forget the registers after either of these.
+    if (command == "registers live") {
+        m_saved.reset();
+    } else if (command.starts_with("registers at ")) {
+        std::string_view rest = std::string_view(command).substr(13);
+        const uint32_t pointer = number(rest);
+        core([&](Memory &m, RunControl &c) {
+            needHalt(c);
+            m_saved = readSavedRegisters(m, m.read32(pointer));
+        });
+        if (!m_saved)
+            throw std::runtime_error("no saved registers there");
+    } else if (command == "halt") {
         core([](Memory &, RunControl &c) { c.halt(); });
     } else if (command == "reset" || command == "reset halt") {
         // GDB takes the target to be halted after any monitor command.
+        m_saved.reset();
         core([](Memory &, RunControl &c) { c.reset(true); });
         text = "Reset, and halted at the first instruction.\n";
     } else {
-        text = "Commands: halt, reset\n";
+        text = "Commands: halt, reset, registers at ADDRESS (of a saved stack pointer), registers live\n";
     }
     return text.empty() ? "OK" : hex(text);
 }
@@ -276,6 +301,7 @@ void Session::go(bool step)
         send("T02thread:1;");
         return;
     }
+    m_saved.reset();
     core([&](Memory &, RunControl &c) { step ? c.step() : c.resume(); });
     m_running = m_fresh = true; // a step has already ended, and is reported like any other halt
 }

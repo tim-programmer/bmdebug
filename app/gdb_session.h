@@ -71,6 +71,11 @@ public:
     int stopBreakpoint() const { return m_stopNumber; } // the breakpoint's number, or 0
     const QString &stopDetail() const { return m_stopDetail; } // how a watched variable changed
     void selectFrame(int level);
+    // Shows the frames of a task that is not running, given where its stack pointer was saved.
+    // This lasts until the core moves, or showCore().
+    void showTask(const QString &name, uint32_t savedStack);
+    void showCore();
+    const QString &shownTask() const { return m_task; } // empty for the core itself
     const std::vector<Value> &locals() const { return m_locals; }
     void children(const QString &handle, std::function<void(std::vector<Value>)> then);
     void evaluate(const QString &expression, std::function<void(QString)> then);
@@ -112,6 +117,8 @@ private:
     void clearViews();
     void refresh();
     void readLocals();
+    void leaveTask();
+    int firstOwnFrame() const;
     void updateBreakpoint(const QVariantMap &data);
     // Switches off what the chip had no room for, if that is what `error` is about.
     bool dropRefused(const MiRecord &error);
@@ -132,6 +139,8 @@ private:
     std::vector<std::function<void()>> m_whenHalted;
     std::vector<Frame> m_frames;
     int m_frame = 0;
+    QString m_task;
+    uint32_t m_taskEnd = 0; // where FreeRTOS tasks return to if they do, which is no caller
     bool m_shown = false; // whether the views hold anything
     QString m_reason, m_stopDetail;
     int m_stopNumber = 0;

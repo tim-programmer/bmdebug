@@ -112,6 +112,23 @@ build server, the ELF has paths that do not exist here. There are two ways to fi
   the ones that do not fit are switched off and the program goes on. A variable of 8 bytes is too
   large for one.
 
+## Call stacks of waiting tasks
+
+While the core is halted, double-click a task of FreeRTOS in the Tasks panel. The call stack is
+then that of the task, and the source shows the line in your own code where it waits, rather than
+the inside of the kernel. The other frames, local variables and hovering work as usual.
+**Back to the core** returns, and so does anything that moves the core: steps and Continue are
+always about the running code, not about the task that is shown.
+
+- It reads the registers from where FreeRTOS saved them on the task's stack. The order depends on
+  the port. It knows those for GCC and clang on all Cortex-M, without the MPU wrappers. On hardware
+  only the one for the Cortex-M33 without TrustZone was tested, with and without the FPU in use. The
+  others are tested with made-up stacks.
+- What a task was doing in secure code is not shown.
+- To use it from your own GDB: `monitor registers at ADDRESS`, where the address is that of the task's
+  `pxTopOfStack`, then `maintenance flush register-cache`. `monitor registers live` and the
+  same flush go back.
+
 ## Faults
 
 While GDB is connected directly to a probe, the core halts as a fault happens, before the
@@ -150,7 +167,7 @@ Front ends that can use a remote target, such as Seer, should work but were not 
   writing memory, `load` into RAM, Ctrl+C, `monitor reset`, `monitor halt`.
 - All breakpoints use the chip's comparators: 8, plus 4 watchpoints, on the MCXN947.
 - **Not supported: programming flash.** Do that with your usual tool first.
-- Only one core, and no RTOS threads.
+- Only one core, and tasks do not show up as threads.
 - Any fault halts the core while GDB is connected directly to a probe.
 - While GDB is connected, the window's Continue, Step and Reset are disabled, because GDB
   would not notice them. Halt works.

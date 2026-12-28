@@ -55,6 +55,7 @@ public:
 
 signals:
     void timelineChanged(bool on);
+    void stackRequested(const probe::RtosTask &task);
 
 private:
     TaskModel *m_model;

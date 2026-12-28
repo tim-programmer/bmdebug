@@ -56,6 +56,10 @@ void GdbSession::start(const QString &gdb, const QString &elf)
         if (r.name == QLatin1String("error"))
             emit message(r.data[QStringLiteral("msg")].toString());
     });
+    m_taskEnd = 0;
+    send(QStringLiteral("-data-evaluate-expression \"(unsigned long)&prvTaskExitError\""), [this](const MiRecord &r) {
+        m_taskEnd = r.data[QStringLiteral("value")].toString().toUInt() & ~1u; // 0 if there is none
+    });
     send(QStringLiteral("-file-list-exec-source-files"), [this](const MiRecord &r) {
         QSet<QString> files; // as in the ELF
         for (const QVariant &f : r.data[QStringLiteral("files")].toList()) {
@@ -147,6 +151,7 @@ void GdbSession::quit()
     m_isListed = false;
     m_whenListed.clear();
     m_epoch++;
+    m_task.clear();
     m_state = State::Off;
 }
 
@@ -220,6 +225,7 @@ void GdbSession::setState(State state)
     m_state = state;
     if (state != State::Halted) {
         m_epoch++;
+        m_task.clear();
         m_frames.clear();
         m_locals.clear();
         m_frame = 0;
@@ -328,8 +334,16 @@ void GdbSession::refresh()
         m_frames.clear();
         for (const QVariant &f : r.data[QStringLiteral("stack")].toList())
             m_frames.push_back(frameOf(f.toMap()));
+        const auto end = std::find_if(m_frames.begin(), m_frames.end(), [this](const Frame &f) { return m_taskEnd && f.address == m_taskEnd; });
+        if (end != m_frames.begin()) // not if it really is there
+            m_frames.erase(end, m_frames.end());
         // The handler says little. Show the code that went wrong, which is below the exception.
-        if (m_faulted)
+        if (!m_task.isEmpty() && m_frames.size() > 1) {
+            if ((m_frame = firstOwnFrame()) > 0) {
+                m_epoch++;
+                readLocals();
+            }
+        } else if (m_faulted)
             for (size_t i = 0; i + 1 < m_frames.size(); i++)
                 if (m_frames[i].function == QLatin1String("<signal handler called>")) {
                     while (++i < m_frames.size() && m_frames[i].file.isEmpty()) { } // it may have jumped into nowhere
@@ -343,6 +357,58 @@ void GdbSession::refresh()
         emit framesChanged();
     });
     readLocals();
+}
+
+// A waiting task is always somewhere inside the kernel. What called that is of more interest.
+int GdbSession::firstOwnFrame() const
+{
+    QString kernel;
+    for (const QString &s : m_sources)
+        if (s.endsWith(QLatin1String("/tasks.c")))
+            kernel = s.chopped(7);
+    if (!kernel.isEmpty())
+        for (size_t i = 0; i < m_frames.size(); i++)
+            if (!m_frames[i].file.isEmpty() && !m_frames[i].file.startsWith(kernel))
+                return int(i);
+    return 0;
+}
+
+void GdbSession::showTask(const QString &name, uint32_t savedStack)
+{
+    if (m_state != State::Halted || m_pausing)
+        return;
+    send(QStringLiteral("-interpreter-exec console \"monitor registers at %1\"").arg(savedStack, 0, 16),
+         [this, name, epoch = m_epoch](const MiRecord &r) {
+        if (epoch != m_epoch)
+            return; // something else happened meanwhile, and undoes it too
+        if (r.name == QLatin1String("error")) {
+            emit message(tr("The registers of %1 could not be found on its stack").arg(name));
+            showCore();
+            return;
+        }
+        m_task = name;
+        send(QStringLiteral("-interpreter-exec console \"maintenance flush register-cache\""));
+        refresh();
+    });
+}
+
+void GdbSession::showCore()
+{
+    if (m_state != State::Halted || m_task.isEmpty())
+        return;
+    leaveTask();
+    refresh();
+}
+
+// GDB must have the core's own registers back before that runs.
+void GdbSession::leaveTask()
+{
+    if (m_task.isEmpty())
+        return;
+    m_task.clear();
+    m_frame = 0;
+    send(QStringLiteral("-interpreter-exec console \"monitor registers live\""));
+    send(QStringLiteral("-interpreter-exec console \"maintenance flush register-cache\""));
 }
 
 void GdbSession::selectFrame(int level)
@@ -432,6 +498,7 @@ void GdbSession::execute(const QString &command)
 {
     if (m_state != State::Halted || m_pausing)
         return;
+    leaveTask();
     send(command, [this, command](const MiRecord &r) {
         if (r.name != QLatin1String("error"))
             return;
@@ -491,11 +558,11 @@ void GdbSession::stepInstruction() { execute(QStringLiteral("-exec-step-instruct
 
 void GdbSession::stepOut()
 {
-    if (m_frames.size() == 1) {
+    if (m_task.isEmpty() && m_frames.size() == 1) {
         emit message(tr("There is no caller to step out to."));
         return;
     }
-    execute(QStringLiteral("-exec-finish --thread 1 --frame %1").arg(m_frame));
+    execute(QStringLiteral("-exec-finish --thread 1 --frame %1").arg(m_task.isEmpty() ? m_frame : 0));
 }
 
 void GdbSession::interrupt()
@@ -508,6 +575,7 @@ void GdbSession::interrupt()
 void GdbSession::reset(bool halt)
 {
     whileHalted([this, halt] {
+        leaveTask();
         send(QStringLiteral("-interpreter-exec console \"monitor reset halt\""), [this](const MiRecord &r) {
             if (r.name == QLatin1String("error"))
                 emit message(r.data[QStringLiteral("msg")].toString());

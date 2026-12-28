@@ -14,6 +14,7 @@ namespace probe {
 struct RtosTask {
     enum class State { Running, Ready, Blocked, Suspended, Deleted };
     uint32_t id = 0; // address of its control block
+    uint32_t savedStack = 0; // address of its stack pointer while it does not run
     std::string name;
     State state = State::Ready;
     bool idle = false; // runs when there is nothing to do

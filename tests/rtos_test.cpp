@@ -1,5 +1,6 @@
 // The tasks of a real FreeRTOS, against the board running poc/rtos. First without a window.
 // Usage: rtos_test RTOS_ELF SCREENSHOT_DIR [minimal]
+#include "app/debugger.h"
 #include "app/main_window.h"
 #include "app/plot_widget.h"
 #include "app/task_load.h"
@@ -203,6 +204,105 @@ static void testWindow(const QString &elf, const QString &shots, bool minimal)
     CHECK(cell(w, "mailbox", 0).data(Qt::ForegroundRole).isValid()); // grey
 }
 
+// Where tasks wait, by GDB.
+static void testStacks(const QString &elf, const QString &shots, bool minimal)
+{
+    using Session = GdbSession::State;
+    MainWindow w;
+    w.resize(1500, 950);
+    w.show();
+    CHECK(w.openElf(elf));
+    w.start();
+    WAIT(w.tasks()->summary()->text().contains(" tasks, tick "));
+    auto &gdb = w.debugger()->gdb();
+    QString said;
+    QObject::connect(w.debugger(), &Debugger::message, [&](const QString &m) { said = m; std::printf("      message: %s\n", qPrintable(m)); });
+    const auto ask = [&](const QString &task) { emit w.tasks()->table()->activated(cell(w, task, 0)); };
+    const auto place = [&] {
+        const auto &f = gdb.frames();
+        return size_t(gdb.currentFrame()) < f.size() ? f[size_t(gdb.currentFrame())] : GdbSession::Frame{};
+    };
+
+    // Not while it runs. The first one after a halt also brings up GDB and the source.
+    ask("receiver");
+    QTest::qWait(200);
+    CHECK(gdb.state() != Session::Halted && gdb.shownTask().isEmpty());
+    w.toggleHalt();
+    WAIT(w.status().core == RunControl::State::Halted);
+    QTest::qWait(700);
+    ask("receiver");
+    WAIT(gdb.shownTask() == "receiver" && place().function == "receiver");
+    gdb.showCore();
+    WAIT(gdb.shownTask().isEmpty() && !gdb.frames().empty());
+    QTest::qWait(200);
+    const auto before = gdb.frames();
+    CHECK(w.debugger()->taskBar()->isHidden());
+
+    double slowest = 0;
+    for (const auto &[task, function] : std::initializer_list<std::pair<const char *, const char *>>{
+             {"receiver", "receiver"}, {"sender", "sender"}, {"mailbox", "mailbox"}, {"signalled", "signalled"},
+             {"notified", "notified"}, {"events", "events"}, {"sleeper", "sleeper"}, {"stopped", "stopped"},
+             {"holder", "holder"}, {"wanter", "wanter"}, {"deep", "deep"}, {"churn", "churn"}, {"filter", "settle"}}) {
+        QElapsedTimer t;
+        t.start();
+        ask(task);
+        CHECK(QTest::qWaitFor([&] { return gdb.shownTask() == task && place().function == function && place().line > 0; }, 4000));
+        slowest = std::max(slowest, double(t.nsecsElapsed()) / 1e6);
+        QStringList calls;
+        for (const auto &f : gdb.frames())
+            calls << f.function;
+        std::printf("      %s: %s\n", task, qPrintable(calls.join(" < ")));
+        CHECK(!calls.contains("??") && calls.size() < 12 && w.debugger()->taskBar()->isVisible());
+    }
+    std::printf("      slowest %.0f ms\n", slowest);
+    // The last one keeps a number in the FPU.
+    const auto local = [&](const char *name) {
+        for (const auto &v : gdb.locals())
+            if (v.name == name)
+                return v.value;
+        return QString();
+    };
+    WAIT(!local("held").isEmpty());
+    for (const auto &v : gdb.locals())
+        std::printf("      %s = %s\n", qPrintable(v.name), qPrintable(v.value));
+    CHECK(local("held") == "7.5");
+    QTest::qWait(200);
+    w.grab().save(shots + (minimal ? "/taskstack-minimal.png" : "/taskstack.png"));
+
+    // And back: the core is where it was, steps, and goes on.
+    gdb.showCore();
+    WAIT(gdb.shownTask().isEmpty() && gdb.frames().size() == before.size());
+    CHECK(gdb.frames()[0].address == before[0].address && gdb.frames().back().address == before.back().address);
+    ask("deep");
+    WAIT(gdb.shownTask() == "deep");
+    gdb.stepInstruction();
+    WAIT(gdb.state() == Session::Halted && gdb.shownTask().isEmpty() && !gdb.frames().empty() && gdb.frames()[0].address != before[0].address);
+    ask("worker");
+    QTest::qWait(300);
+    const auto value = [&](const char *name) {
+        QString v;
+        gdb.evaluate(name, [&](const QString &x) { v = x; });
+        CHECK(QTest::qWaitFor([&] { return !v.isEmpty(); }, 2000));
+        return v.toULongLong();
+    };
+    const auto busy = value("g_busy"), created = value("g_created");
+    gdb.resume();
+    WAIT(gdb.state() == Session::Running);
+    QTest::qWait(1500);
+    w.toggleHalt();
+    WAIT(gdb.state() == Session::Halted && !gdb.frames().empty());
+    CHECK(value("g_busy") > busy && value("g_created") > created + 5 && !gdb.faulted());
+    // A breakpoint works right after looking at another task.
+    ask("sender");
+    WAIT(gdb.shownTask() == "sender");
+    w.debugger()->addBreakpoint("brief", GdbSession::Breakpoint::Kind::Code);
+    WAIT(gdb.breakpoints().size() == 1);
+    gdb.resume();
+    WAIT(gdb.state() == Session::Halted && gdb.stopBreakpoint() && !gdb.frames().empty() && gdb.frames()[0].function == "brief");
+    w.stop();
+    QTest::qWait(300);
+}
+
 int main(int argc, char **argv)
 try {
     QStandardPaths::setTestModeEnabled(true);
@@ -242,7 +342,7 @@ try {
     const std::map<std::string, State> steady = {
         {"receiver", State::Blocked}, {"mailbox", State::Blocked}, {"signalled", State::Blocked},
         {"notified", State::Blocked}, {"events", State::Blocked}, {"stopped", State::Suspended},
-        {"holder", State::Suspended}, {"wanter", State::Blocked}};
+        {"filter", State::Blocked}, {"holder", State::Suspended}, {"wanter", State::Blocked}};
     std::map<std::string, int> wrong;
     for (int i = 0; i < 400; i++) {
         round();
@@ -304,6 +404,7 @@ try {
     }
     connection.reset();
     testWindow(argv[1], argv[2], minimal);
+    testStacks(argv[1], argv[2], minimal);
     std::printf("%d failures\n", failures);
     return failures != 0;
 } catch (const std::exception &e) {

@@ -344,6 +344,7 @@ private:
             if (uint8_t(c) < 0x20)
                 c = '?';
         t.idle = std::any_of(m_idle.begin(), m_idle.end(), [&](uint32_t a) { return word(s, a) == tcb; });
+        t.savedStack = tcb + m_top;
         t.priority = *priority;
         t.basePriority = m_base ? word(s, tcb + m_base->offset).value_or(*priority) : *priority;
         bool notify = false;

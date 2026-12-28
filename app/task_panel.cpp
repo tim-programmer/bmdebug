@@ -6,6 +6,7 @@
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
+#include <QMenu>
 #include <QLocale>
 #include <QPainter>
 #include <QSortFilterProxyModel>
@@ -161,7 +162,7 @@ QVariant TaskModel::data(const QModelIndex &index, int role) const
         if (index.column() == Priority && t.priority != t.basePriority)
             return tr("Raised because a more urgent task waits for a mutex that this one holds");
         if (index.column() == Name)
-            return tr("Control block at 0x%1").arg(t.id, 8, 16, QLatin1Char('0'));
+            return tr("Double-click for the call stack\nControl block at 0x%1").arg(t.id, 8, 16, QLatin1Char('0'));
         return index.column() == WaitingFor ? data(index, Qt::DisplayRole) : QVariant();
     case Qt::FontRole:
         if (t.state == probe::RtosTask::State::Running) {
@@ -201,6 +202,22 @@ TaskPanel::TaskPanel(QWidget *parent) : QWidget(parent)
     for (int c = 0; c < TaskModel::Columns; c++)
         m_table->setColumnWidth(c, wide(samples[c]));
     m_table->header()->setStretchLastSection(false);
+
+    const auto request = [this](const QModelIndex &index) {
+        if (index.isValid())
+            emit stackRequested(m_model->task(static_cast<QSortFilterProxyModel *>(m_table->model())->mapToSource(index).row()));
+    };
+    connect(m_table, &QTreeView::activated, this, request); // double click, or Enter
+    m_table->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(m_table, &QWidget::customContextMenuRequested, this, [this, request](const QPoint &pos) {
+        const QPersistentModelIndex index = m_table->indexAt(pos);
+        if (!index.isValid())
+            return;
+        QMenu menu(this);
+        const QAction *stack = menu.addAction(tr("Show the call stack"));
+        if (menu.exec(m_table->viewport()->mapToGlobal(pos)) == stack)
+            request(index);
+    });
 
     m_summary = new QLabel;
     m_hints = new QLabel;

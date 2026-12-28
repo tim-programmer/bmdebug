@@ -6,6 +6,7 @@
 #include "app/spectrum.h"
 #include "probe/rsp.h"
 #include "probe/rtos.h"
+#include "probe/saved_context.h"
 #include "probe/stream.h"
 #include "probe/values.h"
 #include "probe/variables.h"
@@ -632,6 +633,75 @@ private slots:
         QCOMPARE(learn("/me/src/a.c", "/src/a.c"), "/me > /");
         QCOMPARE(learn("/src/a.c", "/src/a.c"), "");
         QCOMPARE(learn("/src/a.c", "/src/b.c"), "");
+    }
+
+    void savedRegisters_data()
+    {
+        QTest::addColumn<QList<int>>("head"); // -1: PSPLIM and such, -2: EXC_RETURN, else the register
+        QTest::addColumn<uint>("ret");
+        const QList<int> r = {4, 5, 6, 7, 8, 9, 10, 11};
+        QTest::newRow("M3") << r << 0u;
+        QTest::newRow("M4F") << r + QList<int>{-2} << 0xFFFFFFFDu;
+        QTest::newRow("M4F with FPU") << r + QList<int>{-2} << 0xFFFFFFEDu;
+        QTest::newRow("M0 since V11") << QList<int>{-2} + r << 0xFFFFFFFDu;
+        QTest::newRow("M33") << QList<int>{-1, -2} + r << 0xFFFFFFBCu;
+        QTest::newRow("M33 with FPU") << QList<int>{-1, -2} + r << 0xFFFFFFACu;
+        QTest::newRow("M33 with TrustZone") << QList<int>{-1, -1, -2} + r << 0xFFFFFFBCu;
+        QTest::newRow("M85") << QList<int>{-1, -1, -1, -1, -1, -2} + r << 0xFFFFFFACu;
+        QTest::newRow("M85 with TrustZone") << QList<int>{-1, -1, -1, -1, -1, -1, -2} + r << 0xFFFFFFBCu;
+    }
+    void savedRegisters()
+    {
+        QFETCH(QList<int>, head);
+        QFETCH(uint, ret);
+        struct Ram : probe::Memory {
+            uint32_t base = 0x20000000;
+            std::vector<uint32_t> words;
+            std::vector<uint32_t> batch(std::span<const Op>) override { return {}; }
+            void repeat(std::span<const uint32_t>, const std::function<bool(std::span<const uint32_t>)> &, bool, Errands *) override { }
+            void writeBytes(uint32_t, std::span<const uint8_t>) override { }
+            void write32(uint32_t, uint32_t) override { }
+            probe::Bytes readBytes(uint32_t a, uint32_t n) override
+            {
+                if (a < base || a + n > base + 4 * words.size())
+                    throw std::runtime_error("no memory there");
+                const auto *p = reinterpret_cast<const uint8_t *>(words.data()) + (a - base);
+                return probe::Bytes(p, p + n);
+            }
+        };
+        for (const bool aligned : {false, true}) {
+            Ram ram;
+            for (const int h : head)
+                ram.words.push_back(h == -1 ? 0x20000100u : h == -2 ? ret : 0x100u + uint32_t(h));
+            const bool fpu = ret && !(ret & 0x10);
+            for (uint32_t i = 16; fpu && i < 32; i++)
+                ram.words.push_back(0x200 + i);
+            for (const uint32_t i : {0, 1, 2, 3, 12})
+                ram.words.push_back(0x100 + i);
+            ram.words.insert(ram.words.end(), {0x08000101, 0x08000200, 0x61000000u | uint32_t(aligned) << 9 | uint32_t(fpu) << 20});
+            for (uint32_t i = 0; fpu && i < 16; i++)
+                ram.words.push_back(0x200 + i);
+            if (fpu)
+                ram.words.insert(ram.words.end(), {0x03000000, 0});
+            const uint32_t end = ram.base + uint32_t(4 * ram.words.size()) + (aligned ? 4 : 0);
+            ram.words.insert(ram.words.end(), 8, 0); // the caller's
+            const auto saved = readSavedRegisters(ram, ram.base);
+            QVERIFY(saved);
+            auto r = *saved;
+            for (uint8_t i = 0; i < 13; i++)
+                QCOMPARE(r[i], 0x100u + i);
+            QCOMPARE(r[13], end);
+            QCOMPARE(r[14], 0x08000101u);
+            QCOMPARE(r[15], 0x08000200u);
+            for (uint8_t i = 0; fpu && i < 32; i++)
+                QCOMPARE(r[uint8_t(64 + i)], 0x200u + i);
+            QCOMPARE(r[33], fpu ? 0x03000000u : 0u);
+        }
+        Ram junk;
+        junk.words.assign(64, 0xA5A5A5A5);
+        QVERIFY(!readSavedRegisters(junk, junk.base));
+        QVERIFY(!readSavedRegisters(junk, junk.base + 2));
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, readSavedRegisters(junk, 0));
     }
 
     void taskLoadOfGapsAndUnknowns()

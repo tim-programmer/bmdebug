@@ -9,6 +9,7 @@
 #include <QSet>
 
 class BreakpointPanel;
+class QLabel;
 class QTreeWidget;
 class QTreeWidgetItem;
 
@@ -19,6 +20,8 @@ public:
 
     SourceView *source() const { return m_source; }
     QTreeWidget *stack() const { return m_stack; }
+    QWidget *stackPanel() const { return m_stackPanel; } // the same with what it is the stack of
+    QWidget *taskBar() const { return m_taskBar; } // shown while it is that of a waiting task
     QTreeWidget *locals() const { return m_locals; }
     BreakpointPanel *breakpointPanel() const { return m_breaks; }
     GdbSession &gdb() { return m_gdb; }
@@ -63,6 +66,8 @@ private:
     GdbSession m_gdb;
     SourceView *m_source;
     QTreeWidget *m_stack, *m_locals;
+    QWidget *m_stackPanel, *m_taskBar;
+    QLabel *m_taskName;
     BreakpointPanel *m_breaks;
     QString m_elf;
     QElapsedTimer m_started;

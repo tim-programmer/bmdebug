@@ -40,6 +40,18 @@ static void mailbox(void *p) { (void)p; for (;;) xQueueReceive((QueueHandle_t)&s
 static void signalled(void *p) { (void)p; for (;;) xSemaphoreTake(g_signal, portMAX_DELAY); }
 static void notified(void *p) { (void)p; for (;;) ulTaskNotifyTake(pdTRUE, portMAX_DELAY); }
 static void events(void *p) { (void)p; for (;;) xEventGroupWaitBits(g_events, 5, pdFALSE, pdTRUE, portMAX_DELAY); }
+
+/* Waits a few calls deep, with a number in a register of the FPU. */
+volatile float g_level = 2.5f;
+static __attribute__((noinline)) float settle(float level, uint32_t rounds)
+{
+    float held = level * 3;
+    for (uint32_t i = 0; i < rounds; i++) vTaskDelay(60000);
+    return held + (float)rounds;
+}
+static __attribute__((noinline)) void adjust(uint32_t rounds) { g_level = settle(g_level, rounds) - 9; }
+static void filter(void *p) { (void)p; for (;;) adjust(4); }
+
 static void stopped(void *p) { (void)p; for (;;) vTaskSuspend(NULL); }
 
 static void holder(void *p)
@@ -112,6 +124,7 @@ __attribute__((noreturn, used)) static void run(void)
     xTaskCreate(signalled, "signalled", 160, NULL, 3, NULL);
     xTaskCreate(notified, "notified", 160, NULL, 2, NULL);
     xTaskCreate(events, "events", 160, NULL, 2, NULL);
+    xTaskCreate(filter, "filter", 160, NULL, 2, NULL);
     xTaskCreate(stopped, "stopped", 160, NULL, 2, NULL);
     xTaskCreate(holder, "holder", 160, NULL, 2, NULL);
     xTaskCreate(wanter, "wanter", 160, NULL, 5, NULL);

@@ -8,14 +8,18 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QHeaderView>
+#include <QHBoxLayout>
 #include <QInputDialog>
+#include <QLabel>
 #include <QMenu>
 #include <QPointer>
+#include <QPushButton>
 #include <QSettings>
 #include <QSignalBlocker>
 #include <QToolTip>
 #include <QTimer>
 #include <QTreeWidget>
+#include <QVBoxLayout>
 #include <utility>
 
 static constexpr int kHandle = Qt::UserRole, kNumber = Qt::UserRole + 1;
@@ -36,6 +40,22 @@ Debugger::Debugger(QObject *parent) : QObject(parent)
     m_stack = makeTree({tr("Function"), tr("Location")}, false);
     m_locals = makeTree({tr("Name"), tr("Value"), tr("Type")}, true);
     m_breaks = new BreakpointPanel;
+    m_taskName = new QLabel;
+    m_taskName->setTextFormat(Qt::PlainText);
+    auto *back = new QPushButton(tr("Back to the core"));
+    connect(back, &QPushButton::clicked, &m_gdb, &GdbSession::showCore);
+    m_taskBar = new QWidget;
+    auto *bar = new QHBoxLayout(m_taskBar);
+    bar->setContentsMargins(4, 2, 4, 2);
+    bar->addWidget(m_taskName, 1);
+    bar->addWidget(back);
+    m_taskBar->hide();
+    m_stackPanel = new QWidget;
+    auto *column = new QVBoxLayout(m_stackPanel);
+    column->setContentsMargins(0, 0, 0, 0);
+    column->setSpacing(0);
+    column->addWidget(m_taskBar);
+    column->addWidget(m_stack);
 
     connect(m_source, &SourceView::opened, this, &Debugger::setUpEdit);
     connect(&m_gdb, &GdbSession::framesChanged, this, &Debugger::showFrames);
@@ -281,6 +301,8 @@ void Debugger::askCondition(int number)
 void Debugger::showFrames()
 {
     m_breaks->setHit(m_gdb.stopBreakpoint());
+    m_taskName->setText(tr("Waiting task: %1").arg(m_gdb.shownTask()));
+    m_taskBar->setVisible(!m_gdb.shownTask().isEmpty());
     const QSignalBlocker block(m_stack);
     m_filling = true;
     m_stack->clear();
@@ -305,7 +327,7 @@ void Debugger::showFrames()
     if (function != m_function) // nothing to compare with
         m_values.clear();
     m_function = function;
-    m_source->setCurrentPlace(f.file, f.line, m_gdb.currentFrame() == 0);
+    m_source->setCurrentPlace(f.file, f.line, m_gdb.currentFrame() == 0 && m_gdb.shownTask().isEmpty());
 }
 
 QString Debugger::pathOf(const QTreeWidgetItem *item)
