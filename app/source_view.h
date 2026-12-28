@@ -8,6 +8,7 @@
 
 class QComboBox;
 class QLabel;
+class QPushButton;
 class QTabWidget;
 
 // One file.
@@ -66,12 +67,15 @@ public:
     // Opens the file, or brings its tab to the front. Returns nullptr if it cannot be read.
     SourceEdit *open(const QString &path, int line = 0);
     SourceEdit *current() const;
+    QPushButton *findButton() const { return m_find; } // shown if a file is missing
     SourceEdit *find(const QString &path) const;
     QList<SourceEdit *> all() const;
     void setCurrentPlace(const QString &path, int line, bool top); // an empty path for none
 
 signals:
     void opened(SourceEdit *edit);
+    void findRequested(const QString &path); // it could not be opened, and the user knows where it is
+    void pathsRequested();
 
 private:
     void updateNote();
@@ -79,5 +83,7 @@ private:
     QComboBox *m_files;
     QTabWidget *m_tabs;
     QLabel *m_note;
+    QPushButton *m_find;
+    QString m_failed;
     QDateTime m_elfTime;
 };

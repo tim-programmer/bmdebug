@@ -6,6 +6,9 @@
 #include <QDateTime>
 #include <QFile>
 #include <QFileInfo>
+#include <QHBoxLayout>
+#include <QToolButton>
+#include <QPushButton>
 #include <QFontDatabase>
 #include <QHelpEvent>
 #include <QLabel>
@@ -268,8 +271,21 @@ SourceView::SourceView(QWidget *parent) : QWidget(parent)
     m_note->hide();
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(4, 4, 4, 4);
-    layout->addWidget(m_files);
-    layout->addWidget(m_note);
+    auto *paths = new QToolButton;
+    paths->setText(tr("Paths…"));
+    paths->setToolTip(tr("Say where source files are, if the program was built somewhere else"));
+    connect(paths, &QToolButton::clicked, this, &SourceView::pathsRequested);
+    m_find = new QPushButton(tr("Find the file…"));
+    m_find->hide();
+    connect(m_find, &QPushButton::clicked, this, [this] { emit findRequested(m_failed); });
+    auto *top = new QHBoxLayout;
+    top->addWidget(m_files, 1);
+    top->addWidget(paths);
+    auto *notes = new QHBoxLayout;
+    notes->addWidget(m_note, 1);
+    notes->addWidget(m_find);
+    layout->addLayout(top);
+    layout->addLayout(notes);
     layout->addWidget(m_tabs, 1);
     connect(m_files, &QComboBox::activated, this, [this](int i) {
         open(m_files->itemData(i).toString());
@@ -321,6 +337,8 @@ SourceEdit *SourceView::open(const QString &path, int line)
         if (path.isEmpty() || !file.open(QIODevice::ReadOnly) || file.size() > 20'000'000) {
             m_note->setText(tr("⚠ Cannot open %1").arg(path.isEmpty() ? tr("the source: it is not in the debug info") : path));
             m_note->show();
+            m_failed = path;
+            m_find->setVisible(!path.isEmpty());
             return nullptr;
         }
         edit = new SourceEdit(path);
@@ -342,6 +360,7 @@ void SourceView::updateNote()
     const bool newer = edit && m_elfTime.isValid() && QFileInfo(edit->path()).lastModified() > m_elfTime;
     m_note->setText(tr("⚠ This file changed after the ELF was built, so lines may not match."));
     m_note->setVisible(newer);
+    m_find->hide();
 }
 
 void SourceView::setCurrentPlace(const QString &path, int line, bool top)

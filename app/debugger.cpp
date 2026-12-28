@@ -1,9 +1,11 @@
 #include "app/debugger.h"
 #include "app/breakpoint_panel.h"
+#include "app/path_dialog.h"
 
 #include <QApplication>
 #include <QClipboard>
 #include <QDateTime>
+#include <QFileDialog>
 #include <QFileInfo>
 #include <QHeaderView>
 #include <QInputDialog>
@@ -50,6 +52,14 @@ Debugger::Debugger(QObject *parent) : QObject(parent)
                 if (edit)
                     edit->setCodeLines(lines);
             });
+    });
+    connect(m_source, &SourceView::pathsRequested, this, &Debugger::editPaths);
+    connect(m_source, &SourceView::findRequested, this, [this](const QString &file) {
+        const QString name = PathMap::fileName(m_gdb.nameInElf(file));
+        const QString now = QFileDialog::getOpenFileName(m_source, tr("Where is %1 now?").arg(PathMap::tidy(m_gdb.nameInElf(file))),
+                                                         QFileInfo(m_elf).path(), QStringLiteral("%1 (%1);;%2 (*)").arg(name, tr("All files")));
+        if (!now.isEmpty())
+            learnPath(file, now);
     });
     connect(&m_gdb, &GdbSession::message, this, &Debugger::message);
     connect(&m_gdb, &GdbSession::stateChanged, this, [this] {
@@ -129,6 +139,7 @@ void Debugger::startGdb()
     m_source->setElfTime(QFileInfo(m_elf).lastModified());
     m_started.start();
     m_gdb.start(gdb, m_elf);
+    m_gdb.setPaths(PathMap(PathMap::load(), m_elf));
     m_restoring = true; // so that the list is not saved half full
     for (const auto &b : std::vector(m_kept))
         m_gdb.addBreakpoint(b);
@@ -137,6 +148,37 @@ void Debugger::startGdb()
         m_restoring = false;
         showBreakpoints();
     });
+}
+
+void Debugger::setPathRules(const std::vector<PathMap::Rule> &rules)
+{
+    PathMap::save(rules);
+    m_gdb.setPaths(PathMap(rules, m_elf));
+}
+
+bool Debugger::learnPath(const QString &file, const QString &now)
+{
+    const QString inElf = m_gdb.nameInElf(file);
+    auto rule = PathMap::learn(inElf, now);
+    if (!rule) {
+        emit message(tr("%1 is not the same file as %2").arg(QFileInfo(now).fileName(), PathMap::tidy(inElf)));
+        return false;
+    }
+    rule->elf = m_elf;
+    auto rules = PathMap::load();
+    std::erase_if(rules, [&](const auto &r) { return PathMap::tidy(r.from) == rule->from && r.elf == rule->elf; });
+    rules.push_back(*rule);
+    setPathRules(rules);
+    emit message(tr("Looking for %1 in %2 from now on").arg(rule->from, rule->to));
+    m_source->open(m_gdb.localName(inElf));
+    return true;
+}
+
+void Debugger::editPaths()
+{
+    PathDialog dialog(PathMap::load(), m_elf, m_gdb.sourcesInElf(), m_source);
+    if (dialog.exec() == QDialog::Accepted)
+        setPathRules(dialog.rules());
 }
 
 bool Debugger::hasBreakpoints() const

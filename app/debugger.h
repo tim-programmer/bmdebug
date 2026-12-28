@@ -33,6 +33,12 @@ public:
     void addBreakpoint(const QString &expression, GdbSession::Breakpoint::Kind kind);
     void toggleBreakpointAtCursor();
 
+    // Where to find source files that have moved since the program was built.
+    void setPathRules(const std::vector<PathMap::Rule> &rules);
+    // The user says that `file`, which could not be opened, is `now` there.
+    bool learnPath(const QString &file, const QString &now);
+    void editPaths();
+
 signals:
     void breakpointAdded(); // the window may have to connect for it to take effect
     void message(const QString &text);

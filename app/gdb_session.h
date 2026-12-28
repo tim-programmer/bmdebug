@@ -1,6 +1,7 @@
 // Drives a GDB process for source-level debugging. It serves for browsing source without a
 // target too, and only connects when told to, because connecting halts the core.
 #pragma once
+#include "app/path_map.h"
 #include "app/mi.h"
 
 #include <QHash>
@@ -83,7 +84,12 @@ public:
     void setCondition(int number, const QString &condition);
     void setEnabled(int number, bool enabled);
 
-    const QStringList &sources() const { return m_sources; } // full paths
+    const QStringList &sources() const { return m_sources; } // full paths on this computer
+    const QStringList &sourcesInElf() const { return m_listed; } // the same as GDB has them
+    // All file names here are those of this computer, and only GDB sees the ones in the ELF.
+    void setPaths(const PathMap &paths);
+    QString localName(const QString &inElf);
+    QString nameInElf(const QString &file) const { return m_names.value(file, file); }
     // The lines of a file that have code.
     void codeLines(const QString &file, std::function<void(QSet<int>)> then);
 
@@ -112,7 +118,7 @@ private:
     void resumeOurs();
     // Runs `f` while GDB accepts commands, that is, not while the core runs.
     void whileHalted(std::function<void()> f);
-    static Frame frameOf(const QVariantMap &data);
+    Frame frameOf(const QVariantMap &data);
 
     QProcess m_process{this};
     QByteArray m_buffer;
@@ -134,5 +140,12 @@ private:
     unsigned m_epoch = 0;       // counts stops and frame changes, to drop late replies
     QStringList m_handles;
     std::vector<Breakpoint> m_breakpoints;
-    QStringList m_sources;
+    void findSources();
+    void whenListed(std::function<void()> then);
+
+    QStringList m_sources, m_listed;
+    PathMap m_paths;
+    QHash<QString, QString> m_files, m_names; // from the name in the ELF, and back to it
+    bool m_isListed = false;
+    std::vector<std::function<void()>> m_whenListed;
 };

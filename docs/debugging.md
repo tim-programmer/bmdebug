@@ -73,6 +73,30 @@ one, set `gdb` in `~/.config/bmdebug/bmdebug.conf` to its path.
 - While it is connected, **Serve GDB** is off, as only one GDB can be in charge.
 - To see the conversation with GDB, start the app with `BMDEBUG_LOG_GDB=1`.
 
+## Source paths
+
+If the program was built somewhere else, such as under WSL, on Windows, in a container or on a
+build server, the ELF has paths that do not exist here. There are two ways to fix that:
+
+- **Find the file…** appears when a source file cannot be opened. Show it where that one file is
+  now, and it works out which folder has moved, for all other files in it too.
+- **Paths…** in the source view has the whole list, with as many folders as you like. It shows how
+  many files each one finds, and which folders of the ELF are still missing.
+
+| Folder in the ELF | Folder on this computer |
+|---|---|
+| `/home/me/fw` | `/mnt/work/fw` |
+| `C:\Users\me\fw` | `~/fw` |
+| `/rustc/HASH/library` | `~/.rustup/toolchains/NAME/lib/rustlib/src/rust/library` |
+| `.` (relative paths, from `-ffile-prefix-map`) | `~/fw` |
+
+- If several fit, the longest folder that leads to a file that exists wins.
+- Each applies to this program or to all of them. Containers often use the same folder, such as
+  `/src`, for everything, so one for this program goes first.
+- Windows paths work with `\` and `/`, and with other capitals than the files here.
+- It changes nothing in the ELF, and takes effect at once. Breakpoints move along.
+- Your own GDB, through **Serve GDB**, needs its own `set substitute-path`.
+
 ## Breakpoints
 
 **Breakpoints** (Ctrl+B) works with or without the source view.

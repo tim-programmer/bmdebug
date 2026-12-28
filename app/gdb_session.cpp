@@ -57,16 +57,68 @@ void GdbSession::start(const QString &gdb, const QString &elf)
             emit message(r.data[QStringLiteral("msg")].toString());
     });
     send(QStringLiteral("-file-list-exec-source-files"), [this](const MiRecord &r) {
-        QSet<QString> files;
+        QSet<QString> files; // as in the ELF
         for (const QVariant &f : r.data[QStringLiteral("files")].toList()) {
             const QString path = f.toMap()[QStringLiteral("fullname")].toString();
             if (!path.isEmpty())
-                files << QFileInfo(path).absoluteFilePath();
+                files << path;
         }
-        m_sources = QStringList(files.begin(), files.end());
-        m_sources.sort();
-        emit sourcesChanged();
+        m_listed = QStringList(files.begin(), files.end());
+        m_listed.sort();
+        findSources();
+        m_isListed = true;
+        for (const auto &then : std::exchange(m_whenListed, {}))
+            then();
     });
+}
+
+// Names of files cannot be translated for GDB before it has listed them.
+void GdbSession::whenListed(std::function<void()> then)
+{
+    if (m_isListed || m_state == State::Off)
+        then();
+    else
+        m_whenListed.push_back(std::move(then));
+}
+
+QString GdbSession::localName(const QString &inElf)
+{
+    if (inElf.isEmpty())
+        return inElf;
+    auto &local = m_files[inElf];
+    if (local.isEmpty()) {
+        local = m_paths.local(inElf);
+        if (!m_names.contains(local))
+            m_names[local] = inElf;
+    }
+    return local;
+}
+
+void GdbSession::findSources()
+{
+    QSet<QString> files;
+    for (const QString &file : std::as_const(m_listed))
+        files << localName(file);
+    m_sources = QStringList(files.begin(), files.end());
+    m_sources.sort();
+    emit sourcesChanged();
+}
+
+void GdbSession::setPaths(const PathMap &paths)
+{
+    m_paths = paths;
+    const auto names = std::exchange(m_names, {});
+    m_files.clear();
+    if (!m_isListed)
+        return;
+    findSources();
+    for (auto &b : m_breakpoints)
+        b.file = localName(names.value(b.file, b.file));
+    for (auto &f : m_frames)
+        f.file = localName(names.value(f.file, f.file));
+    emit breakpointsChanged();
+    if (!m_frames.empty())
+        emit framesChanged();
 }
 
 void GdbSession::quit()
@@ -89,6 +141,11 @@ void GdbSession::quit()
     m_handles.clear();
     m_breakpoints.clear();
     m_sources.clear();
+    m_listed.clear();
+    m_files.clear();
+    m_names.clear();
+    m_isListed = false;
+    m_whenListed.clear();
     m_epoch++;
     m_state = State::Off;
 }
@@ -192,8 +249,7 @@ GdbSession::Frame GdbSession::frameOf(const QVariantMap &f)
     frame.level = f[QStringLiteral("level")].toInt();
     frame.address = f[QStringLiteral("addr")].toString().toUInt(nullptr, 0);
     frame.function = f[QStringLiteral("func")].toString();
-    if (const QString file = f[QStringLiteral("fullname")].toString(); !file.isEmpty())
-        frame.file = QFileInfo(file).absoluteFilePath();
+    frame.file = localName(f[QStringLiteral("fullname")].toString());
     frame.line = f[QStringLiteral("line")].toInt();
     return frame;
 }
@@ -518,7 +574,7 @@ void GdbSession::addBreakpoint(const Breakpoint &wanted)
         m_breakpoints.push_back(added);
         return true;
     };
-    whileHalted([=, this] {
+    whenListed([=, this] { whileHalted([=, this] {
         if (wanted.kind != Kind::Code) {
             const QString option = wanted.kind == Kind::Read ? QStringLiteral("-r ") : wanted.kind == Kind::Access ? QStringLiteral("-a ") : QString();
             send(QStringLiteral("-break-watch ") + option + miQuote(wanted.expression), [=, this](const MiRecord &r) {
@@ -547,8 +603,22 @@ void GdbSession::addBreakpoint(const Breakpoint &wanted)
             command += QStringLiteral("-c %1 ").arg(miQuote(wanted.condition));
         if (!wanted.enabled)
             command += QStringLiteral("-d ");
-        const QString place = wanted.expression.isEmpty() ? QStringLiteral("%1:%2").arg(wanted.file).arg(wanted.line) : wanted.expression;
-        send(command + miQuote(place), [=, this](const MiRecord &r) {
+        QString file = nameInElf(wanted.file);
+        int line = wanted.line;
+        // GDB does not understand NAME:LINE if the ELF has Windows paths.
+        static const QRegularExpression fileAndLine(QStringLiteral("^(.+):(\\d+)$"));
+        if (const auto m = fileAndLine.match(wanted.expression); m.hasMatch()) {
+            const QString end = QLatin1Char('/') + PathMap::tidy(m.captured(1));
+            for (const QString &path : std::as_const(m_listed))
+                if (path.contains(QLatin1Char('\\')) && PathMap::tidy(path).endsWith(end, Qt::CaseInsensitive)) {
+                    file = path;
+                    line = m.captured(2).toInt();
+                    break;
+                }
+        }
+        const QString place = file.isEmpty() ? miQuote(wanted.expression)
+                                             : QStringLiteral("--source %1 --line %2").arg(miQuote(file)).arg(line);
+        send(command + place, [=, this](const MiRecord &r) {
             if (r.name == QLatin1String("error")) {
                 emit message(r.data[QStringLiteral("msg")].toString());
                 return;
@@ -571,11 +641,11 @@ void GdbSession::addBreakpoint(const Breakpoint &wanted)
             if (at.contains(QStringLiteral("line")))
                 added.line = at[QStringLiteral("line")].toInt(); // may have moved
             if (!wanted.expression.isEmpty())
-                added.file = at[QStringLiteral("fullname")].toString();
+                added.file = localName(at[QStringLiteral("fullname")].toString());
             if (keep(added))
                 emit breakpointsChanged();
         });
-    });
+    }); });
 }
 
 void GdbSession::removeBreakpoint(int number)
@@ -615,12 +685,14 @@ void GdbSession::setEnabled(int number, bool enabled)
 
 void GdbSession::codeLines(const QString &file, std::function<void(QSet<int>)> then)
 {
+    whenListed([=, this] {
     // Unlike most commands, this one also works while the core runs.
-    send(QStringLiteral("-symbol-list-lines ") + miQuote(file), [then = std::move(then)](const MiRecord &r) {
+    send(QStringLiteral("-symbol-list-lines ") + miQuote(nameInElf(file)), [then](const MiRecord &r) {
         QSet<int> lines;
         for (const QVariant &l : r.data[QStringLiteral("lines")].toList())
             lines << l.toMap()[QStringLiteral("line")].toInt();
         lines.remove(0);
         then(lines);
+    });
     });
 }

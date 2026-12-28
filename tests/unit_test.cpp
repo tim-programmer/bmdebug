@@ -1,6 +1,7 @@
 #include "app/mi.h"
 #include "app/csv.h"
 #include "app/history.h"
+#include "app/path_map.h"
 #include "app/task_load.h"
 #include "app/spectrum.h"
 #include "probe/rsp.h"
@@ -12,6 +13,7 @@
 
 #include <QBuffer>
 #include <QElapsedTimer>
+#include <QDir>
 #include <QTest>
 #include <cmath>
 #include <cstring>
@@ -573,6 +575,63 @@ private slots:
         t.start();
         QVERIFY(writeCsv(h, h.begin(), h.end(), out));
         qInfo("full history, 8 variables: %lld ms, %lld MB", t.elapsed(), out.size() >> 20);
+    }
+
+    void tidyPaths_data()
+    {
+        QTest::addColumn<QString>("raw");
+        QTest::addColumn<QString>("tidy");
+        QTest::newRow("posix") << "/home/dev/fw/build/../src/main.c" << "/home/dev/fw/src/main.c";
+        QTest::newRow("windows") << "c:\\fw\\build\\..\\src\\main.c" << "C:/fw/src/main.c";
+        QTest::newRow("glued") << "C:\\fw\\build/C:\\fw\\src\\main.c" << "C:/fw/src/main.c";
+        QTest::newRow("glued to a folder here") << "/home/me/D:/a/b.c" << "D:/a/b.c";
+        QTest::newRow("glued relative") << "C:\\fw\\build/..\\src\\main.c" << "C:/fw/src/main.c";
+        QTest::newRow("relative") << "./src/main.c" << "src/main.c";
+        QTest::newRow("backslash in a name here") << "/home/me/a\\b.c" << "/home/me/a\\b.c";
+        QTest::newRow("empty") << "" << "";
+        QTest::newRow("drive") << "C:\\" << "C:";
+    }
+    void tidyPaths()
+    {
+        QFETCH(QString, raw);
+        QFETCH(QString, tidy);
+        QCOMPARE(PathMap::tidy(raw), tidy);
+    }
+
+    void mapPaths()
+    {
+        using Rule = PathMap::Rule;
+        const auto map = [](std::vector<Rule> rules, const char *path) { return PathMap(rules, "me.elf").local(path); };
+        const Rule fw{"/home/dev/fw", "/here", {}};
+        QCOMPARE(map({fw}, "/home/dev/fw/src/a.c"), "/here/src/a.c");
+        QCOMPARE(map({fw}, "/home/dev/fw2/src/a.c"), "/home/dev/fw2/src/a.c"); // whole names only
+        QCOMPARE(map({fw, {"/home/dev/fw/lib/", "/lib/", {}}}, "/home/dev/fw/lib/a.c"), "/lib/a.c"); // most specific
+        QCOMPARE(map({fw, {"/home/dev/fw", "/mine", "me.elf"}}, "/home/dev/fw/a.c"), "/mine/a.c"); // for this program
+        QCOMPARE(map({fw, {"/home/dev/fw", "/mine", "you.elf"}}, "/home/dev/fw/a.c"), "/here/a.c");
+        QCOMPARE(map({{"/", "/image", {}}}, "/src/a.c"), "/image/src/a.c");
+        QCOMPARE(map({{"\\\\server\\share", "/share", {}}}, "\\\\server\\share\\a.c"), "/share/a.c");
+        QCOMPARE(map({{"C:\\", "/mnt/c", {}}}, "C:\\fw\\a.c"), "/mnt/c/fw/a.c");
+        QCOMPARE(map({{"/home/dev", "~", {}}}, "/home/dev/a.c"), QDir::homePath() + "/a.c");
+        QCOMPARE(map({{"", "/x", {}}, {"/home", "", {}}}, "/home/a.c"), "/home/a.c"); // incomplete
+        // A less specific rule wins if only it leads to a file.
+        const QString data = TEST_DATA;
+        QCOMPARE(map({{"/b", data, {}}, {"/b/paths", "/gone", {}}}, "/b/paths/src/main.c"), data + "/paths/src/main.c");
+        QCOMPARE(map({{"E:/b", data, {}}}, "e:\\B\\Paths\\SRC\\Main.C"), data + "/paths/src/main.c");
+        // A file that is where the ELF says stays there if the rule leads nowhere.
+        const QByteArray real = (data + "/kernel.c").toUtf8();
+        QCOMPARE(map({{"/", "/gone", {}}}, real.constData()), QString(real));
+
+        const auto learn = [](const char *a, const char *b) {
+            const auto r = PathMap::learn(a, b);
+            return r ? r->from + " > " + r->to : QString();
+        };
+        QCOMPARE(learn("/home/dev/fw/src/a.c", "/home/me/p/fw/src/a.c"), "/home/dev > /home/me/p");
+        QCOMPARE(learn("C:\\p\\Src\\A.c", "/me/src/a.c"), "C:/p > /me");
+        QCOMPARE(learn("src/a.c", "/me/src/a.c"), ". > /me");
+        QCOMPARE(learn("/src/a.c", "/me/src/a.c"), "/ > /me");
+        QCOMPARE(learn("/me/src/a.c", "/src/a.c"), "/me > /");
+        QCOMPARE(learn("/src/a.c", "/src/a.c"), "");
+        QCOMPARE(learn("/src/a.c", "/src/b.c"), "");
     }
 
     void taskLoadOfGapsAndUnknowns()

@@ -997,7 +997,7 @@ QString MainWindow::haltText(const probe::LiveSampler::Status &status)
         m_place = QStringLiteral("0x%1").arg(status.pc, 8, 16, QLatin1Char('0'));
         if (const auto at = m_lines ? m_lines->find(status.pc) : probe::SourceLines::Place(); at.line > 0)
             m_place = QStringLiteral("%1 (%2:%3)").arg(at.function.empty() ? m_place : QString::fromStdString(at.function),
-                                                       QFileInfo(QString::fromStdString(at.file)).fileName()).arg(at.line);
+                                                       PathMap::fileName(QString::fromStdString(at.file))).arg(at.line);
     }
     if (m_debugger->gdb().state() == GdbSession::State::Halted) { // it knows why it stopped the core
         const QString &reason = m_debugger->gdb().stopReason(), &detail = m_debugger->gdb().stopDetail();

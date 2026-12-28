@@ -32,8 +32,10 @@ int main(int argc, char **argv)
     QApplication::setOrganizationName("bmdebug-test");
     QApplication::setApplicationName("bmdebug-debug-test");
     if (argc < 3)
-        return std::puts("usage: debug_test POC_ELF SCREENSHOT_DIR"), 2;
+        return std::puts("usage: debug_test POC_ELF SCREENSHOT_DIR [FOLDER_IN_ELF FOLDER_HERE]"), 2;
     QSettings().clear();
+    if (argc > 4) // for a program that was built somewhere else
+        PathMap::save({{argv[3], argv[4], {}}});
     const QString shots = argv[2];
 
     // Finds lines by their text, so that the test survives edits to the program.
