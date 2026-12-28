@@ -109,6 +109,8 @@ private:
     void resetTarget(bool halt);
     std::optional<Chip> chip() const; // for this program, or the last one that was chosen
     std::optional<Chip> askChip();
+    void showValueAt(class SourceEdit *edit, const QString &expression, const QPoint &globalPos);
+    std::optional<probe::Node> globalNamed(const std::string &expression) const;
     void beginProgramming();
     void checkProgramming(); // shows how it is going, or how it went
     void request(std::function<void(probe::RunControl &)> f);
@@ -130,6 +132,7 @@ private:
         probe::ProgramProgress progress;
         probe::ProgramResult result;
     };
+    std::function<bool()> m_hover; // shows the value once it is there, and returns true then
     std::shared_ptr<Programming> m_programming; // shared with the sampler's thread
     std::future<void> m_programmed;             // valid once it has begun
     QString m_programError;

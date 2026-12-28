@@ -54,6 +54,7 @@ private:
 SourceEdit::SourceEdit(const QString &path, QWidget *parent) : QPlainTextEdit(parent), m_path(path)
 {
     setReadOnly(true);
+    viewport()->setMouseTracking(true);
     setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
     setLineWrapMode(NoWrap);
     setFrameShape(NoFrame);
@@ -201,9 +202,8 @@ void SourceEdit::paintMargin(QPaintEvent *event)
 
 // The variable at a position, with the members before it: for "gains" in "motor->gains.kp",
 // that is "motor->gains". Inside a selection, it is the selected text.
-QString SourceEdit::expressionAt(const QPoint &pos) const
+QString SourceEdit::expressionAt(const QTextCursor &cursor) const
 {
-    const QTextCursor cursor = cursorForPosition(pos);
     if (const QTextCursor s = textCursor(); s.hasSelection() && cursor.position() >= s.selectionStart() &&
                                             cursor.position() <= s.selectionEnd()) {
         const QString text = s.selectedText();
@@ -250,7 +250,63 @@ bool SourceEdit::viewportEvent(QEvent *event)
 
 void SourceEdit::contextMenuEvent(QContextMenuEvent *event)
 {
-    emit wordMenu(expressionAt(event->pos()), event->globalPos());
+    emit wordMenu(expressionAt(event->pos()), cursorForPosition(event->pos()).blockNumber() + 1, event->globalPos());
+}
+
+// With Ctrl held, names are links.
+void SourceEdit::updatePointer(Qt::KeyboardModifiers modifiers)
+{
+    const QPoint pos = viewport()->mapFromGlobal(QCursor::pos());
+    const bool link = modifiers == Qt::ControlModifier && viewport()->rect().contains(pos) && !expressionAt(pos).isEmpty();
+    viewport()->setCursor(link ? Qt::PointingHandCursor : Qt::IBeamCursor);
+}
+
+void SourceEdit::mouseMoveEvent(QMouseEvent *event)
+{
+    QPlainTextEdit::mouseMoveEvent(event);
+    updatePointer(event->modifiers());
+}
+
+void SourceEdit::mouseReleaseEvent(QMouseEvent *event)
+{
+    QPlainTextEdit::mouseReleaseEvent(event);
+    if (event->button() != Qt::LeftButton || event->modifiers() != Qt::ControlModifier || textCursor().hasSelection())
+        return;
+    const QPoint pos = event->position().toPoint();
+    if (const QString expression = expressionAt(pos); !expression.isEmpty())
+        emit definitionWanted(expression, cursorForPosition(pos).blockNumber() + 1);
+}
+
+void SourceEdit::keyPressEvent(QKeyEvent *event)
+{
+    QPlainTextEdit::keyPressEvent(event);
+    updatePointer(event->key() == Qt::Key_Control ? event->modifiers() | Qt::ControlModifier : event->modifiers());
+}
+
+void SourceEdit::keyReleaseEvent(QKeyEvent *event)
+{
+    QPlainTextEdit::keyReleaseEvent(event);
+    updatePointer(event->key() == Qt::Key_Control ? event->modifiers() & ~Qt::ControlModifier : event->modifiers());
+}
+
+void SourceEdit::showName(const QString &name)
+{
+    if (name.isEmpty())
+        return;
+    // For a function it can be the line where its body starts, some lines below the name.
+    const QRegularExpression word(QStringLiteral("\\b%1\\b").arg(QRegularExpression::escape(name)));
+    QTextBlock block = textCursor().block();
+    auto m = word.match(block.text());
+    for (int i = 0; i < 40 && !m.hasMatch() && block.previous().isValid(); i++) {
+        block = block.previous();
+        m = word.match(block.text());
+    }
+    if (!m.hasMatch())
+        return;
+    QTextCursor c(block);
+    c.setPosition(block.position() + int(m.capturedStart()));
+    c.setPosition(block.position() + int(m.capturedEnd()), QTextCursor::KeepAnchor);
+    setTextCursor(c);
 }
 
 SourceView::SourceView(QWidget *parent) : QWidget(parent)
@@ -278,7 +334,20 @@ SourceView::SourceView(QWidget *parent) : QWidget(parent)
     m_find = new QPushButton(tr("Find the file…"));
     m_find->hide();
     connect(m_find, &QPushButton::clicked, this, [this] { emit findRequested(m_failed); });
+    const auto travelButton = [this](const char *icon, QStyle::StandardPixmap fallback, const QString &text, void (SourceView::*f)()) {
+        auto *b = new QToolButton;
+        b->setIcon(QIcon::fromTheme(QLatin1String(icon), style()->standardIcon(fallback)));
+        b->setToolTip(text);
+        b->setAutoRaise(true);
+        connect(b, &QToolButton::clicked, this, f);
+        return b;
+    };
+    m_backButton = travelButton("go-previous", QStyle::SP_ArrowBack, tr("Back to where you were (Alt+Left)"), &SourceView::back);
+    m_forwardButton = travelButton("go-next", QStyle::SP_ArrowForward, tr("Forward again (Alt+Right)"), &SourceView::forward);
+    updateTravel();
     auto *top = new QHBoxLayout;
+    top->addWidget(m_backButton);
+    top->addWidget(m_forwardButton);
     top->addWidget(m_files, 1);
     top->addWidget(paths);
     auto *notes = new QHBoxLayout;
@@ -305,8 +374,48 @@ void SourceView::setSources(const QStringList &paths)
     m_files->setCurrentIndex(-1);
 }
 
+bool SourceView::jump(const QString &path, int line, const QString &name)
+{
+    const auto *from = current();
+    const Place place{from ? from->path() : QString(), from ? from->cursorLine() : 0};
+    auto *edit = open(path, line);
+    if (!edit)
+        return false;
+    edit->showName(name);
+    edit->setFocus();
+    if (from) {
+        m_back << place;
+        if (m_back.size() > 100)
+            m_back.removeFirst();
+        m_forward.clear();
+    }
+    updateTravel();
+    return true;
+}
+
+void SourceView::travel(QList<Place> &from, QList<Place> &to)
+{
+    if (from.isEmpty())
+        return;
+    if (const auto *now = current())
+        to << Place{now->path(), now->cursorLine()};
+    const Place place = from.takeLast();
+    if (auto *edit = open(place.path, place.line))
+        edit->setFocus();
+    updateTravel();
+}
+
+void SourceView::updateTravel()
+{
+    m_backButton->setEnabled(!m_back.isEmpty());
+    m_forwardButton->setEnabled(!m_forward.isEmpty());
+}
+
 void SourceView::closeAll()
 {
+    m_back.clear();
+    m_forward.clear();
+    updateTravel();
     while (m_tabs->count())
         delete m_tabs->widget(0);
 }

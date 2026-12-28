@@ -11,6 +11,7 @@
 #include "probe/faults.h"
 #include "probe/jlink.h"
 
+#include <QPointer>
 #include <QApplication>
 #include <QComboBox>
 #include <QDateTime>
@@ -30,6 +31,7 @@
 #include <QStyle>
 #include <QToolBar>
 #include <QToolButton>
+#include <QToolTip>
 #include <QTreeView>
 #include <QTreeWidget>
 #include <QVBoxLayout>
@@ -163,6 +165,7 @@ MainWindow::MainWindow()
             attachDebugger(m_sampler.status().core != probe::RunControl::State::Halted);
     });
     connect(&m_debugger->gdb(), &GdbSession::stateChanged, this, [this] { showStatus(m_sampler.status()); });
+    connect(m_debugger, &Debugger::hovered, this, &MainWindow::showValueAt);
     connect(m_debugger, &Debugger::expressionMenu, this, [this](QMenu *menu, const QString &expression) {
         if (m_program.node(expression.toStdString()))
             menu->addAction(tr("Watch %1").arg(expression), this, [this, expression] { setWatched(expression, true); });
@@ -332,6 +335,15 @@ MainWindow::MainWindow()
     m_toggleBreak->setShortcut(Qt::Key_F9);
     addAction(m_toggleBreak);
     connect(m_toggleBreak, &QAction::triggered, m_debugger, &Debugger::toggleBreakpointAtCursor);
+    const auto addKey = [this](QKeySequence key, auto f) {
+        auto *a = new QAction(this);
+        a->setShortcut(key);
+        addAction(a);
+        connect(a, &QAction::triggered, this, f);
+    };
+    addKey(Qt::Key_F12, [this] { m_debugger->goToDefinitionAtCursor(); });
+    addKey(Qt::ALT | Qt::Key_Left, [this] { m_debugger->source()->back(); });
+    addKey(Qt::ALT | Qt::Key_Right, [this] { m_debugger->source()->forward(); });
     auto *resetButton = m_resetButton = new QToolButton;
     resetButton->setText(tr("Reset"));
     resetButton->setIcon(QIcon::fromTheme(QStringLiteral("view-refresh"), style()->standardIcon(QStyle::SP_BrowserReload)));
@@ -429,6 +441,7 @@ bool MainWindow::openElf(const QString &path, bool quiet)
         return false;
     }
     stop();
+    m_hover = {};
 
     QStringList plotted; // carry the selection over to a rebuilt ELF
     for (const auto &v : m_selected)
@@ -1118,6 +1131,8 @@ void MainWindow::tick()
         m_ownGdb.reset();
         m_debugger->gdb().disconnected();
     }
+    if (m_hover && m_hover())
+        m_hover = {};
     checkProgramming();
     // The source debugger connects by itself only if there is something for it to show or do.
     const bool halted = status.core == probe::RunControl::State::Halted;
@@ -1131,6 +1146,93 @@ void MainWindow::tick()
     updateLoad();
     readLimits(status);
     showStatus(status);
+}
+
+std::optional<probe::Node> MainWindow::globalNamed(const std::string &expression) const
+{
+    if (auto node = m_program.node(expression))
+        return node;
+    // A static variable in a function has that in its name. Only if there is no doubt about it.
+    const std::string base = expression.substr(0, expression.find_first_of(".[")), ending = "::" + base;
+    const probe::Node *found = nullptr;
+    for (const auto &v : m_program.variables)
+        if (v.path.ends_with(ending) && std::exchange(found, &v))
+            return std::nullopt;
+    return found ? m_program.node(found->path + expression.substr(base.size())) : std::nullopt;
+}
+
+void MainWindow::showValueAt(SourceEdit *edit, const QString &expression, const QPoint &pos)
+{
+    const auto show = [edit = QPointer(edit), expression, pos](const QString &value, const QString &type) {
+        if (edit)
+            QToolTip::showText(pos, QStringLiteral("%1 = %2").arg(expression, value.left(500)) + (type.isEmpty() ? QString() : QLatin1Char('\n') + type), edit);
+    };
+    const auto node = globalNamed(expression.toStdString());
+    const auto typeOf = [this](const probe::Node &n) { return QString::fromStdString(m_program.types[size_t(n.type)].name); };
+    auto &gdb = m_debugger->gdb();
+    if (gdb.state() == GdbSession::State::Halted) { // it knows local variables too
+        QString type = node ? typeOf(*node) : QString();
+        for (const auto &v : gdb.locals())
+            if (v.name == expression)
+                type = v.type;
+        gdb.evaluate(expression, [show, type](const QString &value) { show(value, type); });
+        return;
+    }
+    QToolTip::hideText();
+    const auto status = m_sampler.status();
+    if (!node || status.state != State::Running || m_programming || (!status.liveReads && status.core != probe::RunControl::State::Halted))
+        return;
+    // A struct or array shows what is directly in it.
+    std::vector<probe::Node> parts{*node};
+    const uint32_t count = m_program.childCount(*node), shown = std::min(count, 12u);
+    for (uint32_t i = 0; i < shown; i++)
+        parts.push_back(m_program.child(*node, i));
+    std::vector<uint32_t> words;
+    for (const auto &p : parts)
+        probe::addWords(m_program, p, 0, words);
+    std::sort(words.begin(), words.end());
+    words.erase(std::unique(words.begin(), words.end()), words.end());
+    if (words.size() > 256)
+        return;
+    struct Hover {
+        std::vector<uint32_t> values;
+        std::vector<bool> ok;
+    };
+    auto result = std::make_shared<Hover>();
+    auto future = std::make_shared<std::future<void>>(m_sampler.post([words, result](probe::Memory &memory, probe::RunControl &) {
+        for (const uint32_t w : words) {
+            try {
+                result->values.push_back(memory.read32(w));
+                result->ok.push_back(true);
+            } catch (const std::exception &) {
+                memory.clearErrors();
+                result->values.push_back(0);
+                result->ok.push_back(false);
+            }
+        }
+    }));
+    m_hover = [this, future, result, words, parts, show, count, type = typeOf(*node), hex = m_variables->model()->isHexadecimal(QString::fromStdString(node->path))] {
+        if (future->wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+            return false;
+        try {
+            future->get();
+        } catch (const std::exception &) { // the connection ended meanwhile
+            return true;
+        }
+        const probe::Snapshot snapshot(words, result->values, result->ok);
+        const auto text = [&](const probe::Node &n) {
+            const auto v = probe::formatValue(m_program, n, snapshot, hex);
+            return v.state == probe::Formatted::State::Unreadable ? tr("unreadable") : v.state == probe::Formatted::State::Inactive ? QStringLiteral("–")
+                   : v.text.empty() ? QStringLiteral("{…}") : QString::fromStdString(v.text);
+        };
+        QString all = text(parts[0]);
+        for (size_t i = 1; i < parts.size(); i++)
+            all += QStringLiteral("\n    %1 = %2").arg(QString::fromStdString(parts[i].label), text(parts[i]));
+        if (count > parts.size() - 1)
+            all += tr("\n    … and %L1 more").arg(count - (parts.size() - 1));
+        show(all, type);
+        return true;
+    };
 }
 
 std::optional<Chip> MainWindow::chip() const

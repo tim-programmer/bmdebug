@@ -35,6 +35,9 @@ public:
     // Code by function, FILE:LINE or *ADDRESS, and data by the variable's name.
     void addBreakpoint(const QString &expression, GdbSession::Breakpoint::Kind kind);
     void toggleBreakpointAtCursor();
+    // Shows where something in the source is defined. Works without a connection.
+    void goToDefinition(const QString &expression, int line);
+    void goToDefinitionAtCursor();
 
     // Where to find source files that have moved since the program was built.
     void setPathRules(const std::vector<PathMap::Rule> &rules);
@@ -43,6 +46,8 @@ public:
     void editPaths();
 
 signals:
+    // The mouse rests on something in the source.
+    void hovered(SourceEdit *edit, const QString &expression, const QPoint &globalPos);
     void breakpointAdded(); // the window may have to connect for it to take effect
     void message(const QString &text);
     void sourceWanted(); // something was opened in the source view

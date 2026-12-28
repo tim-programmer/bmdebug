@@ -55,7 +55,8 @@ one, set `gdb` in `~/.config/bmdebug/bmdebug.conf` to its path.
 | Continue, halt | F8 |
 | Step over, into, out | F10, F11, Shift+F11 |
 | Step one instruction | Ctrl+F10 |
-| See a value | hover over it while halted, or select an expression and hover |
+| See a value | hover over it, or while halted select an expression and hover |
+| Go to a definition | Ctrl+click, F12, or right-click. Alt+Left goes back, Alt+Right forward |
 | Plot a global | right-click it in the source |
 
 - Showing the source does not touch the core. GDB connects when you press Halt or set a
@@ -72,6 +73,17 @@ one, set `gdb` in `~/.config/bmdebug/bmdebug.conf` to its path.
 - Breakpoints are remembered for each ELF. The source view cannot edit files.
 - While it is connected, **Serve GDB** is off, as only one GDB can be in charge.
 - To see the conversation with GDB, start the app with `BMDEBUG_LOG_GDB=1`.
+
+### Values and definitions
+
+- **While the core runs,** hovering shows globals and statics, read at that moment. A struct or
+  array shows its first 12 parts. Local variables need a halted core. Nothing stops the core for this.
+- **Definitions** come from the ELF's debug info, so they work without a connection. They cover
+  functions, variables, parameters, types, members and enum constants, and a name means what it does in that
+  line: a local variable goes before a global one. If several fit equally well, a menu asks.
+- Macros are not in the debug info. Library functions built without it only lead to their declaration, and a message says so.
+- Members are found by the type of what is before them. If that is not a plain variable, as in
+  `next()->count`, any member of that name counts.
 
 ## Source paths
 

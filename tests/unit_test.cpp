@@ -6,6 +6,7 @@
 #include "app/zip_file.h"
 #include "app/task_load.h"
 #include "app/spectrum.h"
+#include "probe/definitions.h"
 #include "probe/flash.h"
 #include "probe/rsp.h"
 #include "probe/rtos.h"
@@ -845,6 +846,79 @@ private slots:
         QVERIFY_THROWS_EXCEPTION(std::runtime_error, chipsIn("/nowhere.pack"));
         const probe::Bytes junk(100, 1);
         QVERIFY_THROWS_EXCEPTION(std::runtime_error, probe::readFlashAlgorithm(junk));
+    }
+
+    void findsDefinitions_data()
+    {
+        QTest::addColumn<QString>("elf");
+        QTest::newRow("DWARF 4") << TEST_DATA "/definitions/dwarf4.elf";
+        QTest::newRow("DWARF 5") << TEST_DATA "/definitions/dwarf5.elf";
+    }
+    void findsDefinitions()
+    {
+        QFETCH(const QString, elf);
+        // Places are marked in the source.
+        const auto placeOf = [](const QString &mark) {
+            for (const char *name : {"one.c", "two.cpp", "shared.h"}) {
+                QFile f(QStringLiteral(TEST_DATA "/definitions/") + name);
+                if (!f.open(QIODevice::ReadOnly))
+                    return QString();
+                const auto lines = QString::fromUtf8(f.readAll()).split('\n');
+                for (int i = 0; i < lines.size(); i++)
+                    if (lines[i].endsWith("// " + mark))
+                        return QStringLiteral("%1:%2").arg(name).arg(i + 1);
+            }
+            return QString();
+        };
+        const auto look = [&](const QString &expression, const QString &from) {
+            const QString place = placeOf("U " + from);
+            QStringList all;
+            for (const auto &d : probe::findDefinitions(elf.toStdString(), expression.toStdString(), place.section(':', 1).toInt(),
+                                                        [&](const std::string &f) { return PathMap::tidy(QString::fromStdString(f)) == "/src/" + place.section(':', 0, 0); }))
+                all << QStringLiteral("%1:%2").arg(PathMap::fileName(QString::fromStdString(d.file))).arg(d.line) + (d.declared ? "?" : "");
+            all.sort();
+            return all.join(' ');
+        };
+        const struct { const char *expression, *from, *to; } cases[] = {
+            {"count", "helper", "count in helper"}, // a local hides the global
+            {"count", "inner", "count"},            // but not in the next function
+            {"calls", "helper", "calls"},
+            {"same", "helper", "same in one.c"},    // static in two files
+            {"same", "helper two", "same in two.cpp"},
+            {"helper", "inner", "helper in one.c"},
+            {"helper", "shared", "helper in two.cpp"},
+            {"n", "inner", "inner n"},
+            {"motor", "second", "motor in second"},
+            {"second", "before", "motor in second"},  // the same line. In the header is only a prototype
+            {"sum", "second", "sum"},
+            {"motor->next->gains", "second", "motor.gains"},
+            {"motor->next->gains[1].kp", "second", "gains_t"},
+            {"motor->speed", "second", "motor.speed"}, // in an anonymous union
+            {"g_motor.count", "start", "motor.count"}, // not one of the other three
+            {"g_motor", "start", "g_motor"},
+            {"MODE_ON", "end of second", "MODE_ON"},
+            {"shared_function", "start", "shared_function"}, // not where it is declared
+            {"g_hidden", "start", "g_hidden"},
+            {"g_hidden->secret", "start", "hidden.secret"}, // this file only knows that the struct exists
+            {"m_state", "step", "m_state"},
+            {"this->m_state", "step", "m_state"},
+            {"app::g_filter", "shared", "g_filter"},
+            {"app::g_filter.step", "shared", "step"},
+            {"g_filter.inherited", "shared", "inherited"},
+            {"gains_t", "second", "gains_t"},
+        };
+        for (const auto &c : cases)
+            if (c.to) {
+                QVERIFY2(!placeOf(QString("D ") + c.to).isEmpty(), c.to);
+                QVERIFY2(look(c.expression, c.from) == placeOf(QString("D ") + c.to),
+                         qPrintable(QStringLiteral("%1 from %2: %3, not %4").arg(c.expression, c.from, look(c.expression, c.from), placeOf(QString("D ") + c.to))));
+            }
+        // Several with nothing to tell them apart.
+        QCOMPARE(look("helper", "nowhere"), placeOf("D helper in one.c") + " " + placeOf("D helper in two.cpp"));
+        for (const char *none : {"", "nothing", "1x", "a b", "a +", "a[", "a.", "g_motor->", "(int)x"})
+            QCOMPARE(look(none, "second"), "");
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, probe::findDefinitions("/nowhere", "a", 1, [](const auto &) { return true; }));
+        QVERIFY(probe::findDefinitions(TEST_DATA "/pack/kinds.zip", "a", 1, [](const auto &) { return true; }).empty());
     }
 
     void readZipFiles()

@@ -2,6 +2,9 @@
 #include "app/breakpoint_panel.h"
 #include "app/path_dialog.h"
 
+#include "probe/definitions.h"
+
+#include <QRegularExpression>
 #include <QApplication>
 #include <QClipboard>
 #include <QDateTime>
@@ -249,14 +252,15 @@ void Debugger::setUpEdit(SourceEdit *edit)
                 return;
             }
     });
-    connect(edit, &SourceEdit::hovered, this, [this, edit](const QString &expression, const QPoint &pos) {
-        m_gdb.evaluate(expression, [edit = QPointer(edit), expression, pos](const QString &value) {
-            if (edit)
-                QToolTip::showText(pos, QStringLiteral("%1 = %2").arg(expression, value.left(500)), edit);
-        });
-    });
-    connect(edit, &SourceEdit::wordMenu, this, [this, edit](const QString &expression, const QPoint &pos) {
+    connect(edit, &SourceEdit::hovered, this, [this, edit](const QString &expression, const QPoint &pos) { emit hovered(edit, expression, pos); });
+    connect(edit, &SourceEdit::definitionWanted, this, &Debugger::goToDefinition);
+    connect(edit, &SourceEdit::wordMenu, this, [this, edit](const QString &expression, int line, const QPoint &pos) {
         QMenu menu(edit);
+        if (!expression.isEmpty()) {
+            menu.addAction(tr("Go to the definition of %1").arg(expression.section(QRegularExpression(QStringLiteral("[.>:]")), -1).trimmed()), this,
+                           [this, expression, line] { goToDefinition(expression, line); });
+            menu.addSeparator();
+        }
         if (!expression.isEmpty())
             emit expressionMenu(&menu, expression);
         const auto *copy = menu.addAction(tr("Copy"), edit, &QPlainTextEdit::copy);
@@ -268,6 +272,47 @@ void Debugger::setUpEdit(SourceEdit *edit)
             edit->setCodeLines(lines);
     });
     updateMarks();
+}
+
+void Debugger::goToDefinitionAtCursor()
+{
+    if (const auto *edit = m_source->current())
+        goToDefinition(edit->cursorExpression(), edit->cursorLine());
+}
+
+void Debugger::goToDefinition(const QString &expression, int line)
+{
+    const auto *edit = m_source->current();
+    if (!edit || expression.isEmpty())
+        return;
+    std::vector<probe::Definition> all;
+    try {
+        const QString here = PathMap::tidy(m_gdb.nameInElf(edit->path()));
+        all = probe::findDefinitions(m_elf.toStdString(), expression.toStdString(), line,
+                                     [&](const std::string &file) { return PathMap::tidy(QString::fromStdString(file)) == here; });
+    } catch (const std::exception &e) {
+        emit message(QString::fromLocal8Bit(e.what()));
+        return;
+    }
+    if (all.empty()) {
+        emit message(tr("%1 is not in the debug info. Macros are not, nor what the compiler left out.").arg(expression));
+        return;
+    }
+    const auto go = [this](const probe::Definition &d) {
+        if (m_source->jump(m_gdb.localName(PathMap::tidy(QString::fromStdString(d.file))), d.line, QString::fromStdString(d.name)) && d.declared)
+            emit message(tr("This only declares %1. Its definition has no debug info.").arg(QString::fromStdString(d.name)));
+    };
+    if (all.size() == 1) {
+        go(all[0]);
+        return;
+    }
+    auto *menu = new QMenu(m_source);
+    menu->setAttribute(Qt::WA_DeleteOnClose);
+    for (const auto &d : all) {
+        const QString file = PathMap::tidy(QString::fromStdString(d.file));
+        menu->addAction(QStringLiteral("%1:%2  –  %3").arg(PathMap::fileName(file)).arg(d.line).arg(file.section(QLatin1Char('/'), 0, -2)), this, [go, d] { go(d); });
+    }
+    menu->popup(QCursor::pos());
 }
 
 void Debugger::breakpointMenu(int number, const QPoint &globalPos)

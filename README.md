@@ -76,7 +76,8 @@ The core does not stop for this, and it costs next to no sampling speed.
 The second toolbar chooses the connection (CMSIS-DAP probe, J-Link, or somebody else's GDB
 server) and has Halt/Continue (F8), stepping and Reset. **Source** (F4) opens the source view
 with call stack and local variables, and **Breakpoints** (Ctrl+B) a list of places to stop at,
-which can also be "when this variable changes". Both need an ARM GDB. If the program was built
+which can also be "when this variable changes". Hover over a variable in the source for its
+value, and Ctrl+click a name to go to its definition. Both need an ARM GDB. If the program was built
 somewhere else, such as under WSL, **Paths…** says where its source files are now. **Serve GDB** lets
 your own GDB debug through the app's connection while the plots go on:
 `target remote :3334`. Details,

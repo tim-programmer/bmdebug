@@ -17,7 +17,7 @@ find_package(Threads REQUIRED)
 
 # Probe and ELF access. No GUI dependency belongs in here.
 add_library(probe STATIC probe/cmsis_dap.cpp probe/mem_ap.cpp probe/elf_symbols.cpp
-            probe/variables.cpp probe/values.cpp probe/watcher.cpp probe/rtos.cpp probe/freertos.cpp probe/faults.cpp probe/saved_context.cpp probe/flash.cpp probe/live_sampler.cpp probe/stream.cpp
+            probe/variables.cpp probe/values.cpp probe/watcher.cpp probe/rtos.cpp probe/freertos.cpp probe/faults.cpp probe/saved_context.cpp probe/flash.cpp probe/definitions.cpp probe/live_sampler.cpp probe/stream.cpp
             probe/core_debug.cpp probe/gdb_server.cpp probe/gdb_remote.cpp probe/swd_bits.cpp
             probe/jlink.cpp probe/connection.cpp probe/source_lines.cpp)
 target_include_directories(probe PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})

@@ -13,7 +13,10 @@
 #include <QSettings>
 #include <QStandardPaths>
 #include <QStatusBar>
+#include <QHelpEvent>
 #include <QTest>
+#include <QTextBlock>
+#include <QToolTip>
 #include <QTreeWidget>
 #include <cmath>
 #include <cstdio>
@@ -92,6 +95,64 @@ int main(int argc, char **argv)
     WAIT(w.history().end() > 5000);
     CHECK(gdb.state() == State::Offline && !status().contains("halted"));
 
+    // Values under the mouse and definitions, while the core runs and GDB is not connected.
+    const auto placeOf = [&](SourceEdit *e, int line, const char *name) {
+        const QTextBlock block = e->document()->findBlockByNumber(line - 1);
+        QTextCursor c(block);
+        c.setPosition(block.position() + int(block.text().indexOf(name)) + 1);
+        e->showLine(line);
+        const QTextCursor before = e->textCursor();
+        e->setTextCursor(c);
+        const QPoint at = e->cursorRect().center() + QPoint(1, 0);
+        e->setTextCursor(before);
+        return at;
+    };
+    const auto hover = [&](SourceEdit *e, int line, const char *name) {
+        QToolTip::hideText();
+        QTest::qWait(400); // it goes away with a delay
+        const QPoint at = placeOf(e, line, name);
+        QHelpEvent event(QEvent::ToolTip, at, e->viewport()->mapToGlobal(at));
+        QCoreApplication::sendEvent(e->viewport(), &event);
+        (void)QTest::qWaitFor([] { return !QToolTip::text().isEmpty(); }, 1000);
+        return QToolTip::text();
+    };
+    const int increment = lineOf("uint32_t n = g_counter + 1u;");
+    const QString first = hover(edit, increment, "g_counter"), second = hover(edit, increment, "g_counter");
+    std::printf("      %s, then %s\n", qPrintable(first), qPrintable(second));
+    const auto number = [](const QString &tip) { return tip.section(" = ", 1).section('\n', 0, 0).toLongLong(); };
+    CHECK(first.startsWith("g_counter = ") && first.endsWith("\nuint32_t") && number(second) > number(first));
+    const QString whole = hover(edit, lineOf("g_motor.ticks = n;"), "g_motor");
+    std::printf("      %s\n", qPrintable(QString(whole).replace('\n', "\n      ")));
+    CHECK(whole.contains("\n    ticks = ") && whole.contains("\n    axis = "));
+    CHECK(hover(edit, lineOf("g_motor.ticks = n;"), "ticks").startsWith("g_motor.ticks = "));
+    CHECK(hover(edit, increment, "n =").isEmpty()); // a local variable has no place while the core runs
+    CHECK(gdb.state() == State::Offline && !status().contains("halted"));
+
+    auto *source = d.source();
+    const auto selected = [&] { return source->current()->textCursor().selectedText(); };
+    QElapsedTimer lookup;
+    lookup.start();
+    QTest::mouseClick(edit->viewport(), Qt::LeftButton, Qt::ControlModifier, placeOf(edit, increment, "g_counter"));
+    std::printf("      found in %lld ms\n", static_cast<long long>(lookup.elapsed()));
+    CHECK(edit->cursorLine() == lineOf("volatile uint32_t g_counter;") && selected() == "g_counter");
+    QTest::keyClick(&w, Qt::Key_Left, Qt::AltModifier);
+    CHECK(edit->cursorLine() == increment);
+    QTest::keyClick(&w, Qt::Key_Right, Qt::AltModifier);
+    CHECK(edit->cursorLine() == lineOf("volatile uint32_t g_counter;"));
+    // From the keyboard, into another file, and back.
+    QTest::mouseClick(edit->viewport(), Qt::LeftButton, {}, placeOf(edit, lineOf("bmd_write(&audio_in, block"), "bmd_write"));
+    QTest::keyClick(&w, Qt::Key_F12);
+    CHECK(source->current() != edit && source->current()->path().endsWith("bmd_stream.h") && selected() == "bmd_write");
+    w.grab().save(shots + "/definition.png");
+    QTest::keyClick(&w, Qt::Key_Left, Qt::AltModifier);
+    CHECK(source->current() == edit && edit->cursorLine() == lineOf("bmd_write(&audio_in, block"));
+    // A macro is not in the debug info, which it says. It stays where it is.
+    QString said;
+    const auto listening = QObject::connect(&d, &Debugger::message, [&](const QString &m) { said = m; });
+    QTest::mouseClick(edit->viewport(), Qt::LeftButton, Qt::ControlModifier, placeOf(edit, lineOf("sinf((float)(n % SINE_TICKS)"), "SINE_TICKS"));
+    CHECK(said.contains("SINE_TICKS is not in the debug info") && source->current() == edit);
+    QObject::disconnect(listening);
+
     // A click in the margin while the core runs.
     const int toneLine = lineOf("block[i][0] = "), frameLine = lineOf("block[i][1] = ");
     edit->showLine(toneLine);
@@ -108,6 +169,12 @@ int main(int argc, char **argv)
     CHECK(frame(0).function == "audio_block" && frame(0).line == toneLine);
     CHECK(frame(1).function == "SysTick_Handler");
     CHECK(gdb.breakpoints()[0].hits == 1);
+    // GDB knows local variables as well.
+    const QString tip = hover(edit, toneLine, "i]");
+    std::printf("      %s\n", qPrintable(tip));
+    CHECK(tip.startsWith("i = ") && tip.contains('\n'));
+    CHECK(hover(edit, increment, "g_counter").endsWith("\nuint32_t"));
+    QToolTip::hideText();
     WAIT(local("i") && local("block"));
     CHECK(local("i") && local("i")->text(1) == "0");
     if (auto *block = local("block")) {
