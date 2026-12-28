@@ -7,6 +7,7 @@
 #include "app/task_load.h"
 #include "probe/stages.h"
 #include "app/history.h"
+#include "app/expression.h"
 #include "app/breakpoint_panel.h"
 #include "probe/gdb_server.h"
 #include "probe/live_sampler.h"
@@ -59,8 +60,9 @@ public:
     void setCatchResets(bool on); // halt when something else resets the target
     void setProgramAll(bool on); // whether program() writes the others too
     // Ticks a variable by its path, such as "motor.gains.kp". Returns false if it
-    // cannot be plotted.
-    bool setPlotted(const QString &name, bool on);
+    // cannot be plotted. Also takes an expression, and `error` says what is wrong with it.
+    bool setPlotted(const QString &name, bool on, QString *error = nullptr);
+    QLineEdit *expression() const { return m_expression; }
     void start(bool pinReset = false);
     void stop();
 
@@ -273,6 +275,10 @@ private:
     std::unique_ptr<probe::Rtos> m_rtos; // refers to m_program; null if there is none
     QString m_elfPath;
     std::vector<probe::Variable> m_selected;
+    std::vector<Expression> m_expressions; // those of m_selected that are
+    QLineEdit *m_expression;
+    QString m_changing; // the expression that the next one replaces
+    void plotExpression();
     std::vector<int> m_slots; // colour of each selected variable
     std::vector<probe::StreamSource> m_streams;
     std::vector<probe::Variable> m_streamAll; // channels as sent; the history may hold fewer

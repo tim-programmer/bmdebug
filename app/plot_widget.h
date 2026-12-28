@@ -47,6 +47,7 @@ signals:
     void spanChanged(double seconds);
     void pausedChanged(bool paused);
     void removeRequested(size_t lane);
+    void changeRequested(size_t lane); // for an expression
     void viewMoved(); // by the user, not by new samples
 
 protected:

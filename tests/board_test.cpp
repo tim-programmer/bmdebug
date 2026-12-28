@@ -283,7 +283,7 @@ int main(int argc, char **argv)
 
     // The tree: search opens structs, and long arrays load in groups when opened.
     auto *tree = w.variables()->tree();
-    auto *filter = w.findChild<QLineEdit *>();
+    auto *filter = w.variables()->findChild<QLineEdit *>();
     auto *model = w.variables()->model();
     filter->setText("gains.k");
     CHECK(tree->model()->rowCount() == 1);

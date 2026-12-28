@@ -20,7 +20,7 @@ QString valueLabel(double v, probe::Type type)
 {
     if (std::isnan(v))
         return QStringLiteral("–");
-    return type == probe::Type::F32 ? QString::number(v, 'g', 6) : QString::number(v, 'f', 0);
+    return type == probe::Type::F32 || type == probe::Type::F64 ? QString::number(v, 'g', 6) : QString::number(v, 'f', 0);
 }
 
 } // namespace
@@ -523,6 +523,12 @@ void PlotWidget::contextMenuEvent(QContextMenuEvent *e)
     QMenu menu(this);
     const QString name = QString::fromStdString(lanes[index].variable().name).replace(QLatin1Char('&'), QStringLiteral("&&"));
     const QAction *remove = menu.addAction(tr("Stop plotting %1").arg(name));
-    if (menu.exec(e->globalPos()) == remove && index < lanesOf(m_histories).size())
+    const QAction *change = lanes[index].variable().type == probe::Type::F64 ? menu.addAction(tr("Change the expression…")) : nullptr;
+    const QAction *chosen = menu.exec(e->globalPos());
+    if (!chosen || index >= lanesOf(m_histories).size())
+        return;
+    if (chosen == remove)
         emit removeRequested(index);
+    else if (chosen == change)
+        emit changeRequested(index);
 }

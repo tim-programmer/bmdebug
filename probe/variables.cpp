@@ -19,13 +19,13 @@ namespace probe {
 
 const char *typeName(Type t)
 {
-    static const char *const names[] = {"u8", "i8", "u16", "i16", "u32", "i32", "float"};
+    static const char *const names[] = {"u8", "i8", "u16", "i16", "u32", "i32", "float", "double"};
     return names[size_t(t)];
 }
 
 uint32_t typeSize(Type t)
 {
-    return t <= Type::I8 ? 1 : t <= Type::I16 ? 2 : 4;
+    return t <= Type::I8 ? 1 : t <= Type::I16 ? 2 : t == Type::F64 ? 8 : 4;
 }
 
 double decodeWord(const Variable &v, uint32_t word)
@@ -45,6 +45,7 @@ double decodeWord(const Variable &v, uint32_t word)
     case Type::U32: return word;
     case Type::I32: return int32_t(word);
     case Type::F32: return double(std::bit_cast<float>(word));
+    case Type::F64: break;
     }
     return 0;
 }

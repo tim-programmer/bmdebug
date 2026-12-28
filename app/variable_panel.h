@@ -38,6 +38,7 @@ signals:
     void message(const QString &text);
     void breakRequested(const QString &path); // stop when it changes
     void memoryRequested(const QString &path);
+    void expressionRequested(const QString &path); // to be calculated with
     void watchRequested(const QString &path, bool on);
     void hexadecimalRequested(const QString &path, bool on);
 

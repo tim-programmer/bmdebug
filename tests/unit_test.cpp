@@ -1,6 +1,7 @@
 #include "app/mi.h"
 #include "app/csv.h"
 #include "app/cpu_panel.h"
+#include "app/expression.h"
 #include "app/history.h"
 #include "app/packs.h"
 #include "app/path_map.h"
@@ -1608,6 +1609,64 @@ private slots:
             } catch (const std::runtime_error &) {
             }
         }
+    }
+
+    void expressions()
+    {
+        const std::vector<Variable> all{{"a", 0x20000000}, {"b", 0x20000004, Type::I16}, {"m.x[2].y", 0x20000008, Type::F32}, {"f.c::n", 0x2000000C}};
+        const auto find = [&](const std::string &name) {
+            const auto it = std::find_if(all.begin(), all.end(), [&](const auto &v) { return v.name == name; });
+            return it != all.end() ? std::optional(*it) : std::nullopt;
+        };
+        const auto value = [&](const char *text, double a = 7, double b = -2, double y = 0.5) {
+            const Expression e(text, find);
+            std::vector<double> in;
+            for (const auto &v : e.inputs())
+                in.push_back(v.name == "a" ? a : v.name == "b" ? b : y);
+            return e.evaluate(in);
+        };
+        const std::pair<const char *, double> cases[] = {
+            {"a", 7}, {"a-b", 9}, {" ( a + b ) * 0.1 ", 0.5}, {"a - b - 1", 8}, {"a / b / 2", -1.75}, {"1 + a * 2", 15}, {"-a + 1", -6}, {"a - -b", 5}, {"2 * -b", 4},
+            {"m.x[2].y * a", 3.5}, {"m.x[2].y*m.x[2].y", 0.25}, {"f.c::n + a", 7.5}, {"a & 3 | 8", 11}, {"a ^ 1", 6}, {"a >> 1", 3}, {"b >> 1", -1}, {"1 << a", 128},
+            {"a + 1 << 2", 32}, {"a & 4 == 4", 1}, {"(a & 4) == 4", 1}, {"(a & 8) == 8", 0}, {"a > 6", 1}, {"a <= 6", 0}, {"a >= 7", 1}, {"a < b", 0}, {"a != 7", 0},
+            {"a % 4", 3}, {"b % 4", -2}, {"a * 0x10", 112}, {"a + 0b101", 12}, {"a * 1e-3", 0.007}, {"a + .5", 7.5}, {"abs(b)", 2}, {"sqrt(a + 2)", 3},
+            {"min(a, b) + max(a, b)", 5}, {"min(max(a, 1), 5)", 5}, {"atan2(0 * a, 1)", 0}, {"floor(a / 2)", 3}, {"log10(a + 93)", 2}, {"sin(0*a) + cos(0*a) + exp(0*a)", 2}};
+        for (const auto &[text, expected] : cases)
+            if (const double got = value(text); std::abs(got - expected) > 1e-12)
+                QFAIL(qPrintable(QStringLiteral("%1 is %2, not %3").arg(text).arg(got).arg(expected)));
+        for (const char *none : {"a / 0", "sqrt(b)", "a % 0", "1 << b", "log10(0 * a)", "min(sqrt(b), a)", "sqrt(b) == 1"})
+            QVERIFY2(std::isnan(value(none)), none);
+        QVERIFY(std::isnan(value("a == 3 | 1", std::nan(""))));
+
+        for (const char *wrong : {"", " ", "a +", "a b", "a + * b", "(a", "a)", "c", "a + c", "3 + 4", "a..b", "min(a)", "min(a, b, a)", "nope(a)", "a && b", "a || b", "1.2.3 * a",
+                                  "0x * a", "5a", "a = 3", "!a", "~a", "m.x[a]", "m.x", "a[", "a $ b", ",", "abs a", "abs()"}) {
+            try {
+                Expression(wrong, find);
+                QFAIL(wrong);
+            } catch (const std::runtime_error &e) {
+                QVERIFY(std::strlen(e.what()) > 0);
+            }
+        }
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, Expression(std::string(100000, '(') + "a", find));
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, Expression(std::string(100000, '-') + "a", find));
+        const Expression e(" a \t-  b*a ", find);
+        QCOMPARE(e.result().name, "a - b*a");
+        QCOMPARE(e.inputs(), (std::vector<Variable>{all[0], all[1]}));
+
+        // As columns, next to the samples.
+        std::vector<Variable> columns{all[1], all[0]};
+        std::vector<double> rows{0.1, 2, 10, 0.2, 3, 20, 0.3, std::nan(""), 30};
+        addResults({Expression("a - b", find), Expression("a + m.x[2].y", find)}, columns, rows);
+        QCOMPARE(columns.size(), size_t(4));
+        QCOMPARE(rows.size(), size_t(15));
+        QVERIFY(rows[3] == 8 && rows[5] == 0.2 && rows[8] == 17 && std::isnan(rows[13]) && std::isnan(rows[4]) && rows[12] == 30);
+        History h(8);
+        h.setVariables({columns[2]});
+        h.append(columns, rows);
+        QVERIFY(h.value(0, 1) == 17);
+        QBuffer out;
+        QVERIFY(out.open(QIODevice::WriteOnly) && writeCsv(h, 0, 2, out));
+        QCOMPARE(out.data(), QByteArray("time_s,a - b\n0.100000000,8\n0.200000000,17\n"));
     }
 };
 

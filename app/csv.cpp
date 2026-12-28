@@ -32,6 +32,8 @@ bool writeCsv(const History &h, uint64_t begin, uint64_t end, QIODevice &out)
                 continue;
             if (vars[v].type == probe::Type::F32)
                 put(float(value));
+            else if (vars[v].type == probe::Type::F64)
+                put(value);
             else
                 put(int64_t(value));
         }

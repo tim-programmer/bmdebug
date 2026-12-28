@@ -9,7 +9,8 @@
 
 namespace probe {
 
-enum class Type : uint8_t { U8, I8, U16, I16, U32, I32, F32 };
+// F64 is only for what the host works out: nothing in the target is read like that.
+enum class Type : uint8_t { U8, I8, U16, I16, U32, I32, F32, F64 };
 
 const char *typeName(Type t);
 uint32_t typeSize(Type t);

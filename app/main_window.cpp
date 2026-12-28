@@ -84,6 +84,17 @@ MainWindow::MainWindow()
     variablesColumn->setSpacing(0);
     variablesColumn->addWidget(m_programBox);
     variablesColumn->addWidget(m_variables);
+    m_expression = new QLineEdit;
+    m_expression->setPlaceholderText(tr("Plot an expression, e.g. (a - b) * 0.1"));
+    m_expression->setClearButtonEnabled(true);
+    m_expression->setToolTip(tr("Calculated for each sample, with real numbers: + - * / % & | ^ << >> and comparisons,\n"
+                                "abs, sqrt, sin, cos, exp, log10, floor, min, max, atan2. Press Enter to plot it"));
+    connect(m_expression, &QLineEdit::returnPressed, this, &MainWindow::plotExpression);
+    connect(m_expression, &QLineEdit::textChanged, this, [this](const QString &text) {
+        if (text.isEmpty())
+            m_changing.clear();
+    });
+    variablesColumn->addWidget(m_expression);
     dock->setWidget(variablesSide);
     addDockWidget(Qt::LeftDockWidgetArea, dock);
     m_watchDock = new QDockWidget(tr("Watch"));
@@ -97,6 +108,11 @@ MainWindow::MainWindow()
         connect(panel, &VariablePanel::toggled, this, &MainWindow::select);
         connect(panel, &VariablePanel::edited, this, &MainWindow::writeValue);
         connect(panel, &VariablePanel::message, this, [this](const QString &text) { statusBar()->showMessage(text, 8000); });
+        connect(panel, &VariablePanel::expressionRequested, this, [this](const QString &path) {
+            const QString text = m_expression->text();
+            m_expression->insert(!text.isEmpty() && m_expression->cursorPosition() > 0 && text[m_expression->cursorPosition() - 1].isLetterOrNumber() ? QLatin1Char(' ') + path : path);
+            m_expression->setFocus();
+        });
         connect(panel, &VariablePanel::watchRequested, this, &MainWindow::setWatched);
         connect(panel, &VariablePanel::hexadecimalRequested, this, &MainWindow::setHexadecimal);
     }
@@ -110,6 +126,14 @@ MainWindow::MainWindow()
         } else {
             setStream({});
         }
+    });
+
+    connect(m_plot, &PlotWidget::changeRequested, this, [this](size_t i) {
+        if (i >= m_selected.size())
+            return;
+        m_expression->setText(QString::fromStdString(m_selected[i].name));
+        m_changing = m_expression->text();
+        m_expression->setFocus();
     });
 
     m_spectrum = new SpectrumWidget({&m_history, &m_streamHistory});
@@ -654,6 +678,7 @@ bool MainWindow::openElf(const QString &path, bool quiet)
     m_lines = std::make_unique<probe::SourceLines>(path.toStdString());
     m_placePc = 1;
     m_selected.clear();
+    m_expressions.clear();
     m_slots.clear();
 
     m_debugger->setElf(m_elfPath);
@@ -693,13 +718,52 @@ bool MainWindow::openElf(const QString &path, bool quiet)
     return true;
 }
 
-bool MainWindow::setPlotted(const QString &name, bool on)
+bool MainWindow::setPlotted(const QString &name, bool on, QString *error)
 {
-    auto variable = m_program.find(name.toStdString());
-    for (const auto &o : m_others)
-        if (!variable)
-            variable = o->program.find(name.toStdString());
-    return variable && select(*variable, on);
+    const auto find = [this](const std::string &path) {
+        auto variable = m_program.find(path);
+        for (const auto &o : m_others)
+            if (!variable)
+                variable = o->program.find(path);
+        return variable;
+    };
+    if (const auto variable = find(name.trimmed().toStdString()))
+        return select(*variable, on);
+    try {
+        Expression e(name.toStdString(), find);
+        const probe::Variable result = e.result();
+        const auto known = std::find_if(m_expressions.begin(), m_expressions.end(), [&](const auto &x) { return x.result() == result; });
+        if (on && known == m_expressions.end())
+            m_expressions.push_back(std::move(e));
+        return select(result, on);
+    } catch (const std::exception &e) {
+        if (error)
+            *error = QString::fromUtf8(e.what());
+        return false;
+    }
+}
+
+void MainWindow::plotExpression()
+{
+    if (m_expression->text().trimmed().isEmpty())
+        return;
+    const QString old = m_changing;
+    // Make room for it, but not for nothing.
+    QString error;
+    const bool full = freeSlot() < 0 && !old.isEmpty();
+    if (full)
+        setPlotted(old, false);
+    if (!setPlotted(m_expression->text(), true, &error)) {
+        if (full)
+            setPlotted(old, true);
+        if (!error.isEmpty())
+            statusBar()->showMessage(tr("Cannot plot that: %1").arg(error), 15000);
+        return;
+    }
+    if (!old.isEmpty() && old != m_expression->text().simplified())
+        setPlotted(old, false);
+    statusBar()->clearMessage();
+    m_expression->clear();
 }
 
 void MainWindow::updateTimeline()
@@ -828,13 +892,20 @@ bool MainWindow::select(const probe::Variable &variable, bool on)
 
 void MainWindow::applySelection()
 {
+    std::erase_if(m_expressions, [this](const auto &e) { return std::find(m_selected.begin(), m_selected.end(), e.result()) == m_selected.end(); });
     m_history.setVariables(m_selected);
     updateLanes();
-    auto sampled = m_selected;
-    for (const auto *extra : {&m_taskHistory, &m_codeHistory})
-        for (const auto &v : extra->variables())
-            if (std::find(sampled.begin(), sampled.end(), v) == sampled.end())
+    std::vector<probe::Variable> sampled;
+    const auto add = [&sampled](const std::vector<probe::Variable> &all) {
+        for (const auto &v : all)
+            if (v.type != probe::Type::F64 && std::find(sampled.begin(), sampled.end(), v) == sampled.end())
                 sampled.push_back(v);
+    };
+    add(m_selected);
+    for (const auto &e : m_expressions)
+        add(e.inputs());
+    for (const auto *extra : {&m_taskHistory, &m_codeHistory})
+        add(extra->variables());
     if (!sampled.empty() && !m_others.empty()) // tells with each sample which program it is from
         sampled.push_back(kVectors);
     m_sampler.setVariables(sampled);
@@ -1573,9 +1644,11 @@ void MainWindow::tick()
     const auto status = m_sampler.status(); // before poll(), so nothing sent by then is missed
     for (auto &batch : m_sampler.poll()) {
         blankOthers(batch);
-        m_history.append(*batch.variables, batch.rows);
         m_taskHistory.append(*batch.variables, batch.rows);
         m_codeHistory.append(*batch.variables, batch.rows);
+        auto variables = *batch.variables;
+        addResults(m_expressions, variables, batch.rows);
+        m_history.append(variables, batch.rows);
     }
     if (m_stream->currentIndex() > 0)
         for (const auto &batch : m_sampler.pollStream()) {

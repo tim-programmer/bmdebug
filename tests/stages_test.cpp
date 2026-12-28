@@ -132,6 +132,10 @@ int main(int argc, char **argv)
         QTest::qWait(300);
         CHECK(h.value(1, h.end() - 1) == 0 && std::isnan(h.value(0, h.end() - 1)));
         CHECK(w.setPlotted("g_leave", false));
+        CHECK(w.setPlotted("g_counter * 0 + 1", true) && w.setPlotted("g_leave + 1", true)); // expressions as well
+        QTest::qWait(300);
+        CHECK(std::isnan(h.value(1, h.end() - 1)) && h.value(2, h.end() - 1) == 1);
+        CHECK(w.setPlotted("g_counter * 0 + 1", false) && w.setPlotted("g_leave + 1", false));
         w.showProgram(appElf);
     }
 

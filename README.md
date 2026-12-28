@@ -22,6 +22,21 @@ Tick variables, then press Start (F5). Scroll to zoom in time, drag to look back
 freeze or resume, hover for exact values. The ELF, ticked variables and SWD clock are
 remembered. Right-click a lane to stop plotting it. Up to 8 variables, and the last million samples (about a minute at 17k/s).
 
+### Expressions
+
+Below the variables, type something like `(g_a - g_b) * 0.1` or `(g_flags & 4) != 0` and press Enter to plot it.
+It works like any other line in the plot: spectrum, CSV export, and it is remembered. Right-click it to change it, or right-click a
+variable for **Use in an expression**. It can take any variables that can be plotted themselves, ticked or not.
+
+- There are `+ - * / % & | ^ << >>`, comparisons (1 or 0), and `abs sqrt sin cos exp log10 floor min max atan2`, with
+  the order of C. So `a & 4 == 4` means `a & (4 == 4)`, as in C.
+- It calculates with real numbers, unlike C: `1 / 2` is 0.5, and an unsigned `1 - 2` is -1.
+- Where there is no result, such as after a division by zero, the line has a gap.
+- **The variables are read one after the other**, some 20 µs apart. If they change together and fast, some samples mix old
+  and new: with two that change 10,000 times a second, 4 in 10 did. Bits of the same word always belong together.
+- It costs no speed itself, but each variable that is not sampled already does.
+- Streams cannot be used in expressions.
+
 ### Programming
 
 **Program** (Ctrl+P) writes the open ELF to the target and starts it. If the program is made for
@@ -232,6 +247,10 @@ A program of over 250 KB as a fourth argument also tests cancelling:
 `terminal_test` checks text through RTT in both directions:
 
     QT_QPA_PLATFORM=offscreen build/terminal_test poc/firmware/build/poc.elf /tmp
+
+`expression_test` checks plots of expressions against the variables in them:
+
+    QT_QPA_PLATFORM=offscreen build/expression_test poc/firmware/build/poc.elf /tmp
 
 `profile_test` checks the profile of the PoC program:
 
