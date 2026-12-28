@@ -93,6 +93,10 @@ zero", even while you are only plotting.
 The *Machine* menu has memory (also while running), disassembly and the CPU registers. Its *Peripherals* shows the chip's peripheral registers and fields by name, live and editable. See
 `docs/debugging.md` for what is read, and what is not.
 
+### Terminal
+
+*Terminal* shows text that the firmware prints through SEGGER RTT, and sends it what you type.
+
 ### Tasks
 
 If the program contains FreeRTOS, a **Tasks** panel appears: every task with its state,
@@ -211,6 +215,10 @@ A program of over 250 KB as a fourth argument also tests cancelling:
 `machine_test` checks memory, disassembly and CPU registers:
 
     QT_QPA_PLATFORM=offscreen build/machine_test poc/firmware/build/poc.elf /tmp
+
+`terminal_test` checks text through RTT in both directions:
+
+    QT_QPA_PLATFORM=offscreen build/terminal_test poc/firmware/build/poc.elf /tmp
 
 `register_test` reads and changes peripheral registers. It hangs the chip's bus on purpose and resets the board
 through its pin, so the program in RAM is gone afterwards:

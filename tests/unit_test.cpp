@@ -11,6 +11,7 @@
 #include "probe/definitions.h"
 #include "probe/flash.h"
 #include "probe/rsp.h"
+#include "probe/rtt.h"
 #include "probe/stages.h"
 #include "probe/rtos.h"
 #include "probe/saved_context.h"
@@ -1265,6 +1266,85 @@ private slots:
         h.append({b, a}, std::vector<double>{2, 20, 12});
         QCOMPARE(h.value(0, 2), 20.0);
         QCOMPARE(h.value(1, 2), 12.0);
+    }
+
+    void rttText()
+    {
+        FakeChip chip;
+        struct Writable final : probe::Memory { // the fake chip reads one word at a time, and refuses writes by word
+            FakeChip &c;
+            explicit Writable(FakeChip &chip) : c(chip) { }
+            std::vector<uint32_t> batch(std::span<const Op> ops) override
+            {
+                std::vector<uint32_t> all;
+                for (const Op &op : ops) {
+                    const auto b = c.readBytes(op.address, 4 * op.words);
+                    all.resize(all.size() + op.words);
+                    std::memcpy(&all[all.size() - op.words], b.data(), b.size());
+                }
+                return all;
+            }
+            void repeat(std::span<const uint32_t>, const std::function<bool(std::span<const uint32_t>)> &, bool, Errands *) override { }
+            probe::Bytes readBytes(uint32_t a, uint32_t n) override { return c.readBytes(a, n); }
+            void writeBytes(uint32_t a, std::span<const uint8_t> d) override { c.writeBytes(a, d); }
+            void write32(uint32_t a, uint32_t v) override { c.writeBytes(a, {reinterpret_cast<const uint8_t *>(&v), 4}); }
+        } memory(chip);
+        const uint32_t block = 0x20000100, up = 0x20001000, down = 0x20002000, name = 0x20000300;
+        QVERIFY(!probe::readRtt(memory, block));
+        const auto put = [&](uint32_t at, uint32_t v) {
+            for (int i = 0; i < 4; i++)
+                chip.ram[at - 0x20000000 + uint32_t(i)] = uint8_t(v >> (8 * i));
+        };
+        const auto get = [&](uint32_t at) { return probe::Memory::Op{at}; };
+        std::memcpy(&chip.ram[0x100], "SEGGER RTT", 10);
+        std::memcpy(&chip.ram[0x300], "Terminal", 8);
+        put(block + 16, 2), put(block + 20, 1);
+        for (const auto &[i, d, size] : {std::tuple(0u, up, 16u), {2u, down, 8u}}) {
+            put(block + 24 + 24 * i, name);
+            put(block + 28 + 24 * i, d);
+            put(block + 32 + 24 * i, size);
+        }
+        const auto channels = probe::readRtt(memory, block);
+        QVERIFY(channels && channels->up.size() == 2 && channels->down.size() == 1);
+        const auto &out = channels->up[0], &in = channels->down[0];
+        QCOMPARE(out.name, "Terminal");
+        QVERIFY(out.size == 16 && channels->up[1].size == 0 && in.data == down);
+        QVERIFY(probe::rttTake(memory, out).empty());
+
+        // Around the end of the ring.
+        std::memcpy(&chip.ram[0x1000], "world!..Hello, x", 16);
+        put(out.written(), 6), put(out.written() + 4, 8);
+        const auto text = probe::rttTake(memory, out);
+        QCOMPARE(std::string(text.begin(), text.end()), "Hello, xworld!");
+        const auto op = get(out.written() + 4);
+        QCOMPARE(memory.batch({&op, 1})[0], 6u);
+        QVERIFY(probe::rttTake(memory, out).empty());
+        // Input: 7 of 8 bytes fit, then nothing until the firmware reads.
+        const std::string say = "0123456789";
+        const std::span<const uint8_t> bytes(reinterpret_cast<const uint8_t *>(say.data()), say.size());
+        put(in.written(), 5), put(in.written() + 4, 5);
+        QCOMPARE(probe::rttPut(memory, in, bytes), size_t(7));
+        QCOMPARE(probe::rttPut(memory, in, bytes.subspan(7)), size_t(0));
+        QCOMPARE(std::string(&chip.ram[0x2000], &chip.ram[0x2008]).substr(0, 4), "3456");
+        QCOMPARE(std::string(&chip.ram[0x2005], &chip.ram[0x2008]), "012");
+        put(out.written(), 16);
+        QVERIFY_THROWS_EXCEPTION(probe::RttChanged, probe::rttTake(memory, out));
+
+        // Control codes, cut in two at any place.
+        const std::string raw = "a\x1b[1;32mgreen\x1b[0m\r\n\xFF\x31" "b\x1b" "c\td";
+        for (size_t cut = 0; cut <= raw.size(); cut++) {
+            probe::RttFilter filter;
+            std::string all;
+            for (const auto &part : {raw.substr(0, cut), raw.substr(cut)}) {
+                const auto r = filter.feed({reinterpret_cast<const uint8_t *>(part.data()), part.size()});
+                all.append(r.text.begin(), r.text.end());
+            }
+            QCOMPARE(all, "agreen\nb\td");
+        }
+        probe::RttFilter filter;
+        const std::string wipe = "old\x1b[2Jnew";
+        const auto r = filter.feed({reinterpret_cast<const uint8_t *>(wipe.data()), wipe.size()});
+        QVERIFY(r.cleared && std::string(r.text.begin(), r.text.end()) == "new");
     }
 
     void cpuRegisters()

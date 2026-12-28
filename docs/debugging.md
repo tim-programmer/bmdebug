@@ -181,6 +181,19 @@ explained. Double-click to change one, but only those of the core itself. C expr
 
 The last two come from GDB, so opening them starts it, and it takes charge of the core when that halts.
 
+## Terminal
+
+*Terminal* (Alt+4) shows what the firmware prints through SEGGER RTT, and sends it what you type. It finds the
+buffers through the ELF, so the control block has to be a variable of SEGGER's name, `_SEGGER_RTT`.
+
+- **Taking the text** removes it from the firmware's buffer. That only happens while the terminal is open. If the firmware
+  is set to wait when its buffer is full, it can stand still while nothing reads it.
+- **How fast:** it looks about five times a second, and more often while there is something. The 1 KB that SEGGER's
+  code reserves is enough for some 5 KB/s. With little output, it cost 2% of the sampling speed.
+- **Input** goes to the first buffer for that. What does not fit waits until the firmware has read some.
+- Colours and other control codes are left out, and SEGGER's virtual terminals are shown as one.
+- A buffer that is being plotted as a stream is not read here. Two buffers at once work.
+
 ## Breakpoints
 
 **Breakpoints** (Ctrl+B) works with or without the source view.

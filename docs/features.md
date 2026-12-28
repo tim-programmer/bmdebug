@@ -6,13 +6,13 @@ of them was tried out. What the app can do already is in `README.md` and `docs/d
 
 ## Done
 
-- **Peripheral registers** (was 1), and **memory, disassembly and CPU registers** (was 2): see `docs/debugging.md`.
+- **Peripheral registers** (was 1), **memory, disassembly and CPU registers** (was 2), and
+  **text from the target** through RTT (was 3): see `docs/debugging.md`.
 
 ## Planned, in this order
 
 | | Feature | What it should do | Notes |
 |---|---|---|---|
-| 3 | **Text from the target** | A terminal for RTT text, with input | RTT is only read as numbers for plots so far. |
 | 4 | **Profiling** | Which functions take the time, without changing the firmware | Samples the program counter (DWT_PCSR) while the core runs. |
 | 5 | **Snapshots** | Save RAM, registers and tasks after a crash, and open them later without a board | |
 

@@ -3,11 +3,14 @@
 #include "app/chip_dialog.h"
 #include "app/debugger.h"
 #include "app/main_window.h"
+#include "app/terminal_panel.h"
 
 #include <QAction>
 #include <QApplication>
 #include <QDateTime>
+#include <QDockWidget>
 #include <QFile>
+#include <QPlainTextEdit>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QSettings>
@@ -104,6 +107,18 @@ int main(int argc, char **argv)
     CHECK((w.status().pc & ~1u) == readImage(argv[2]).entry);
     w.toggleHalt();
     WAIT(counts());
+
+    std::puts("-- the terminal goes on after a reset, from the first line");
+    w.findChild<QDockWidget *>("terminal")->show();
+    const auto printed = [&] { return w.terminal()->output()->toPlainText(); };
+    WAIT(printed().contains("\ntick "));
+    for (int i = 0; i < 3; i++) {
+        w.findChild<QAction *>("resetRun")->trigger();
+        QTest::qWait(200);
+        w.terminal()->clear();
+        WAIT(printed().contains("tick 0000005000\ntick 0000010000\n"));
+    }
+    w.findChild<QDockWidget *>("terminal")->hide();
 
     std::puts("-- stop at main, and debug in flash");
     w.showSource(true);

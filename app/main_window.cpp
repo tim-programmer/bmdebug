@@ -2,6 +2,7 @@
 #include "app/cpu_panel.h"
 #include "app/disassembly_panel.h"
 #include "app/memory_panel.h"
+#include "app/terminal_panel.h"
 #include "app/csv.h"
 #include "app/debugger.h"
 #include "app/plot_widget.h"
@@ -207,6 +208,9 @@ MainWindow::MainWindow()
     m_memoryDock = addPanel(tr("Memory"), "memory", m_memory, Qt::BottomDockWidgetArea);
     m_disassemblyDock = addPanel(tr("Disassembly"), "disassembly", m_disassembly, Qt::RightDockWidgetArea);
     m_cpuDock = addPanel(tr("CPU registers"), "cpu", m_cpu, Qt::RightDockWidgetArea);
+    m_terminal = new TerminalPanel;
+    m_terminalDock = addPanel(tr("Terminal"), "terminal", m_terminal, Qt::BottomDockWidgetArea);
+    connect(m_terminal, &TerminalPanel::entered, this, &MainWindow::sendRtt);
     const auto say = [this](const QString &text) { statusBar()->showMessage(text, 8000); };
     connect(m_memory->view(), &MemoryView::edited, this, &MainWindow::writeValue);
     connect(m_memory->view(), &MemoryView::message, this, say);
@@ -352,6 +356,11 @@ MainWindow::MainWindow()
     connect(m_sourceAction, &QAction::toggled, this, &MainWindow::showSource);
     auto *registers = m_registersDock->toggleViewAction();
     registers->setToolTip(tr("The chip's peripheral registers"));
+    auto *terminal = m_terminalDock->toggleViewAction();
+    terminal->setIcon(QIcon::fromTheme(QStringLiteral("utilities-terminal")));
+    terminal->setShortcut(Qt::ALT | Qt::Key_4);
+    terminal->setToolTip(tr("What the firmware prints through SEGGER RTT (Alt+4)"));
+    bar->addAction(terminal);
     auto *machine = new QToolButton;
     machine->setText(tr("Machine"));
     machine->setIcon(QIcon::fromTheme(QStringLiteral("cpu"), style()->standardIcon(QStyle::SP_ComputerIcon)));
@@ -462,6 +471,7 @@ MainWindow::MainWindow()
     resetButton->setPopupMode(QToolButton::InstantPopup);
     auto *resetMenu = new QMenu(resetButton);
     m_reset = resetMenu->addAction(tr("Reset and run"), this, [this] { resetTarget(false); });
+    m_reset->setObjectName(QStringLiteral("resetRun"));
     m_resetHalt = resetMenu->addAction(tr("Reset and halt"), this, [this] { resetTarget(true); });
     m_resetHalt->setObjectName(QStringLiteral("resetHalt"));
     m_pinReset = resetMenu->addAction(tr("Reset through the pin"), this, [this] {
@@ -918,6 +928,10 @@ void MainWindow::updateValues(const probe::LiveSampler::Status &status)
     if (!live) {
         m_fault.clear();
         m_smallReads.clear();
+        m_rtt.reset();
+        m_rttRead.reset();
+        m_rttOut.clear();
+        m_rttBusy = false;
         return;
     }
     auto &watcher = m_sampler.watcher();
@@ -926,6 +940,7 @@ void MainWindow::updateValues(const probe::LiveSampler::Status &status)
             panel->showValues(*snapshot);
         m_registers->showValues(*snapshot);
         m_memory->view()->showValues(*snapshot);
+        checkRtt(*snapshot);
         const auto faults = probe::readFaults(*snapshot);
         m_fault = faults && probe::inFaultHandler(*faults) ? QString::fromStdString(probe::describeFault(*faults)) : QString();
         // Not every reset breaks the connection. Reading the flag has cleared it, so pass it on.
@@ -948,16 +963,18 @@ void MainWindow::updateValues(const probe::LiveSampler::Status &status)
         }
     }
     updateRegisters();
+    finishRtt();
     // Tasks are found by way of others, over a few rounds.
     const bool showTasks = m_rtos && m_tasks->isVisible() && !elsewhere;
     const bool searching = showTasks && m_rtos->started() && !m_rtos->complete();
-    if (watcher.busy() || (m_valueTimer.isValid() && m_valueTimer.elapsed() < (searching ? kEveryMs / 4 : kEveryMs)))
+    if (watcher.busy() || (m_valueTimer.isValid() && m_valueTimer.elapsed() < (searching || m_rttBusy ? kEveryMs / 4 : kEveryMs)))
         return;
     std::vector<uint32_t> words;
     for (auto *panel : {m_variables, m_watch})
         panel->addWords(words);
     m_registers->addWords(words);
     m_memory->view()->addWords(words);
+    addRttWords(words);
     probe::addFaultWords(words);
     words.push_back(kDhcsr);
     if (!m_others.empty())
@@ -970,6 +987,134 @@ void MainWindow::updateValues(const probe::LiveSampler::Status &status)
     }
     watcher.request(std::move(words));
     m_valueTimer.start();
+}
+
+uint32_t MainWindow::rttAddress() const
+{
+    for (const auto &o : m_others)
+        if (o->path == m_running)
+            return o->program.rttAddress;
+    return m_program.rttAddress;
+}
+
+void MainWindow::addRttWords(std::vector<uint32_t> &words) const
+{
+    const uint32_t at = rttAddress();
+    if (m_terminalDock->isHidden())
+        return;
+    if (!at) {
+        m_terminal->setNote(tr("This program does not use SEGGER RTT."));
+        return;
+    }
+    words.push_back(at);
+    if (m_rtt && m_rttAt == at && m_terminal->channel() >= 0) {
+        const uint32_t written = m_rtt->up[size_t(m_terminal->channel())].written();
+        words.insert(words.end(), {written, written + 4});
+    }
+}
+
+void MainWindow::checkRtt(const probe::Snapshot &snapshot)
+{
+    const uint32_t at = rttAddress();
+    if (m_terminalDock->isHidden() || !at || m_rttRead)
+        return;
+    const auto word = [&](uint32_t address) -> std::optional<uint32_t> {
+        uint8_t b[4];
+        if (snapshot.read(address, 4, b) != probe::Snapshot::Result::Ok)
+            return std::nullopt;
+        return uint32_t(b[0] | b[1] << 8 | b[2] << 16) | uint32_t(b[3]) << 24;
+    };
+    const auto magic = word(at);
+    if (!magic)
+        return;
+    if (*magic != probe::kRttMagic) {
+        m_rtt.reset();
+        m_terminal->setNote(tr("The firmware has not set up RTT so far."));
+        return;
+    }
+    const auto read = std::make_shared<RttRead>();
+    const auto post = [&](std::function<void(probe::Memory &)> f) {
+        try {
+            m_rttReading = m_sampler.post([f = std::move(f)](probe::Memory &m, probe::RunControl &) { f(m); });
+            m_rttRead = read;
+            const auto now = m_history.empty() ? 0 : m_history.time(m_history.end() - 1);
+            m_rttTime = now;
+        } catch (const std::exception &) { } // it is about to stop
+    };
+    if (!m_rtt || m_rttAt != at) {
+        m_rttAt = at;
+        post([read, at](probe::Memory &m) { read->channels = probe::readRtt(m, at); });
+        return;
+    }
+    const int channel = m_terminal->channel();
+    if (channel < 0) {
+        m_terminal->setNote(tr("The firmware has no RTT buffer for output."));
+        return;
+    }
+    // Two readers of one buffer would take each other's data.
+    if (m_stream->currentIndex() > 0 && m_stream->currentText() == QStringLiteral("RTT%1").arg(channel)) {
+        m_terminal->setNote(tr("This buffer is being plotted as a stream."));
+        return;
+    }
+    m_terminal->setNote({});
+    const auto &up = m_rtt->up[size_t(channel)];
+    const auto written = word(up.written()), taken = word(up.written() + 4);
+    std::optional<probe::RttBuffer> down;
+    for (const auto &b : m_rtt->down)
+        if (!down && b.size)
+            down = b;
+    const bool news = written && taken && *written != *taken, send = down && !m_rttOut.isEmpty();
+    m_rttBusy = news || send;
+    if (!news && !send)
+        return;
+    post([read, up, news, down, out = send ? m_rttOut : QByteArray()](probe::Memory &m) {
+        try {
+            if (news) {
+                const auto got = probe::rttTake(m, up); // a second try must not lose what the first one took
+                read->data.insert(read->data.end(), got.begin(), got.end());
+            }
+            if (!out.isEmpty() && !read->sent)
+                read->sent = probe::rttPut(m, *down, {reinterpret_cast<const uint8_t *>(out.constData()), size_t(out.size())});
+        } catch (const probe::RttChanged &) {
+            read->changed = true;
+        }
+    });
+}
+
+void MainWindow::finishRtt()
+{
+    if (!m_rttRead || m_rttReading.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+        return;
+    const auto read = std::exchange(m_rttRead, nullptr);
+    try {
+        m_rttReading.get();
+    } catch (const std::exception &) { // the target was reset, or is gone
+        m_rtt.reset();
+        return;
+    }
+    if (read->channels && read->channels != m_rtt) {
+        m_rtt = std::move(read->channels);
+        m_terminal->setChannels(&*m_rtt);
+    }
+    if (!read->data.empty())
+        m_terminal->append(read->data, m_rttTime);
+    m_rttOut.remove(0, qsizetype(read->sent));
+    if (read->changed)
+        m_rtt.reset();
+}
+
+void MainWindow::sendRtt(const QByteArray &bytes)
+{
+    if (m_sampler.status().state != State::Running) {
+        statusBar()->showMessage(tr("Nothing is connected to send that to."), 5000);
+        return;
+    }
+    if (m_rttOut.size() + bytes.size() > 4096) {
+        statusBar()->showMessage(tr("The firmware is not reading its input, so that was not sent."), 8000);
+        return;
+    }
+    m_rttOut += bytes;
+    m_rttBusy = true;
 }
 
 uint32_t MainWindow::addressOf(const QString &expression) const

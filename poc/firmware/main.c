@@ -103,6 +103,30 @@ static void audio_block(void)
 #endif
 }
 
+/* Text through RTT buffer 0: a line now and then, and an echo of what comes in. */
+static void text_output(uint32_t n)
+{
+#ifdef HAVE_RTT
+    static char line[24] = "you said ";
+    static unsigned length = 9;
+    if (n % 5000u == 0) {
+        char text[] = "\x1b[32mtick 0000000000\x1b[0m\n";
+        for (uint32_t i = 19, v = n; i > 9; i--, v /= 10u) text[i] = (char)('0' + v % 10u);
+        SEGGER_RTT_Write(0, text, sizeof text - 1);
+    }
+    char c;
+    while (SEGGER_RTT_Read(0, &c, 1)) {
+        line[length++] = c;
+        if (c == '\n' || length == sizeof line) {
+            SEGGER_RTT_Write(0, line, length);
+            length = 9;
+        }
+    }
+#else
+    (void)n;
+#endif
+}
+
 extern uint32_t __bss_start__, __bss_end__, __stack_top__, __stack_limit__;
 #ifdef IN_FLASH
 extern uint32_t __data_start__, __data_end__, __data_load__;
@@ -130,6 +154,7 @@ void SysTick_Handler(void)
         g_points[i].y = (int16_t)((int)(n % 100u) + i);
     }
     if (n % BLOCK_TICKS == 0) audio_block();
+    text_output(n);
 }
 
 /* Distinct loop so a crash is obvious in a debugger. */

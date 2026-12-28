@@ -1,6 +1,7 @@
 #pragma once
 #include "app/packs.h"
 #include "app/register_panel.h"
+#include "probe/rtt.h"
 #include "app/task_load.h"
 #include "probe/stages.h"
 #include "app/history.h"
@@ -23,6 +24,7 @@
 class CpuPanel;
 class DisassemblyPanel;
 class MemoryPanel;
+class TerminalPanel;
 class Debugger;
 class PlotWidget;
 class SpectrumWidget;
@@ -93,6 +95,7 @@ public:
     MemoryPanel *memory() const { return m_memory; }
     DisassemblyPanel *disassembly() const { return m_disassembly; }
     CpuPanel *cpu() const { return m_cpu; }
+    TerminalPanel *terminal() const { return m_terminal; }
     void showMemory(const QString &expression); // opens the panel
     probe::LiveSampler &sampler() { return m_sampler; }
     TaskPanel *tasks() const { return m_tasks; }
@@ -259,6 +262,27 @@ private:
     QElapsedTimer m_registerTimer;
     QString m_stuckAt;
     QAction *m_pinReset;
+    // Text through RTT. The watcher tells when there is some, and only then it is fetched.
+    TerminalPanel *m_terminal;
+    QDockWidget *m_terminalDock;
+    uint32_t rttAddress() const; // in the program that runs, or 0
+    void addRttWords(std::vector<uint32_t> &words) const;
+    void checkRtt(const probe::Snapshot &snapshot);
+    void finishRtt(); // takes in what has arrived
+    void sendRtt(const QByteArray &bytes);
+    struct RttRead {
+        std::optional<probe::RttChannels> channels; // if those were asked for
+        probe::Bytes data;
+        size_t sent = 0;
+        bool changed = false; // the firmware has set it up anew
+    };
+    std::optional<probe::RttChannels> m_rtt;
+    uint32_t m_rttAt = 0; // whose they are
+    QByteArray m_rttOut;  // still to be sent
+    std::shared_ptr<RttRead> m_rttRead;
+    std::future<void> m_rttReading;
+    bool m_rttBusy = false; // look again soon
+    double m_rttTime = 0;
     RegisterPanel *m_registers;
     uint32_t addressOf(const QString &expression) const; // throws if there is none
     MemoryPanel *m_memory;
