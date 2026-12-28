@@ -85,6 +85,29 @@ one, set `gdb` in `~/.config/bmdebug/bmdebug.conf` to its path.
 - Members are found by the type of what is before them. If that is not a plain variable, as in
   `next()->count`, any member of that name counts.
 
+## Several programs in one target
+
+For a bootloader or two and the application they start (`README.md` says how to open them):
+
+- **Which one is it in?** While halted, that follows from the program counter. While running, the app
+  reads the core's vector table address (VTOR) a few times a second, without halting. This needs
+  each program to set VTOR when it starts, as most do. The status bar shows the result.
+- **Variables:** the list above them chooses whose are shown, and changes by itself when the core halts in
+  another program. Programs tend to share their RAM, so values of one that is not running mean
+  little, and a warning says so. **Plots are not marked for that**, and go on reading the same addresses.
+- **Breakpoints** work in all of them at any time. One on a function that several have, such as `main`,
+  is set in each, and takes that many of the chip's comparators.
+- **Linked for the same place,** as with two update slots: open both ELFs, and the app compares them with the
+  target to see which one is there. They have to be linked for the address they run at.
+- The first ELF is the one that plots, streams and FreeRTOS tasks come from.
+- **Resets** that the program or a watchdog causes are noticed and do not end the connection. The plot has a gap
+  of about 0.2 s then. Breakpoints are set again if the chip lost them.
+- **Reset and halt** stops in the program at the lowest flash address, which is taken to be the first bootloader.
+- To see the crash itself rather than where it ends up, connect the source debugger, for example by setting any
+  breakpoint. Then the core halts at the fault, before the handler can reset the chip. A reset
+  without a fault, such as by a watchdog, is not caught that way.
+- Tested on the MCXN947 only, with one bootloader. Its boot ROM keeps the debugger out for 6 ms after a reset.
+
 ## Source paths
 
 If the program was built somewhere else, such as under WSL, on Windows, in a container or on a

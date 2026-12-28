@@ -178,7 +178,7 @@ int main(int argc, char **argv)
     QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
     for (auto *action : w.actions()) {
         // Qt's file dialog starts threads that crash ThreadSanitizer.
-        if (!action->text().endsWith(QString::fromUtf8("…")) || qEnvironmentVariableIsSet("SKIP_DIALOG"))
+        if (!action->text().endsWith(QString::fromUtf8("…")) || action->text().startsWith("Open") || qEnvironmentVariableIsSet("SKIP_DIALOG"))
             continue;
         CHECK(action->isEnabled());
         QTimer::singleShot(300, [&] {

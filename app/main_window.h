@@ -1,5 +1,6 @@
 #pragma once
 #include "app/packs.h"
+#include "probe/stages.h"
 #include "app/history.h"
 #include "app/breakpoint_panel.h"
 #include "probe/gdb_server.h"
@@ -35,6 +36,17 @@ public:
     ~MainWindow() override;
 
     bool openElf(const QString &path, bool quiet = false);
+    // More programs in the same target, such as a bootloader. They are remembered for the one
+    // that is open, which stays the one that plots, tasks and streams come from.
+    bool addProgram(const QString &path, bool quiet = false);
+    void removeProgram(const QString &path);
+    QStringList programs() const; // the one that is open first
+    // Whose variables and definitions are shown. Follows the core when that halts.
+    void showProgram(const QString &path);
+    QString shownProgram() const { return m_shown ? m_shown->path : m_elfPath; }
+    // The program whose code the core is in, as far as that is known.
+    QString runningProgram() const { return m_running; }
+    void setProgramAll(bool on); // whether program() writes the others too
     // Ticks a variable by its path, such as "motor.gains.kp". Returns false if it
     // cannot be plotted.
     bool setPlotted(const QString &name, bool on);
@@ -127,6 +139,7 @@ private:
     std::deque<std::future<void>> m_requests;
     struct Programming {
         probe::ProgramImage image;
+        bool all = false; // of the programs
         std::vector<probe::FlashAlgorithm> algorithms;
         probe::AfterProgram after;
         probe::ProgramProgress progress;
@@ -141,6 +154,54 @@ private:
     uint32_t m_placePc = 1; // what m_place is for
     QString m_place;
     probe::Program m_program;
+    struct Other {
+        QString path;
+        QDateTime time;
+        probe::Program program;
+        std::unique_ptr<probe::SourceLines> lines;
+        uint32_t entry = 0;
+    };
+    static std::unique_ptr<Other> loadOther(const QString &path);
+    std::vector<std::unique_ptr<Other>> m_others;
+    const Other *m_shown = nullptr; // null: the one that is open
+    const probe::Program &shown() const { return m_shown ? m_shown->program : m_program; }
+    const probe::Program &programOf(const QString &path) const;
+    QString nameOf(const QString &path) const; // short, but not the same for two of them
+    void programsChanged(); // after adding or removing one
+    void saveOthers() const;
+    void fillProgramMenu();
+    void tellGdb(); // which programs there are
+    uint32_t firstEntry() const; // of what runs after a reset
+    void followCore(const probe::LiveSampler::Status &status);
+    void followVectors(uint32_t vtor);
+    void identify(const std::vector<QString> &paths, uint32_t address);
+    void setRunning(const QString &path);
+    void showVariables(); // those of shown()
+    const probe::SourceLines *linesOfCore() const;
+    QStringList mismatches(const probe::LiveSampler::Status &status) const;
+    QString askElf(const QString &title);
+    std::optional<uint32_t> m_vtor;
+    bool m_checkPlaces = true; // see which program is there of those in each other's place
+    std::vector<QString> programsWith(uint32_t address) const;
+    QString m_running; // empty: not known
+    uint32_t m_followedPc = 1; // where the core was halted when it was last looked up
+    unsigned m_followedRestarts = 0;
+    int m_differs = 0; // times in a row that GDB was at another place after a reset
+    bool m_outside = false; // it is halted in none of them
+    struct Identify {
+        struct Candidate {
+            QString path;
+            std::vector<probe::Piece> pieces;
+            bool there;
+        };
+        std::vector<Candidate> candidates;
+    };
+    std::shared_ptr<Identify> m_identify;
+    std::future<void> m_identified;
+    std::map<QString, bool> m_inTarget; // of those that are in each other's place, which one is there
+    QComboBox *m_programBox;
+    QMenu *m_openMenu;
+    QAction *m_programAll;
     std::unique_ptr<probe::Rtos> m_rtos; // refers to m_program; null if there is none
     QString m_elfPath;
     std::vector<probe::Variable> m_selected;

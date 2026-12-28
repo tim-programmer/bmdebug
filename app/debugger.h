@@ -29,6 +29,10 @@ public:
     // Starts GDB when `on`, and ends it otherwise. Breakpoints are kept.
     void setEnabled(bool on);
     void setElf(const QString &path);
+    // All the programs GDB should know. The first one is usually that of setElf().
+    void setPrograms(const std::vector<GdbSession::ProgramFile> &programs);
+    // Where definitions are looked up first.
+    void setShownProgram(const QString &elf) { m_shownElf = elf; }
     bool hasBreakpoints() const; // enabled ones
 
     void toggleBreakpoint(const QString &file, int line);
@@ -57,6 +61,7 @@ signals:
 private:
     void setUpEdit(SourceEdit *edit);
     void startGdb();
+    void updateElfTime();
     void showFrames();
     void showLocals();
     void showBreakpoints();
@@ -74,7 +79,8 @@ private:
     QWidget *m_stackPanel, *m_taskBar;
     QLabel *m_taskName;
     BreakpointPanel *m_breaks;
-    QString m_elf;
+    QString m_elf, m_shownElf;
+    std::vector<GdbSession::ProgramFile> m_programs;
     QElapsedTimer m_started;
     bool m_enabled = false, m_filling = false, m_restoring = false;
     std::vector<GdbSession::Breakpoint> m_kept; // survive a restart of GDB

@@ -43,7 +43,7 @@ QString GdbSession::findGdb()
     return {};
 }
 
-void GdbSession::start(const QString &gdb, const QString &elf)
+void GdbSession::start(const QString &gdb, const std::vector<ProgramFile> &programs)
 {
     quit();
     // -nx: somebody's .gdbinit could change how GDB answers.
@@ -52,10 +52,48 @@ void GdbSession::start(const QString &gdb, const QString &elf)
     for (const char *setting : {"mi-async on", "confirm off", "pagination off", "print elements 64",
                                 "backtrace limit 64", "style enabled off", "remotetimeout 5"})
         send(QStringLiteral("-gdb-set ") + QLatin1String(setting));
-    send(QStringLiteral("-file-exec-and-symbols ") + miQuote(elf), [this](const MiRecord &r) {
+    m_programs = programs;
+    for (size_t i = 0; i < programs.size(); i++)
+        addProgram(programs[i].elf, i == 0);
+    listSources();
+}
+
+void GdbSession::addProgram(const QString &elf, bool first)
+{
+    const QString command = first ? QStringLiteral("-file-exec-and-symbols ") + miQuote(elf)
+                                  : QStringLiteral("-interpreter-exec console ") + miQuote(QStringLiteral("add-symbol-file ") + miQuote(elf));
+    send(command, [this](const MiRecord &r) {
         if (r.name == QLatin1String("error"))
             emit message(r.data[QStringLiteral("msg")].toString());
     });
+}
+
+void GdbSession::setPrograms(const std::vector<ProgramFile> &programs)
+{
+    if (programs == m_programs || programs.empty() || m_state == State::Off)
+        return;
+    whileHalted([this, programs] {
+        const auto old = std::exchange(m_programs, programs);
+        const auto among = [](const std::vector<ProgramFile> &all, const ProgramFile &p) {
+            return std::find(all.begin() + 1, all.end(), p) != all.end();
+        };
+        for (size_t i = 1; i < old.size(); i++)
+            if (!among(programs, old[i]))
+                send(QStringLiteral("-interpreter-exec console \"remove-symbol-file -a %1\"").arg(old[i].address));
+        if (old[0] != programs[0])
+            addProgram(programs[0].elf, true);
+        for (size_t i = 1; i < programs.size(); i++)
+            if (!among(old, programs[i]))
+                addProgram(programs[i].elf, false);
+        m_isListed = false;
+        listSources();
+        if (m_state == State::Halted && !m_pausing) // the same place may have a name now
+            refresh();
+    });
+}
+
+void GdbSession::listSources()
+{
     m_taskEnd = 0;
     send(QStringLiteral("-data-evaluate-expression \"(unsigned long)&prvTaskExitError\""), [this](const MiRecord &r) {
         m_taskEnd = r.data[QStringLiteral("value")].toString().toUInt() & ~1u; // 0 if there is none
@@ -397,6 +435,19 @@ void GdbSession::showCore()
     if (m_state != State::Halted || m_task.isEmpty())
         return;
     leaveTask();
+    refresh();
+}
+
+void GdbSession::lookAgain()
+{
+    if (m_state != State::Halted || m_pausing)
+        return;
+    leaveTask();
+    m_reason.clear();
+    m_stopDetail.clear();
+    m_stopNumber = 0;
+    m_faulted = false;
+    send(QStringLiteral("-interpreter-exec console \"maintenance flush register-cache\""));
     refresh();
 }
 

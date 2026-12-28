@@ -355,11 +355,21 @@ ProgramResult programTarget(Memory &memory, RunControl &core, std::span<const Fl
     core.halt();
     const uint32_t vectors = image.segments.front().address;
     core.setEntry(0);
-    if (ram.size() < image.segments.size()) {
+    // What runs first is at the start of the flash. That can be a bootloader.
+    std::vector<uint32_t> tables;
+    for (const Region &r : regions)
+        if (!r.sectors.empty())
+            tables.push_back(r.algorithm->start);
+    if (!tables.empty())
+        tables.push_back(vectors);
+    for (const uint32_t table : tables) {
         try {
-            if (const uint32_t old = memory.read32(vectors + 4); (old & 1) && old != ~0u)
+            const uint32_t stack = memory.read32(table), old = memory.read32(table + 4);
+            if (isRam(stack) && (old & 1) && !isRam(old) && old < 0xE0000000) {
                 core.setEntry(old);
-        } catch (const std::exception &) {
+                break;
+            }
+        } catch (const std::exception &) { // such as if it is erased
             memory.clearErrors();
         }
     }

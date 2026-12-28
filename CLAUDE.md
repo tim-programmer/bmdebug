@@ -21,7 +21,8 @@ Feasibility stage. Milestone steps 1-2 and the MCU-Link baseline are done: see
 A C++ probe library (`probe/`), a command-line sampler (`tools/`) and a first Qt 6
 window with live plots and an FFT view (`app/`) also work: see `README.md`.
 Run control, a source view (driven by a hidden GDB), a built-in GDB server, and connections through a J-Link (untested for lack of
-one) or an external GDB server work too, as do a breakpoints window, explained faults, a table of FreeRTOS tasks and programming flash through CMSIS packs: see
+one) or an external GDB server work too, as do a breakpoints window, explained faults, a table of FreeRTOS tasks,
+programming flash through CMSIS packs and several ELFs at once (bootloaders): see
 `docs/debugging.md` and `README.md`.
 Block capture works through our own format and SEGGER RTT: see `docs/block-capture.md`. The Pico probe work (the
 rest of step 3, and step 4) is on hold as of 2026-12-28. Items marked PROPOSED came out of planning and are not final: confirm before building on them.

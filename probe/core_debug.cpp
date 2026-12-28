@@ -14,7 +14,8 @@ constexpr uint32_t FP_CTRL = 0xE0002000, FP_COMP0 = 0xE0002008;
 constexpr uint32_t DWT_CTRL = 0xE0001000, DWT_COMP0 = 0xE0001020, DWT_MASK0 = 0xE0001024, DWT_FUNCTION0 = 0xE0001028;
 
 constexpr uint32_t kKey = 0xA05F0000, kDebugEn = 1, kHalt = 2, kStep = 4, kMaskInts = 8;
-constexpr uint32_t kRegReady = 1u << 16, kHalted = 1u << 17, kSleep = 1u << 18, kLockup = 1u << 19;
+constexpr uint32_t kRegReady = 1u << 16, kHalted = 1u << 17, kSleep = 1u << 18, kLockup = 1u << 19,
+                   kWasReset = 1u << 25; // reading clears it
 // Those with handlers of their own do not become hard faults, so each class counts.
 constexpr uint32_t kCatchReset = 1, kCatchFaults = 0xFF0, kTrace = 1u << 24;
 constexpr uint32_t kFree = 1; // odd, so never a real address
@@ -25,7 +26,7 @@ using Clock = std::chrono::steady_clock;
 
 CoreDebug::CoreDebug(MemAp &mem) : m_mem(mem)
 {
-    if (m_mem.read32(DHCSR) & kDebugEn)
+    if (m_mem.read32(DHCSR) & kDebugEn) // this also clears the flag of earlier resets
         prepare();
 }
 
@@ -33,9 +34,39 @@ uint32_t CoreDebug::haltFlagAddress() const { return DHCSR; }
 
 void CoreDebug::control(uint32_t bits) { m_mem.write32(DHCSR, kKey | kDebugEn | bits); }
 
+void CoreDebug::noteRestart()
+{
+    m_restarts++;
+    if (!m_prepared)
+        return;
+    // Some resets clear what was set up, and some do not.
+    const uint32_t demcr = m_mem.read32(DEMCR), wanted = kTrace | (m_catching ? kCatchFaults : 0);
+    bool intact = (demcr & wanted) == wanted && (m_mem.read32(FP_CTRL) & 1);
+    for (size_t i = 0; i < m_breakpoints.size() && intact; i++)
+        intact = m_breakpoints[i] == kFree || m_mem.read32(FP_COMP0 + uint32_t(4 * i)) != 0;
+    if (!intact) {
+        m_mem.write32(DEMCR, demcr | wanted);
+        restore();
+    }
+}
+
+bool CoreDebug::recover()
+{
+    try {
+        m_mem.reconnect();
+        m_mem.read32(CPUID);
+        control(state() == State::Halted ? kHalt : 0); // a reset can have ended debugging
+    } catch (const std::exception &) {
+        return false;
+    }
+    return true;
+}
+
 CoreDebug::State CoreDebug::state()
 {
     const uint32_t s = m_mem.read32(DHCSR);
+    if (s & kWasReset)
+        noteRestart();
     return s & kHalted ? State::Halted : s & kLockup ? State::LockedUp : s & kSleep ? State::Sleeping : State::Running;
 }
 
@@ -66,15 +97,37 @@ void CoreDebug::waitHalted(const char *what)
             throw std::runtime_error(std::string("the core did not halt ") + what);
 }
 
+void CoreDebug::catchIt(const char *what)
+{
+    const auto end = Clock::now() + std::chrono::seconds(2);
+    for (;;) {
+        try {
+            control(kHalt);
+            waitHalted(what);
+            return;
+        } catch (const std::exception &) {
+            if (Clock::now() > end)
+                throw;
+        }
+        try {
+            m_mem.reconnect();
+        } catch (const std::exception &) { // not yet
+        }
+    }
+}
+
 void CoreDebug::halt()
 {
     m_stepped = false;
-    if (state() == State::Halted)
-        return;
-    m_mem.write32(DFSR, 0x1F);
+    try {
+        if (state() == State::Halted)
+            return;
+        m_mem.write32(DFSR, 0x1F);
+    } catch (const std::exception &) { // it may be resetting
+        catchIt("on request");
+    }
     m_hit = 0;
-    control(kHalt);
-    waitHalted("on request");
+    catchIt("on request");
 }
 
 // A bkpt instruction in the program would halt the core again and again, so go past it.
@@ -131,6 +184,20 @@ void CoreDebug::resume()
     control(0);
 }
 
+void CoreDebug::restore()
+{
+    const auto breakpoints = m_breakpoints;
+    const auto watchpoints = m_watchpoints;
+    m_prepared = false;
+    prepare();
+    for (uint32_t b : breakpoints)
+        if (b != kFree)
+            setBreakpoint(b);
+    for (const Watch &w : watchpoints)
+        if (w.used)
+            setWatchpoint(w.address, w.size, w.access);
+}
+
 void CoreDebug::reset(bool stop)
 {
     m_resets++;
@@ -163,25 +230,16 @@ void CoreDebug::reset(bool stop)
     if (stop) {
         try {
             waitHalted("after the reset");
-        } catch (const std::exception &) {
-            control(kHalt); // it got away, for instance through a boot ROM that locks debug
-            waitHalted("after the reset");
+        } catch (const std::exception &) { // it got away, for instance through a boot ROM that locks debug
+            catchIt("after the reset");
         }
     }
     m_mem.write32(DEMCR, (m_mem.read32(DEMCR) & ~(kCatchReset | kCatchFaults)) | kTrace |
                              (m_catching ? kCatchFaults : 0));
     m_stepped = false;
     // Some resets clear the comparators too, so write them again.
-    const auto breakpoints = m_breakpoints;
-    const auto watchpoints = m_watchpoints;
-    m_prepared = false;
-    prepare();
-    for (uint32_t b : breakpoints)
-        if (b != kFree)
-            setBreakpoint(b);
-    for (const Watch &w : watchpoints)
-        if (w.used)
-            setWatchpoint(w.address, w.size, w.access);
+    restore();
+    m_mem.read32(DHCSR); // clears the flag, as this reset was ours
     if (guard) {
         clearBreakpoint(m_entry);
         m_mem.write32(DFSR, 2); // it was not one of the user's

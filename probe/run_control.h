@@ -27,6 +27,12 @@ public:
     // reset() can only stop there if it knows where that is. 0 if unknown.
     void setEntry(uint32_t address) { m_entry = address & ~1u; }
     unsigned resets() const { return m_resets; } // how often reset() was used
+    // How often the core was seen to have been reset by something else, such as its own program
+    // or a watchdog. Several in quick succession can count as one.
+    unsigned restarts() const { return m_restarts; }
+    // Tries to reach the core again after an error, since it may only have been out of reach
+    // during a reset. Returns whether that worked, and does not wait.
+    virtual bool recover() { return false; }
 
     // Numbered as in the core's DCRSR: 0-15, 16 xPSR, 17 MSP, 18 PSP, 20 CONTROL to
     // PRIMASK, 33 FPSCR, 64-95 S0-S31. The core must be halted.
@@ -56,10 +62,12 @@ public:
     // A word whose bit 17 tells that the core is halted, to read along with other memory.
     // 0 if there is none, and state() has to be asked.
     virtual uint32_t haltFlagAddress() const { return 0; }
+    // To be called with that word if bit 25 is set in it, which reading it clears.
+    virtual void noteRestart() { }
 
 protected:
     uint32_t m_entry = 0;
-    unsigned m_resets = 0;
+    unsigned m_resets = 0, m_restarts = 0;
 };
 
 } // namespace probe

@@ -131,6 +131,8 @@ void Debugger::setEnabled(bool on)
 
 void Debugger::setElf(const QString &path)
 {
+    m_programs = {{path, 0}};
+    m_shownElf = path;
     if (path != m_elf) {
         m_elf = path;
         m_source->closeAll();
@@ -149,6 +151,25 @@ void Debugger::setElf(const QString &path)
         startGdb();
 }
 
+void Debugger::setPrograms(const std::vector<GdbSession::ProgramFile> &programs)
+{
+    if (programs.empty())
+        return;
+    m_programs = programs;
+    updateElfTime();
+    m_gdb.setPrograms(programs);
+}
+
+void Debugger::updateElfTime()
+{
+    // It is not known which of them a file belongs to, so go by the newest.
+    QDateTime newest;
+    for (const auto &p : m_programs)
+        if (const auto time = QFileInfo(p.elf).lastModified(); !newest.isValid() || time > newest)
+            newest = time;
+    m_source->setElfTime(newest);
+}
+
 void Debugger::startGdb()
 {
     if (m_elf.isEmpty())
@@ -159,9 +180,9 @@ void Debugger::startGdb()
         emit message(tr("Source debugging needs arm-none-eabi-gdb or gdb-multiarch, and neither is installed"));
         return;
     }
-    m_source->setElfTime(QFileInfo(m_elf).lastModified());
+    updateElfTime();
     m_started.start();
-    m_gdb.start(gdb, m_elf);
+    m_gdb.start(gdb, m_programs);
     m_gdb.setPaths(PathMap(PathMap::load(), m_elf));
     m_restoring = true; // so that the list is not saved half full
     for (const auto &b : std::vector(m_kept))
@@ -288,8 +309,23 @@ void Debugger::goToDefinition(const QString &expression, int line)
     std::vector<probe::Definition> all;
     try {
         const QString here = PathMap::tidy(m_gdb.nameInElf(edit->path()));
-        all = probe::findDefinitions(m_elf.toStdString(), expression.toStdString(), line,
-                                     [&](const std::string &file) { return PathMap::tidy(QString::fromStdString(file)) == here; });
+        // The program that this file is part of knows best.
+        QStringList elfs{m_shownElf};
+        for (const auto &p : m_programs)
+            if (!elfs.contains(p.elf))
+                elfs << p.elf;
+        for (const QString &elf : std::as_const(elfs)) {
+            bool part = false;
+            auto found = probe::findDefinitions(elf.toStdString(), expression.toStdString(), line, [&](const std::string &file) {
+                const bool is = PathMap::tidy(QString::fromStdString(file)) == here;
+                part = part || is;
+                return is;
+            });
+            if (!found.empty() && (part || all.empty()))
+                all = std::move(found);
+            if (part && !all.empty())
+                break;
+        }
     } catch (const std::exception &e) {
         emit message(QString::fromLocal8Bit(e.what()));
         return;

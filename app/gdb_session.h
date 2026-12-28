@@ -46,7 +46,15 @@ public:
 
     static QString findGdb(); // empty if there is none that knows ARM
 
-    void start(const QString &gdb, const QString &elf);
+    struct ProgramFile {
+        QString elf;
+        quint32 address = 0; // somewhere in its code
+        bool operator==(const ProgramFile &) const = default;
+    };
+    // Several programs can be in the target. No two of them may be in the same place.
+    void start(const QString &gdb, const std::vector<ProgramFile> &programs);
+    // Changes them without letting go of the target.
+    void setPrograms(const std::vector<ProgramFile> &programs);
     void quit();
     State state() const { return m_state; }
     bool attached() const { return m_state == State::Halted || m_state == State::Running; }
@@ -75,6 +83,8 @@ public:
     // This lasts until the core moves, or showCore().
     void showTask(const QString &name, uint32_t savedStack);
     void showCore();
+    // The halted core has changed without GDB having done that, for instance by a reset.
+    void lookAgain();
     const QString &shownTask() const { return m_task; } // empty for the core itself
     const std::vector<Value> &locals() const { return m_locals; }
     void children(const QString &handle, std::function<void(std::vector<Value>)> then);
@@ -150,6 +160,9 @@ private:
     QStringList m_handles;
     std::vector<Breakpoint> m_breakpoints;
     void findSources();
+    void listSources();
+    void addProgram(const QString &elf, bool first);
+    std::vector<ProgramFile> m_programs;
     void whenListed(std::function<void()> then);
 
     QStringList m_sources, m_listed;

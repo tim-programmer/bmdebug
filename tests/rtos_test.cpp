@@ -386,8 +386,9 @@ try {
     CHECK(tasks["events"].waitingFor == "event group g_events");
     CHECK(tasks["notified"].waitingFor == "notification");
     CHECK(tasks["sleeper"].waitingFor == "delay");
-    CHECK(tasks["sleeper"].ticksLeft && *tasks["sleeper"].ticksLeft <= 5000);
-    CHECK(tasks["sender"].ticksLeft && *tasks["sender"].ticksLeft <= 7000);
+    // The tick count is read some ms before the lists, and a task may start to wait again in between.
+    CHECK(tasks["sleeper"].ticksLeft && *tasks["sleeper"].ticksLeft <= 5000 + 20);
+    CHECK(tasks["sender"].ticksLeft && *tasks["sender"].ticksLeft <= 7000 + 20);
     CHECK(!tasks["receiver"].ticksLeft);
     CHECK(tasks["holder"].priority == 5 && tasks["holder"].basePriority == 2);
     CHECK(tasks["IDLE"].priority == 0);

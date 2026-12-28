@@ -14,8 +14,8 @@ int main(int argc, char **argv)
     QCommandLineParser args;
     args.setApplicationDescription(QStringLiteral("Live plots of Cortex-M variables over CMSIS-DAP."));
     args.addHelpOption();
-    args.addPositionalArgument(QStringLiteral("elf"), QStringLiteral("Firmware ELF. Default: the last one used."),
-                               QStringLiteral("[elf]"));
+    args.addPositionalArgument(QStringLiteral("elf"), QStringLiteral("Firmware ELF, and those of any bootloaders. Default: the last ones used."),
+                               QStringLiteral("[elf...]"));
     args.process(app);
 
     MainWindow window;
@@ -25,6 +25,8 @@ int main(int argc, char **argv)
     window.show();
     const bool opened = !args.positionalArguments().isEmpty() ? window.openElf(args.positionalArguments().first())
                                                               : !last.isEmpty() && window.openElf(last, true);
+    for (const QString &other : args.positionalArguments().mid(1))
+        window.addProgram(other);
     const QString stream = settings.value(QStringLiteral("stream")).toString();
     const QString format = settings.value(QStringLiteral("streamFormat")).toString();
     if (opened && !stream.isEmpty())

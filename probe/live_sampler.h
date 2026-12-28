@@ -27,6 +27,11 @@ public:
         uint32_t codeAddress = 0;
         std::vector<uint32_t> code;
         uint32_t entry = 0; // see RunControl::setEntry()
+        struct Code {
+            uint32_t address = 0;
+            std::vector<uint32_t> words;
+        };
+        std::vector<Code> others; // of more programs, compared in the same way
     };
 
     enum class State { Stopped, Connecting, Running, Failed };
@@ -37,9 +42,12 @@ public:
         RunControl::State core = RunControl::State::Running;
         RunControl::Reason haltReason = RunControl::Reason::None;
         uint32_t pc = 0;       // while halted
+        unsigned restarts = 0; // resets that did not come from here
+        double restartTime = 0; // of the last one, on the time line of the samples
         bool liveReads = true; // false: nothing can be sampled over this connection
         double coreHz = 0;            // 0: no usable cycle counter, so times come from the host
         bool programMismatch = false; // target memory differs from Config::code
+        std::vector<bool> othersMismatch; // the same for Config::others
 
         enum class Stream { Off, Waiting, Measuring, Running, Failed };
         Stream stream = Stream::Off;
@@ -80,7 +88,7 @@ public:
     std::future<void> post(std::function<void(Memory &, RunControl &)> f);
 
     // The target now holds this program, so Status::programMismatch no longer applies.
-    void programLoaded();
+    void programLoaded(bool others = false); // and all the others
 
     // Reads words for display in between samples. They are only read while connected.
     Watcher &watcher() { return m_watcher; }
@@ -96,8 +104,10 @@ private:
     struct Job {
         std::function<void(Memory &, RunControl &)> f;
         std::promise<void> done;
+        bool tried = false;
     };
     void sample(Connection &connection);
+    void sampleUntilError(Connection &connection, TimeLine &time);
     void finish(State state, const std::string &error);
     bool sampleFast(Memory &mem, const VariableList &vars, TimeLine &time, bool prompt);
     void sampleWithStream(Memory &mem, RunControl &core, const VariableList &vars, const std::shared_ptr<const StreamSource> &source,

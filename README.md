@@ -34,6 +34,8 @@ chip maker's CMSIS pack: either one that pyOCD installed (`pyocd pack install mc
   there already.
 - **Stop at main afterwards** is in the button's menu, as is changing the chip.
 - If the ELF was built again since it was opened, it is read again first.
+- With several programs open, only the first is written, unless **Write the other programs too** is
+  ticked in the menu.
 - Press the button again to cancel. The program in flash is then incomplete, and the core stays halted.
 - A program made for RAM is loaded there. It needs no chip or pack, and is gone after a reset.
 - It needs a probe or J-Link, not a GDB server, and no other GDB connected through Serve GDB.
@@ -116,6 +118,17 @@ with the task's call stack and local variables. See `docs/debugging.md`.
 - Tested with V11.3.3 on one core. The timeline needs a kernel for one core. Other kernels are
   not supported yet.
 
+### A bootloader and an application
+
+Open the application's ELF, then choose **Add a bootloader or other program…** in the menu next to
+**Open ELF**, as often as needed. Or on the command line: `build/bmdebug app.elf boot1.elf boot2.elf`.
+The app remembers which belong together.
+
+When the core halts, source, call stack, variables and watch list are those of the program it is
+in. So if the application crashes and the chip restarts into the bootloader, you see where in the
+bootloader it is. The connection survives such resets, and the status bar says when there was one.
+See `docs/debugging.md`.
+
 ### Spectrum (F7)
 
 Shows the amplitude spectrum of one plotted variable, over the last 1,024 to 65,536
@@ -180,6 +193,11 @@ programs in the board's RAM. The first loads its own, and load the PoC program a
 A program of over 250 KB as a fourth argument also tests cancelling:
 
     make -C poc/firmware flash && QT_QPA_PLATFORM=offscreen build/flash_test poc/firmware/build/poc.elf poc/firmware/build/poc-flash.elf /tmp
+
+`stages_test` runs a bootloader and an application that crashes. **It also overwrites the start of the
+board's flash.**
+
+    make -C poc/boot && QT_QPA_PLATFORM=offscreen build/stages_test poc/boot/build /tmp
 
 `link_test` runs the same memory and run control checks over any kind of connection:
 

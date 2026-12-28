@@ -11,6 +11,7 @@
 #include "probe/faults.h"
 #include "probe/jlink.h"
 
+#include <QRegularExpression>
 #include <QPointer>
 #include <QApplication>
 #include <QComboBox>
@@ -68,7 +69,17 @@ MainWindow::MainWindow()
     m_watch = new VariablePanel(VariablePanel::Kind::Watch);
     auto *dock = new QDockWidget(tr("Variables"));
     dock->setObjectName(QStringLiteral("variables"));
-    dock->setWidget(m_variables);
+    m_programBox = new QComboBox;
+    m_programBox->setToolTip(tr("Whose variables are shown. This follows the core when it halts"));
+    m_programBox->hide();
+    connect(m_programBox, &QComboBox::activated, this, [this](int i) { showProgram(m_programBox->itemData(i).toString()); });
+    auto *variablesSide = new QWidget;
+    auto *variablesColumn = new QVBoxLayout(variablesSide);
+    variablesColumn->setContentsMargins(0, 0, 0, 0);
+    variablesColumn->setSpacing(0);
+    variablesColumn->addWidget(m_programBox);
+    variablesColumn->addWidget(m_variables);
+    dock->setWidget(variablesSide);
     addDockWidget(Qt::LeftDockWidgetArea, dock);
     m_watchDock = new QDockWidget(tr("Watch"));
     m_watchDock->setObjectName(QStringLiteral("watch"));
@@ -167,9 +178,9 @@ MainWindow::MainWindow()
     connect(&m_debugger->gdb(), &GdbSession::stateChanged, this, [this] { showStatus(m_sampler.status()); });
     connect(m_debugger, &Debugger::hovered, this, &MainWindow::showValueAt);
     connect(m_debugger, &Debugger::expressionMenu, this, [this](QMenu *menu, const QString &expression) {
-        if (m_program.node(expression.toStdString()))
+        if (shown().node(expression.toStdString()))
             menu->addAction(tr("Watch %1").arg(expression), this, [this, expression] { setWatched(expression, true); });
-        const auto variable = m_program.find(expression.toStdString());
+        const auto variable = shown().find(expression.toStdString());
         if (!variable)
             return;
         const bool on = std::find(m_selected.begin(), m_selected.end(), *variable) == m_selected.end();
@@ -182,13 +193,20 @@ MainWindow::MainWindow()
     auto *bar = addToolBar(tr("Main"));
     bar->setObjectName(QStringLiteral("main"));
     bar->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-    auto *open = bar->addAction(QIcon::fromTheme(QStringLiteral("document-open"),
-                                                 style()->standardIcon(QStyle::SP_DialogOpenButton)), tr("Open ELF…"));
+    auto *open = new QAction(QIcon::fromTheme(QStringLiteral("document-open"), style()->standardIcon(QStyle::SP_DialogOpenButton)), tr("Open ELF…"), this);
+    auto *openButton = new QToolButton;
+    openButton->setDefaultAction(open);
+    openButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    openButton->setPopupMode(QToolButton::MenuButtonPopup);
+    m_openMenu = new QMenu(openButton);
+    m_openMenu->setToolTipsVisible(true);
+    connect(m_openMenu, &QMenu::aboutToShow, this, &MainWindow::fillProgramMenu);
+    openButton->setMenu(m_openMenu);
+    bar->addWidget(openButton);
+    addAction(open);
     open->setShortcut(QKeySequence::Open);
     connect(open, &QAction::triggered, this, [this] {
-        const QString path = QFileDialog::getOpenFileName(this, tr("Open firmware ELF"),
-                                                          QFileInfo(m_elfPath).path(),
-                                                          tr("Firmware (*.elf *.axf *.out);;All files (*)"));
+        const QString path = askElf(tr("Open firmware ELF"));
         if (!path.isEmpty())
             openElf(path);
     });
@@ -218,6 +236,11 @@ MainWindow::MainWindow()
     m_stopAtMain->setCheckable(true);
     m_stopAtMain->setChecked(QSettings().value(QStringLiteral("stopAtMain"), false).toBool());
     connect(m_stopAtMain, &QAction::toggled, this, [](bool on) { QSettings().setValue(QStringLiteral("stopAtMain"), on); });
+    m_programAll = programMenu->addAction(tr("Write the other programs too"));
+    m_programAll->setCheckable(true);
+    m_programAll->setVisible(false);
+    m_programAll->setChecked(QSettings().value(QStringLiteral("programAll"), false).toBool());
+    connect(m_programAll, &QAction::toggled, this, [](bool on) { QSettings().setValue(QStringLiteral("programAll"), on); });
     m_chipAction = programMenu->addAction(QString(), this, [this] { askChip(); });
     connect(programMenu, &QMenu::aboutToShow, this, [this] {
         const auto c = chip();
@@ -430,6 +453,13 @@ MainWindow::~MainWindow()
     }
 }
 
+QString MainWindow::askElf(const QString &title)
+{
+    return QFileDialog::getOpenFileName(this, title, QFileInfo(m_elfPath).path(), tr("Firmware (*.elf *.axf *.out);;All files (*)"));
+}
+
+void MainWindow::setProgramAll(bool on) { m_programAll->setChecked(on); }
+
 bool MainWindow::openElf(const QString &path, bool quiet)
 {
     probe::Program program;
@@ -448,6 +478,8 @@ bool MainWindow::openElf(const QString &path, bool quiet)
         plotted << QString::fromStdString(v.name);
     m_rtos.reset();
     m_tasksAsked = false;
+    m_shown = nullptr;
+    m_others.clear();
     m_program = std::move(program);
     auto rtos = probe::findRtos(m_program);
     m_tasks->clear();
@@ -474,13 +506,18 @@ bool MainWindow::openElf(const QString &path, bool quiet)
     m_slots.clear();
 
     m_debugger->setElf(m_elfPath);
-    const auto saved = [this](const char *name) { return QSettings().value(QLatin1String(name)).toMap().value(m_elfPath).toStringList(); };
-    m_watched = saved("watched");
-    m_hexadecimal = saved("hexadecimal");
-    for (auto *panel : {m_variables, m_watch})
-        panel->setHexadecimal(m_hexadecimal);
-    m_variables->setProgram(&m_program, m_program.variables);
-    fillWatch();
+    QStringList gone;
+    for (const QString &other : QSettings().value(QStringLiteral("programs")).toMap().value(m_elfPath).toStringList()) {
+        try {
+            m_others.push_back(loadOther(other));
+        } catch (const std::exception &) { // it may be back next time
+            gone << other;
+        }
+    }
+    if (!gone.isEmpty())
+        statusBar()->showMessage(tr("Not found: %1").arg(gone.join(QStringLiteral(", "))), 15000);
+    showVariables();
+    programsChanged();
     m_watchDock->setVisible(m_watch->model()->rowCount() > 0);
     const QString stream = m_stream->currentIndex() > 0 ? m_stream->currentText() : QString();
     m_streams = probe::findStreams(m_program);
@@ -504,7 +541,10 @@ bool MainWindow::openElf(const QString &path, bool quiet)
 
 bool MainWindow::setPlotted(const QString &name, bool on)
 {
-    const auto variable = m_program.find(name.toStdString());
+    auto variable = m_program.find(name.toStdString());
+    for (const auto &o : m_others)
+        if (!variable)
+            variable = o->program.find(name.toStdString());
     return variable && select(*variable, on);
 }
 
@@ -690,7 +730,7 @@ bool MainWindow::setWatched(const QString &path, bool on)
 {
     if (!on)
         m_watched.removeAll(path);
-    else if (!m_program.node(path.toStdString()))
+    else if (!shown().node(path.toStdString()))
         return false;
     else if (!m_watched.contains(path))
         m_watched << path;
@@ -705,11 +745,11 @@ void MainWindow::fillWatch()
 {
     std::vector<probe::Node> nodes;
     for (const QString &path : m_watched) // one that a rebuild removed may come back later
-        if (auto node = m_program.node(path.toStdString())) {
+        if (auto node = shown().node(path.toStdString())) {
             node->label = node->path;
             nodes.push_back(std::move(*node));
         }
-    m_watch->setProgram(&m_program, std::move(nodes));
+    m_watch->setProgram(&shown(), std::move(nodes));
     showMarks();
     m_valueTimer.invalidate();
 }
@@ -741,9 +781,9 @@ void MainWindow::saveDisplay()
     for (const auto &[name, list] : {std::pair("watched", &m_watched), std::pair("hexadecimal", &m_hexadecimal)}) {
         auto all = settings.value(QLatin1String(name)).toMap();
         if (list->isEmpty())
-            all.remove(m_elfPath);
+            all.remove(shownProgram());
         else
-            all[m_elfPath] = *list;
+            all[shownProgram()] = *list;
         settings.setValue(QLatin1String(name), all);
     }
 }
@@ -752,11 +792,14 @@ void MainWindow::saveDisplay()
 void MainWindow::updateValues(const probe::LiveSampler::Status &status)
 {
     constexpr int kEveryMs = 200, kTasksEveryMs = 500;
+    constexpr uint32_t kVtor = 0xE000ED08, kDhcsr = 0xE000EDF0;
     const bool live = status.state == State::Running &&
                       (status.liveReads || status.core == probe::RunControl::State::Halted);
     for (auto *panel : {m_variables, m_watch})
         panel->setLive(live);
-    m_tasks->setLive(live);
+    // In a bootloader, the RAM of the kernel's tasks may hold anything.
+    const bool elsewhere = !m_running.isEmpty() && m_running != m_elfPath;
+    m_tasks->setLive(live && !elsewhere);
     if (!live) {
         m_fault.clear();
         return;
@@ -767,13 +810,20 @@ void MainWindow::updateValues(const probe::LiveSampler::Status &status)
             panel->showValues(*snapshot);
         const auto faults = probe::readFaults(*snapshot);
         m_fault = faults && probe::inFaultHandler(*faults) ? QString::fromStdString(probe::describeFault(*faults)) : QString();
+        // Not every reset breaks the connection. Reading the flag has cleared it, so pass it on.
+        uint8_t debug[4];
+        if (snapshot->read(kDhcsr, 4, debug) == probe::Snapshot::Result::Ok && (debug[3] & 2))
+            request([](probe::RunControl &c) { c.noteRestart(); });
+        uint8_t vtor[4];
+        if (status.core != probe::RunControl::State::Halted && snapshot->read(kVtor, 4, vtor) == probe::Snapshot::Result::Ok)
+            followVectors(uint32_t(vtor[0] | vtor[1] << 8 | vtor[2] << 16) | uint32_t(vtor[3]) << 24);
         if (m_rtos && m_tasksAsked) {
             m_rtos->update(*snapshot);
             m_tasks->show(*m_rtos);
         }
     }
     // Tasks are found by way of others, over a few rounds.
-    const bool showTasks = m_rtos && m_tasks->isVisible();
+    const bool showTasks = m_rtos && m_tasks->isVisible() && !elsewhere;
     const bool searching = showTasks && m_rtos->started() && !m_rtos->complete();
     if (watcher.busy() || (m_valueTimer.isValid() && m_valueTimer.elapsed() < (searching ? kEveryMs / 4 : kEveryMs)))
         return;
@@ -781,6 +831,9 @@ void MainWindow::updateValues(const probe::LiveSampler::Status &status)
     for (auto *panel : {m_variables, m_watch})
         panel->addWords(words);
     probe::addFaultWords(words);
+    words.push_back(kDhcsr);
+    if (!m_others.empty())
+        words.push_back(kVtor);
     // Tasks take many more words, so ask for them less often.
     m_tasksAsked = showTasks && (searching || !m_tasksTimer.isValid() || m_tasksTimer.elapsed() >= kTasksEveryMs);
     if (m_tasksAsked) {
@@ -895,7 +948,9 @@ void MainWindow::start()
     }
     config.codeAddress = m_program.codeAddress;
     config.code = m_program.code;
-    config.entry = m_entry;
+    config.entry = firstEntry();
+    for (const auto &o : m_others)
+        config.others.push_back({o->program.codeAddress, o->program.code});
     m_history.clear();
     m_taskHistory.clear();
     m_streamHistory.clear();
@@ -1063,9 +1118,15 @@ QString MainWindow::haltText(const probe::LiveSampler::Status &status)
     if (m_placePc != status.pc) {
         m_placePc = status.pc;
         m_place = QStringLiteral("0x%1").arg(status.pc, 8, 16, QLatin1Char('0'));
-        if (const auto at = m_lines ? m_lines->find(status.pc) : probe::SourceLines::Place(); at.line > 0)
+        const auto *lines = m_outside ? nullptr : linesOfCore();
+        if (const auto at = lines ? lines->find(status.pc) : probe::SourceLines::Place(); at.line > 0)
             m_place = QStringLiteral("%1 (%2:%3)").arg(at.function.empty() ? m_place : QString::fromStdString(at.function),
                                                        PathMap::fileName(QString::fromStdString(at.file))).arg(at.line);
+        if (m_outside)
+            m_place = m_others.empty() ? tr("%1, which is not in %2. Is it a bootloader? Add its ELF next to Open ELF").arg(m_place, nameOf(m_elfPath))
+                                       : tr("%1, which is in none of the programs").arg(m_place);
+        else if (!m_others.empty() && !m_running.isEmpty())
+            m_place = tr("%1 in %2").arg(m_place, nameOf(m_running));
     }
     if (m_debugger->gdb().state() == GdbSession::State::Halted) { // it knows why it stopped the core
         const QString &reason = m_debugger->gdb().stopReason(), &detail = m_debugger->gdb().stopDetail();
@@ -1131,6 +1192,7 @@ void MainWindow::tick()
         m_ownGdb.reset();
         m_debugger->gdb().disconnected();
     }
+    followCore(status);
     if (m_hover && m_hover())
         m_hover = {};
     checkProgramming();
@@ -1150,15 +1212,15 @@ void MainWindow::tick()
 
 std::optional<probe::Node> MainWindow::globalNamed(const std::string &expression) const
 {
-    if (auto node = m_program.node(expression))
+    if (auto node = shown().node(expression))
         return node;
     // A static variable in a function has that in its name. Only if there is no doubt about it.
     const std::string base = expression.substr(0, expression.find_first_of(".[")), ending = "::" + base;
     const probe::Node *found = nullptr;
-    for (const auto &v : m_program.variables)
+    for (const auto &v : shown().variables)
         if (v.path.ends_with(ending) && std::exchange(found, &v))
             return std::nullopt;
-    return found ? m_program.node(found->path + expression.substr(base.size())) : std::nullopt;
+    return found ? shown().node(found->path + expression.substr(base.size())) : std::nullopt;
 }
 
 void MainWindow::showValueAt(SourceEdit *edit, const QString &expression, const QPoint &pos)
@@ -1168,9 +1230,12 @@ void MainWindow::showValueAt(SourceEdit *edit, const QString &expression, const 
             QToolTip::showText(pos, QStringLiteral("%1 = %2").arg(expression, value.left(500)) + (type.isEmpty() ? QString() : QLatin1Char('\n') + type), edit);
     };
     const auto node = globalNamed(expression.toStdString());
-    const auto typeOf = [this](const probe::Node &n) { return QString::fromStdString(m_program.types[size_t(n.type)].name); };
+    const auto typeOf = [this](const probe::Node &n) { return QString::fromStdString(shown().types[size_t(n.type)].name); };
     auto &gdb = m_debugger->gdb();
-    if (gdb.state() == GdbSession::State::Halted) { // it knows local variables too
+    // GDB knows local variables too, but of several programs it may take the wrong one's globals.
+    const QString base = expression.section(QRegularExpression(QStringLiteral("[^\\w]")), 0, 0);
+    const bool local = std::any_of(gdb.locals().begin(), gdb.locals().end(), [&](const auto &v) { return v.name == base; });
+    if (gdb.state() == GdbSession::State::Halted && (m_others.empty() || local || !node)) {
         QString type = node ? typeOf(*node) : QString();
         for (const auto &v : gdb.locals())
             if (v.name == expression)
@@ -1184,12 +1249,12 @@ void MainWindow::showValueAt(SourceEdit *edit, const QString &expression, const 
         return;
     // A struct or array shows what is directly in it.
     std::vector<probe::Node> parts{*node};
-    const uint32_t count = m_program.childCount(*node), shown = std::min(count, 12u);
-    for (uint32_t i = 0; i < shown; i++)
-        parts.push_back(m_program.child(*node, i));
+    const uint32_t count = shown().childCount(*node), most = std::min(count, 12u);
+    for (uint32_t i = 0; i < most; i++)
+        parts.push_back(shown().child(*node, i));
     std::vector<uint32_t> words;
     for (const auto &p : parts)
-        probe::addWords(m_program, p, 0, words);
+        probe::addWords(shown(), p, 0, words);
     std::sort(words.begin(), words.end());
     words.erase(std::unique(words.begin(), words.end()), words.end());
     if (words.size() > 256)
@@ -1221,7 +1286,7 @@ void MainWindow::showValueAt(SourceEdit *edit, const QString &expression, const 
         }
         const probe::Snapshot snapshot(words, result->values, result->ok);
         const auto text = [&](const probe::Node &n) {
-            const auto v = probe::formatValue(m_program, n, snapshot, hex);
+            const auto v = probe::formatValue(shown(), n, snapshot, hex);
             return v.state == probe::Formatted::State::Unreadable ? tr("unreadable") : v.state == probe::Formatted::State::Inactive ? QStringLiteral("–")
                    : v.text.empty() ? QStringLiteral("{…}") : QString::fromStdString(v.text);
         };
@@ -1230,7 +1295,7 @@ void MainWindow::showValueAt(SourceEdit *edit, const QString &expression, const 
             all += QStringLiteral("\n    %1 = %2").arg(QString::fromStdString(parts[i].label), text(parts[i]));
         if (count > parts.size() - 1)
             all += tr("\n    … and %L1 more").arg(count - (parts.size() - 1));
-        show(all, type);
+        show(all, m_others.empty() ? type : QStringLiteral("%1  ·  %2").arg(type, nameOf(shownProgram())));
         return true;
     };
 }
@@ -1286,10 +1351,24 @@ void MainWindow::program()
     // It may have been built again since.
     if (QFileInfo(m_elfPath).lastModified() != m_elfTime && !openElf(m_elfPath))
         return;
+    for (const QString &path : programs().mid(1))
+        if (const auto it = std::find_if(m_others.begin(), m_others.end(), [&](const auto &o) { return o->path == path; });
+            QFileInfo(path).lastModified() != (*it)->time && !addProgram(path) && m_programAll->isChecked())
+            return;
     m_programError.clear();
     auto p = std::make_shared<Programming>();
     try {
         p->image = probe::readImage(m_elfPath.toStdString());
+        p->all = m_programAll->isChecked() && !m_others.empty();
+        if (p->all)
+            for (const auto &o : m_others) {
+                auto more = probe::readImage(o->path.toStdString());
+                for (const auto &a : more.segments)
+                    for (const auto &b : p->image.segments)
+                        if (a.address < b.address + b.data.size() && b.address < a.address + a.data.size())
+                            throw std::runtime_error(tr("%1 is for the same place as another program. Remove one of them first").arg(nameOf(o->path)).toLocal8Bit().toStdString());
+                p->image.segments.insert(p->image.segments.end(), std::make_move_iterator(more.segments.begin()), std::make_move_iterator(more.segments.end()));
+            }
         const auto inRam = [](const probe::Segment &s) { return s.address >= 0x20000000 && s.address < 0x40000000; };
         if (!std::all_of(p->image.segments.begin(), p->image.segments.end(), inRam)) {
             // Another program is probably for the same chip, but that is worth a question.
@@ -1298,6 +1377,7 @@ void MainWindow::program()
             if (!c)
                 return;
             p->algorithms = flashAlgorithms(*c);
+            p->image.entry = firstEntry();
         }
     } catch (const std::exception &e) {
         m_programError = QString::fromLocal8Bit(e.what());
@@ -1343,7 +1423,8 @@ void MainWindow::checkProgramming()
     const auto p = std::exchange(m_programming, {});
     try {
         m_programmed.get();
-        m_sampler.programLoaded();
+        m_sampler.programLoaded(p->all);
+        m_checkPlaces = true;
         statusBar()->showMessage(p->algorithms.empty() ? tr("Loaded %L1 bytes into RAM").arg(p->result.bytes)
                                  : p->result.written ? tr("Programmed and checked %L1 bytes. %2 of %3 sectors had changed")
                                                            .arg(p->result.bytes).arg(p->result.written).arg(p->result.sectors)
@@ -1405,6 +1486,8 @@ void MainWindow::showStatus(const probe::LiveSampler::Status &status)
                              .arg(status.coreHz > 0 ? tr("target clock %1 MHz").arg(status.coreHz / 1e6, 0, 'f', 2)
                                                     : tr("no steady cycle counter, times are approximate")) +
                          streamText(status));
+        if (!halted && !m_others.empty() && !m_running.isEmpty())
+            m_state->setText(m_state->text() + QStringLiteral("  ·  ") + tr("in %1").arg(nameOf(m_running)));
         if (halted)
             m_state->setText(QStringLiteral("%1  ·  %2").arg(QString::fromStdString(status.connection), haltText(status)));
         else if (!status.liveReads)
@@ -1428,8 +1511,14 @@ void MainWindow::showStatus(const probe::LiveSampler::Status &status)
         warnings << tr("⚠ No debug info: types are guessed, so floats show as integers");
     if (!status.liveReads)
         warnings << tr("⚠ This GDB server cannot read memory while the core runs, so there are no live plots");
-    if (status.programMismatch && !m_programming)
-        warnings << tr("⚠ The target is not running this ELF, so values may be wrong");
+    if (const auto wrong = mismatches(status); !wrong.isEmpty() && !m_programming)
+        warnings << (m_others.empty() ? tr("⚠ The target is not running this ELF, so values may be wrong")
+                                      : tr("⚠ The target does not hold this version of %1").arg(wrong.join(QStringLiteral(", "))));
+    if (running && !m_programming && !m_running.isEmpty() && m_running != shownProgram())
+        warnings << tr("⚠ The core is in %1, so the values of %2 may be left over or overwritten").arg(nameOf(m_running), nameOf(shownProgram()));
+    if (status.restarts && !m_programming)
+        warnings << (status.restarts == 1 ? tr("⚠ The target was reset at %1 s, but not from here").arg(status.restartTime, 0, 'f', 1)
+                                          : tr("⚠ The target was reset %L1 times, but not from here. Last at %2 s").arg(status.restarts).arg(status.restartTime, 0, 'f', 1));
     if (status.streamOverrun)
         warnings << tr("⚠ RTT buffer full: the firmware is probably dropping data");
     if (running && !halted && status.core == probe::RunControl::State::LockedUp)

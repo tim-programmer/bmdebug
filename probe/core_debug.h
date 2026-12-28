@@ -32,6 +32,8 @@ public:
     void catchFaults(bool on) override;
     void detach() override;
     uint32_t haltFlagAddress() const override;
+    void noteRestart() override;
+    bool recover() override;
 
 private:
     struct Watch {
@@ -40,9 +42,13 @@ private:
         bool used;
     };
     void control(uint32_t bits);
+    // Halts a core that may be out of reach for moments, such as one that resets itself
+    // again and again while its boot ROM shuts the debugger out.
+    void catchIt(const char *what);
     bool skipBkpt();
     void waitHalted(const char *what);
     void prepare();
+    void restore(); // writes all comparators again
     void clearAll();
 
     MemAp &m_mem;

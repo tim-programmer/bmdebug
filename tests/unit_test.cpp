@@ -9,6 +9,7 @@
 #include "probe/definitions.h"
 #include "probe/flash.h"
 #include "probe/rsp.h"
+#include "probe/stages.h"
 #include "probe/rtos.h"
 #include "probe/saved_context.h"
 #include "probe/stream.h"
@@ -919,6 +920,47 @@ private slots:
             QCOMPARE(look(none, "second"), "");
         QVERIFY_THROWS_EXCEPTION(std::runtime_error, probe::findDefinitions("/nowhere", "a", 1, [](const auto &) { return true; }));
         QVERIFY(probe::findDefinitions(TEST_DATA "/pack/kinds.zip", "a", 1, [](const auto &) { return true; }).empty());
+    }
+
+    void tellsProgramsApart()
+    {
+        using probe::Program;
+        Program boot, app, other, inRam;
+        boot.segments = {{0x10000000, 0x400, false}, {0x20000000, 0x100, true}};
+        app.segments = {{0x10010000, 0x1000, false}, {0x20000000, 0x800, true}};
+        other.segments = {{0x10010000, 0x800, false}, {0x20000000, 0x900, true}};
+        inRam.segments = {{0x20000200, 0x100, false}};
+        const Program *all[] = {&boot, &app, &other, &inRam};
+        using List = std::vector<size_t>;
+        QCOMPARE(probe::programsAt(all, 0x10000000), List{0});
+        QCOMPARE(probe::programsAt(all, 0x100003FF), List{0});
+        QCOMPARE(probe::programsAt(all, 0x10000400), List{});
+        QCOMPARE(probe::programsAt(all, 0x10010010), (List{1, 2}));
+        QCOMPARE(probe::programsAt(all, 0x10010900), List{1});
+        QCOMPARE(probe::programsAt(all, 0x20000210), List{3}); // code goes before data
+        QCOMPARE(probe::programsAt(all, 0x20000010), (List{0, 1, 2}));
+        QCOMPARE(probe::programsAt({}, 0), List{});
+        QVERIFY(probe::overlap(app, other) && probe::overlap(other, app) && !probe::overlap(boot, app));
+
+        // Pieces of a real one, and memory that has them, or not quite.
+        FakeChip chip;
+        chip.a.start = 0x08000000;
+        const std::string elf = TEST_DATA "/definitions/dwarf5.elf";
+        const auto pieces = probe::piecesOf(elf, 0x10040);
+        QVERIFY(!pieces.empty() && pieces[0].address == 0x10000);
+        QVERIFY(std::any_of(pieces.begin(), pieces.end(), [](const auto &p) { return p.address <= 0x10040 && 0x10040 < p.address + p.data.size(); }));
+        QVERIFY(!probe::holds(chip, pieces)); // there is no memory at that address
+        auto moved = pieces;
+        for (auto &p : moved)
+            p.address += 0x08000000 - 0x10000;
+        QVERIFY(!probe::holds(chip, moved));
+        for (const auto &p : moved)
+            std::copy(p.data.begin(), p.data.end(), chip.flash.begin() + (p.address - 0x08000000));
+        QVERIFY(probe::holds(chip, moved));
+        chip.flash[moved.back().address - 0x08000000] ^= 1;
+        QVERIFY(!probe::holds(chip, moved));
+        QVERIFY(!probe::holds(chip, {}));
+        QVERIFY(probe::piecesOf("/nowhere", 0).empty() && probe::piecesOf(TEST_DATA "/pack/kinds.zip", 0).empty());
     }
 
     void readZipFiles()
