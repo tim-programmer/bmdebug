@@ -276,8 +276,8 @@ int main(int argc, char **argv)
     CHECK(w.setPlotted("g_sine", false));
     QMenu menu;
     emit d.expressionMenu(&menu, "g_motor.phase");
-    CHECK(menu.actions().size() == 2);
-    menu.actions().value(0)->trigger();
+    CHECK(menu.actions().size() == 3 && menu.actions()[0]->text() == "Watch g_motor.phase");
+    menu.actions().value(1)->trigger();
     CHECK(w.history().variables().size() == 2 && w.history().variables()[1].name == "g_motor.phase");
 
     // A new session remembers the breakpoints.

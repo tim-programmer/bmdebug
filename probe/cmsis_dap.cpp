@@ -195,6 +195,10 @@ namespace {
 
 struct Stream {
     const std::function<bool(std::span<const uint8_t>)> &onResponse;
+    const std::function<bool(Bytes &)> &replace;
+    Bytes &usual;
+    size_t packetSize;
+    std::vector<Bytes> others; // one per slot, as it has to last until it is sent
     std::vector<libusb_transfer *> in, out;
     int active = 0;
     bool stopping = false, cancelled = false;
@@ -216,6 +220,14 @@ struct Stream {
     // The reply slot goes first so the probe never waits for somewhere to put an answer.
     void submitPair(size_t slot)
     {
+        if (replace) {
+            const bool other = replace(others[slot]);
+            Bytes &request = other ? others[slot] : usual;
+            if (request.empty() || request.size() > packetSize)
+                throw std::logic_error("CMSIS-DAP request does not fit in a packet");
+            out[slot]->buffer = request.data();
+            out[slot]->length = static_cast<int>(request.size());
+        }
         submit(in[slot]);
         submit(out[slot]);
     }
@@ -261,7 +273,8 @@ struct Stream {
 } // namespace
 
 void CmsisDap::stream(std::span<const uint8_t> request, size_t depth,
-                      const std::function<bool(std::span<const uint8_t>)> &onResponse)
+                      const std::function<bool(std::span<const uint8_t>)> &onResponse,
+                      const std::function<bool(Bytes &)> &replace)
 {
     if (request.empty() || request.size() > d->packetSize)
         throw std::logic_error("CMSIS-DAP request does not fit in a packet");
@@ -270,7 +283,7 @@ void CmsisDap::stream(std::span<const uint8_t> request, size_t depth,
     Bytes tx(request.begin(), request.end());
     const size_t rxSize = std::max<size_t>(d->packetSize, 512);
     std::vector<Bytes> rx(depth, Bytes(rxSize));
-    Stream s{onResponse, {}, {}, 0, false, false, nullptr};
+    Stream s{onResponse, replace, tx, d->packetSize, std::vector<Bytes>(depth), {}, {}, 0, false, false, nullptr};
     for (size_t i = 0; i < depth; i++) {
         for (auto *list : {&s.in, &s.out}) {
             libusb_transfer *t = libusb_alloc_transfer(0);

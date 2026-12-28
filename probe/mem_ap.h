@@ -26,7 +26,8 @@ public:
     void write32(uint32_t addr, uint32_t value) override;
     std::vector<uint32_t> batch(std::span<const Op> ops) override;
     void repeat(std::span<const uint32_t> addrs,
-                const std::function<bool(std::span<const uint32_t>)> &onSamples, bool prompt = false) override;
+                const std::function<bool(std::span<const uint32_t>)> &onSamples, bool prompt = false,
+                Errands *errands = nullptr) override;
 
     // A prebuilt packet that reads the same words `samples` times over.
     struct ReadPlan {

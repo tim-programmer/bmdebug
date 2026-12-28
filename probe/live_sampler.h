@@ -3,6 +3,7 @@
 #include "probe/connection.h"
 #include "probe/stream.h"
 #include "probe/variables.h"
+#include "probe/watcher.h"
 
 #include <condition_variable>
 #include <deque>
@@ -77,6 +78,9 @@ public:
     // The same without waiting.
     std::future<void> post(std::function<void(Memory &, RunControl &)> f);
 
+    // Reads words for display in between samples. They are only read while connected.
+    Watcher &watcher() { return m_watcher; }
+
     // Hands over what has arrived since the last call.
     std::vector<Batch> poll();
     std::vector<Batch> pollStream(); // one "variable" per channel, on the same time line
@@ -96,6 +100,7 @@ private:
                           StreamReader &reader, TimeLine &time);
     void queue(std::vector<Batch> &batches, const VariableList &vars, const std::vector<double> &rows);
 
+    Watcher m_watcher;
     mutable std::mutex m_mutex;
     std::condition_variable m_wake;
     std::thread m_thread;

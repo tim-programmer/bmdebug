@@ -19,7 +19,8 @@ public:
 
     std::vector<uint32_t> batch(std::span<const Op> ops) override;
     void repeat(std::span<const uint32_t> addrs,
-                const std::function<bool(std::span<const uint32_t>)> &onSamples, bool prompt = false) override;
+                const std::function<bool(std::span<const uint32_t>)> &onSamples, bool prompt = false,
+                Errands *errands = nullptr) override;
     Bytes readBytes(uint32_t addr, uint32_t size) override;
     void writeBytes(uint32_t addr, std::span<const uint8_t> data) override;
     void write32(uint32_t addr, uint32_t value) override;

@@ -63,6 +63,22 @@ volatile point_t g_points[4];     /* x = index, y = g_counter % 100 + index */
 volatile float g_history[256];    /* the last 256 values of g_sine */
 volatile uint8_t g_grid[2][3];    /* row * 10 + column */
 
+/* For testing how values are shown and edited. Only the host changes these. */
+typedef enum { MODE_OFF, MODE_SLOW, MODE_FAST = 5, MODE_NEGATIVE = -1 } mode_e;
+typedef struct {
+    mode_e mode;
+    _Bool on;
+    char letter;
+    char name[12];
+    const char *text;
+    double precise;
+    int64_t big;
+    uint16_t half[2];
+    struct { unsigned a : 5; signed b : 6; unsigned c : 21; } bits;
+} values_t;
+__attribute__((used)) volatile values_t g_values = {
+    MODE_FAST, 1, 'A', "board", "pointed \"at\"", 0.1, -5000000000, {1, 2}, {3, -4, 5}};
+
 /* 48 kHz stereo, by the core's clock: 24 frames every 5 ticks. Left is a 1 kHz sine of
  * amplitude 20000, right the low 16 bits of the frame number. */
 #define BLOCK 24

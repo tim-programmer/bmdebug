@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <deque>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -104,21 +106,28 @@ Bytes MemAp::readBytes(uint32_t addr, uint32_t size)
 
 void MemAp::writeBytes(uint32_t addr, std::span<const uint8_t> data)
 {
-    const auto single = [&](uint8_t byte) { // each byte travels on the lane its address selects
-        writeReg(AP_CSW, kCsw & ~7u);
+    // One or two bytes, which travel on the lanes that their address selects.
+    const auto single = [&](uint32_t n) {
+        writeReg(AP_CSW, (kCsw & ~7u) | (n - 1));
         try {
-            write32(addr, uint32_t(byte) << (8 * (addr & 3)));
+            Bytes request{kTransfer, 0, 3, AP_TAR};
+            put32(request, addr);
+            request.push_back(AP_DRW);
+            put32(request, uint32_t(data[0] | (n > 1 ? data[1] << 8 : 0)) << (8 * (addr & 3)));
+            request.push_back(DP_CTRL_STAT | kRead);
+            checkTransfer(m_dap.command(request), 3, 1);
         } catch (...) {
             clearErrors();
             writeReg(AP_CSW, kCsw);
             throw;
         }
         writeReg(AP_CSW, kCsw);
-        addr++;
-        data = data.subspan(1);
+        addr += n;
+        data = data.subspan(n);
     };
-    while (!data.empty() && (addr & 3))
-        single(data[0]);
+    const auto edge = [&] { single(data.size() >= 2 && !(addr & 1) ? 2 : 1); };
+    while (!data.empty() && ((addr & 3) || data.size() < 4))
+        edge();
     std::vector<Op> ops;
     for (; data.size() >= 4; addr += 4, data = data.subspan(4))
         ops.push_back({addr, 1, true, get32(data.data())});
@@ -127,7 +136,7 @@ void MemAp::writeBytes(uint32_t addr, std::span<const uint8_t> data)
         readReg(DP_CTRL_STAT); // surfaces a fault in the last write
     }
     while (!data.empty())
-        single(data[0]);
+        edge();
 }
 
 MemAp::~MemAp()
@@ -229,16 +238,58 @@ std::vector<uint32_t> MemAp::batch(std::span<const Op> ops)
 }
 
 void MemAp::repeat(std::span<const uint32_t> addrs,
-                   const std::function<bool(std::span<const uint32_t>)> &onSamples, bool prompt)
+                   const std::function<bool(std::span<const uint32_t>)> &onSamples, bool prompt, Errands *errands)
 {
+    constexpr int kEvery = 2; // packets per errand, at least
     const size_t transfers = 2 * addrs.size(); // at most, per sample
     const ReadPlan p = plan(addrs, prompt ? std::max<size_t>(1, 60 / transfers) : 0, true);
+    const size_t limit = std::min(std::max<size_t>(2, 2 * addrs.size()), (m_dap.packetSize() - 4) / 6);
     std::vector<uint32_t> raw;
+    std::deque<std::optional<ReadPlan>> sent; // for each packet on its way, the errand if it is one
+    int since = 0;
+    bool failed = false;
+    std::function<bool(Bytes &)> replace;
+    if (errands)
+        replace = [&](Bytes &request) {
+            sent.emplace_back();
+            if (++since < kEvery)
+                return false;
+            const auto words = errands->next(limit);
+            if (words.empty())
+                return false;
+            sent.back() = plan(words, 1, true);
+            request = sent.back()->request;
+            since = 0;
+            return true;
+        };
     m_dap.stream(p.request, prompt ? 2 : m_dap.packetCount(), [&](std::span<const uint8_t> response) {
         raw.clear();
+        std::optional<ReadPlan> errand;
+        if (!sent.empty()) {
+            errand = std::move(sent.front());
+            sent.pop_front();
+        }
+        if (failed) // so do all that follow, until the error is cleared
+            return false;
+        if (errand) {
+            try {
+                decode(*errand, response, raw);
+            } catch (const std::exception &) {
+                failed = true;
+                return false;
+            }
+            errands->done(raw);
+            return true;
+        }
         decode(p, response, raw);
         return onSamples(raw);
-    });
+    }, replace);
+    if (failed) {
+        clearErrors(); // throws if it is the connection that failed
+        errands->failed();
+    } else if (errands) {
+        errands->dropped(); // if any were left
+    }
 }
 
 MemAp::ReadPlan MemAp::plan(std::span<const uint32_t> addrs, size_t maxSamples, bool merge) const

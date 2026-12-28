@@ -19,9 +19,7 @@ class QComboBox;
 class QDockWidget;
 class QLabel;
 class QLineEdit;
-class QTreeView;
-class VariableFilter;
-class VariableModel;
+class VariablePanel;
 
 class MainWindow : public QMainWindow {
     Q_OBJECT
@@ -57,6 +55,10 @@ public:
     const History &history() const { return m_history; }
     const History &streamHistory() const { return m_streamHistory; }
     probe::LiveSampler::Status status() const { return m_sampler.status(); }
+    VariablePanel *variables() const { return m_variables; }
+    VariablePanel *watch() const { return m_watch; }
+    // Adds a variable, or a part of one, to the watch list or takes it off again.
+    bool setWatched(const QString &path, bool on);
     PlotWidget *plot() const { return m_plot; }
     SpectrumWidget *spectrum() const { return m_spectrum; }
     double sampleRate() const { return m_rate; }
@@ -74,7 +76,11 @@ private:
     void setStreamChannels(const std::vector<probe::Variable> &channels);
     int freeSlot() const;
     void askExport(bool visibleOnly);
-    void filterChanged(const QString &text);
+    void setHexadecimal(const QString &path, bool on);
+    void fillWatch();
+    void saveDisplay();
+    void updateValues(const probe::LiveSampler::Status &status);
+    void writeValue(const probe::Edit &edit);
     void showStatus(const probe::LiveSampler::Status &status);
     void showEndpoint();
     // Hands run control to the source debugger's GDB, which halts the core for a moment.
@@ -102,9 +108,10 @@ private:
 
     Debugger *m_debugger;
     std::vector<QDockWidget *> m_sourceDocks;
-    VariableModel *m_model;
-    VariableFilter *m_filter;
-    QTreeView *m_tree;
+    VariablePanel *m_variables, *m_watch;
+    QDockWidget *m_watchDock;
+    QStringList m_watched, m_hexadecimal; // paths
+    QElapsedTimer m_valueTimer;
     PlotWidget *m_plot;
     SpectrumWidget *m_spectrum;
     QAction *m_run, *m_pause, *m_exportView, *m_exportAll;

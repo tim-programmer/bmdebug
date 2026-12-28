@@ -24,12 +24,25 @@ public:
     // everything that was read.
     virtual std::vector<uint32_t> batch(std::span<const Op> ops) = 0;
 
+    // Other words to read in between the samples of repeat().
+    class Errands {
+    public:
+        virtual ~Errands() = default;
+        // The next few words, at most `limit`, or none. May be called again before the
+        // outcome is known. Outcomes come in the same order.
+        virtual std::vector<uint32_t> next(size_t limit) = 0;
+        virtual void done(std::span<const uint32_t> values) = 0;
+        virtual void failed() = 0;  // one of the words cannot be read; later ones were not
+        virtual void dropped() = 0; // whatever has no outcome yet was not read
+    };
+
     // Reads the same words over and over, as fast as the connection allows. `onSamples`
     // gets one or more whole samples at a time, and returns false to stop. With `prompt` it
-    // stops within about a millisecond where possible, at some cost in speed.
+    // stops within about a millisecond where possible, at some cost in speed. Errands are
+    // kept so short that samples stay nearly evenly spaced. If one fails, this returns early.
     virtual void repeat(std::span<const uint32_t> addrs,
                         const std::function<bool(std::span<const uint32_t>)> &onSamples,
-                        bool prompt = false) = 0;
+                        bool prompt = false, Errands *errands = nullptr) = 0;
 
     // Any address and length. Reads may fetch whole words around what was asked for.
     virtual Bytes readBytes(uint32_t addr, uint32_t size) = 0;

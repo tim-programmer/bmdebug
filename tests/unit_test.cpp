@@ -4,7 +4,9 @@
 #include "app/spectrum.h"
 #include "probe/rsp.h"
 #include "probe/stream.h"
+#include "probe/values.h"
 #include "probe/variables.h"
+#include "probe/watcher.h"
 
 #include <QBuffer>
 #include <QElapsedTimer>
@@ -50,6 +52,188 @@ private slots:
         QCOMPARE(p.find("ab")->address, 0x200u);
         for (const char *bad : {"", "a", "a[4].x", "a[1]", "a[1].z", "a[1", "a[].x", "a[1].x.y", "d", "odd", "abc"})
             QVERIFY2(!p.find(bad), bad);
+    }
+
+    void values()
+    {
+        using probe::TypeInfo;
+        using Kind = TypeInfo::Kind;
+        using Encoding = TypeInfo::Encoding;
+        const auto number = [](const char *name, uint32_t size, Type type, Encoding e) {
+            TypeInfo t;
+            t.kind = size == 8 ? Kind::Wide : Kind::Scalar;
+            t.name = name;
+            t.size = size;
+            t.scalar = type;
+            t.encoding = e;
+            return t;
+        };
+        probe::Program p;
+        p.types = {number("i16", 2, Type::I16, Encoding::Signed), number("double", 8, Type::U32, Encoding::Float),
+                   number("float", 4, Type::F32, Encoding::Float), number("bool", 1, Type::U8, Encoding::Bool),
+                   number("char", 1, Type::U8, Encoding::Char), number("mode", 1, Type::I8, Encoding::Signed),
+                   number("u32", 4, Type::U32, Encoding::Unsigned), number("i64", 8, Type::U32, Encoding::Signed),
+                   number("char *", 4, Type::U32, Encoding::Pointer)};
+        p.types[5].enumerators = {{"OFF", 0}, {"FAST", 2}, {"BAD", -1}};
+        p.types[8].text = TypeInfo::Text::Terminated;
+        p.segments = {{0x1000, 0x100, true}, {0x2000, 0x20, false}};
+        TypeInfo rust; // enum E { None, Some(u32) }, and one without a value for its last case
+        rust.kind = Kind::Struct;
+        rust.size = 8;
+        TypeInfo some = rust, none = rust;
+        some.members = {{"__0", 4, 6, 0, 0}};
+        rust.members = {{"None", 0, 9, 0, 0, 0}, {"Some", 0, 10, 0, 0, 1}};
+        rust.variants = {{"None", 0}, {"Some", {}}};
+        rust.tagSize = 4;
+        p.types.insert(p.types.end(), {none, some, rust});
+
+        std::vector<uint32_t> words, memory(0x1020 / 4);
+        const auto poke = [&](uint32_t address, const auto &v) {
+            std::memcpy(reinterpret_cast<uint8_t *>(memory.data()) + address - 0x1000, &v, sizeof v);
+        };
+        for (uint32_t i = 0; i < memory.size(); i++)
+            words.push_back(0x1000 + 4 * i);
+        const auto show = [&](const probe::Node &n, bool hex = false) {
+            const auto f = formatValue(p, n, {words, memory, std::vector<bool>(words.size(), true)}, hex);
+            return f.state == probe::Formatted::State::Ok ? f.text : f.state == probe::Formatted::State::Inactive ? "inactive" : "none";
+        };
+        const auto edit = [&](const probe::Node &n, const char *text) -> std::string {
+            try {
+                const auto e = parseValue(p, n, text);
+                auto *b = reinterpret_cast<uint8_t *>(memory.data()) + e.address - 0x1000;
+                for (size_t i = 0; i < e.data.size(); i++)
+                    b[i] = uint8_t((b[i] & ~e.mask[i]) | (e.data[i] & e.mask[i]));
+                return show(n);
+            } catch (const std::invalid_argument &) {
+                return "refused";
+            }
+        };
+        const probe::Node i16{"a", "a", 0x1002, 0}, f64{"d", "d", 0x1008, 1}, f32{"f", "f", 0x1010, 2}, on{"b", "b", 0x1015, 3},
+            c{"c", "c", 0x1016, 4}, mode{"m", "m", 0x1017, 5}, i64{"w", "w", 0x1018, 7}, bits{"s", "s", 0x1021, 0, 3, 6},
+            text{"t", "t", 0x1024, 8}, e{"e", "e", 0x1030, 11}, constant{"k", "k", 0x2004, 0};
+        QCOMPARE(edit(i16, "-300"), "-300");
+        QCOMPARE(show(i16, true), "0xfed4");
+        QCOMPARE(edit(i16, " 0xFFFF "), "-1");
+        QCOMPARE(edit(i16, "-32768"), "-32768");
+        QCOMPARE(memory[0], 0x80000000u); // its neighbour is as it was
+        QCOMPARE(edit(f64, "0.1"), "0.1");
+        QCOMPARE(edit(f32, "0.1"), "0.1");
+        QCOMPARE(edit(f32, "-1e3"), "-1000");
+        QCOMPARE(edit(f32, "nan"), "nan");
+        QCOMPARE(edit(on, "true"), "true");
+        QCOMPARE(edit(on, "0"), "false");
+        QCOMPARE(edit(c, "'A'"), "65 'A'");
+        QCOMPARE(edit(c, "66 'B'"), "66 'B'");
+        QCOMPARE(edit(c, "10"), "10");
+        QCOMPARE(edit(mode, "FAST"), "FAST (2)");
+        QCOMPARE(show(mode, true), "FAST (0x02)");
+        QCOMPARE(edit(mode, "BAD (-1)"), "BAD (-1)");
+        QCOMPARE(edit(mode, "7"), "7");
+        QCOMPARE(edit(i64, "-9223372036854775808"), "-9223372036854775808");
+        QCOMPARE(edit(i64, "9223372036854775807"), "9223372036854775807");
+        poke(0x1020, uint32_t(0xFFFFFFFF));
+        QCOMPARE(edit(bits, "5"), "5");
+        QCOMPARE(memory[8], (0xFFFFFFFFu & ~(0x3Fu << 11)) | 5u << 11);
+        QCOMPARE(edit(bits, "-32"), "-32");
+        for (const auto &[n, bad] : {std::pair(i16, "32768"), {i16, "-32769"}, {i16, "0x10000"}, {i16, ""}, {i16, "1.5"}, {i16, "-"},
+                                     {i16, "0x"}, {i16, "1 2"}, {i16, "0x-1"}, {f32, "1e39"}, {f32, "x"}, {f32, ""}, {on, "2x"}, {mode, "FASTER"},
+                                     {i64, "9223372036854775808"}, {bits, "32"}, {c, "-129"}, {e, "1"}})
+            QVERIFY2(edit(n, bad) == "refused", bad);
+        QVERIFY(isEditable(p, i16) && !isEditable(p, constant) && !isEditable(p, e));
+
+        // A string takes a second look, and a stray pointer is not followed.
+        poke(0x1024, uint32_t(0x1040));
+        poke(0x1040, "hi\n\"x\"");
+        QCOMPARE(show(text), "0x00001040 \"hi\\n\\\"x\\\"\"");
+        poke(0x1024, uint32_t(0x40000000));
+        QCOMPARE(show(text), "0x40000000");
+        std::vector<uint32_t> asked;
+        addWords(p, text, 0x40000000, asked);
+        QCOMPARE(asked, std::vector<uint32_t>{0x1024});
+        addWords(p, text, 0x10F8, asked); // no further than the program goes
+        QCOMPARE(asked.back(), 0x10FCu);
+
+        poke(0x1034, uint32_t(9));
+        QCOMPARE(show(e), "None");
+        QCOMPARE(show(p.child(p.child(e, 1), 0)), "inactive");
+        poke(0x1030, uint32_t(3));
+        QCOMPARE(show(e), "Some(9)");
+        QCOMPARE(show(p.child(p.child(e, 1), 0)), "9");
+        QCOMPARE(show(p.child(e, 0)), "inactive");
+    }
+
+    void rustTypes()
+    {
+        using State = probe::Formatted::State;
+        const auto p = probe::readProgram(TEST_DATA "/rust.elf");
+        // Shows the node as if memory held `words` from the variable's start.
+        const auto show = [&](const char *variable, const char *part, std::vector<uint32_t> values) -> std::string {
+            const auto root = p.node(variable), n = p.node(std::string(variable) + part);
+            if (!root || !n)
+                return "missing";
+            std::vector<uint32_t> words;
+            for (size_t i = 0; i < values.size(); i++)
+                words.push_back((root->address & ~3u) + uint32_t(4 * i));
+            const std::vector<bool> ok(values.size(), true);
+            const auto f = formatValue(p, *n, {words, std::move(values), ok}, false);
+            return f.state == State::Ok ? f.text : f.state == State::Inactive ? "inactive" : "none";
+        };
+        QCOMPARE(show("rust::TARGET", "", {0, 7}), "None");
+        QCOMPARE(show("rust::TARGET", "", {1, 7}), "Some(7)");
+        QCOMPARE(show("rust::TARGET", ".Some.__0", {1, 7}), "7");
+        QCOMPARE(show("rust::TARGET", ".Some.__0", {0, 7}), "inactive");
+        const auto state = p.node("rust::STATE");
+        QVERIFY(state && p.types[size_t(state->type)].variants.size() == 3);
+        QVERIFY(p.find("rust::drive::MOTOR.gains.kp") && p.find("rust::STATE.Running.rpm"));
+        const auto mode = p.node("rust::MODE");
+        QVERIFY(mode);
+        QCOMPARE(probe::choices(p, *mode), (std::vector<std::string>{"Off", "Slow", "Fast"}));
+    }
+
+    void watching()
+    {
+        // Reads that include 0x108 fail.
+        probe::Watcher w;
+        w.request({0x10C, 0x100, 0x104, 0x108, 0x100, 0x200});
+        w.request({0x300}); // busy, so this does nothing
+        int asked = 0;
+        for (;;) {
+            const auto words = w.next(3);
+            if (words.empty())
+                break;
+            QVERIFY(++asked < 10);
+            if (asked == 1) {
+                w.dropped(); // asks again
+            } else if (std::find(words.begin(), words.end(), 0x108u) != words.end()) {
+                w.failed();
+            } else {
+                w.done(words); // each word holds its own address
+            }
+        }
+        const auto s = w.take();
+        QVERIFY(s && !w.busy() && !w.take());
+        using Result = probe::Snapshot::Result;
+        uint32_t v[2] = {};
+        auto *out = reinterpret_cast<uint8_t *>(v);
+        QVERIFY(s->read(0x100, 8, out) == Result::Ok && v[0] == 0x100 && v[1] == 0x104);
+        QVERIFY(s->read(0x10C, 4, out) == Result::Ok && v[0] == 0x10C);
+        QVERIFY(s->read(0x10A, 1, out) == Result::Failed && s->read(0x104, 8, out) == Result::Failed);
+        QVERIFY(s->read(0x10C, 8, out) == Result::Missing && s->read(0x204, 4, out) == Result::Missing);
+        // A late reply to a round that was given up must not count for the next.
+        w.request({0x100});
+        QCOMPARE(w.next(4).size(), size_t(1));
+        w.clear();
+        w.request({0x200, 0x300, 0x400, 0x500});
+        QCOMPARE(w.next(1), std::vector<uint32_t>{0x200});
+        QCOMPARE(w.next(1), std::vector<uint32_t>{0x300}); // before the first has arrived
+        w.done(std::vector<uint32_t>{1});
+        w.done(std::vector<uint32_t>{2});
+        w.failed(); // 0x300, so nothing after it was read either
+        QCOMPARE(w.next(4), (std::vector<uint32_t>{0x400, 0x500}));
+        w.done(std::vector<uint32_t>{4, 5});
+        const auto late = w.take();
+        QVERIFY(late && late->read(0x200, 4, out) == Result::Ok && v[0] == 2);
+        QVERIFY(late->read(0x300, 4, out) == Result::Failed && late->read(0x400, 4, out) == Result::Ok && v[0] == 4);
     }
 
     // Records f(t) with the timing the MCU-Link really has: 28 samples 83 us apart, then

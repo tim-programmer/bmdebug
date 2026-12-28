@@ -158,6 +158,42 @@ static void check(Connection &c, const Program &p, const SourceLines &lines)
             std::printf("      %.0f samples/s\n", double(samples) / since(start));
             CHECK(samples > 10 && backwards == 0);
         }
+        {
+            // The same, with other words read in between, one of which cannot be.
+            const uint32_t addresses[] = {0xE0001004, counter};
+            Watcher watcher;
+            size_t samples = 0, rounds = 0, wrong = 0, bad = 0, returns = 0;
+            uint32_t last = 0;
+            const auto start = Clock::now();
+            while (since(start) < 0.7) {
+                m.repeat(addresses, [&](std::span<const uint32_t> w) {
+                    for (size_t i = 1; i < w.size(); i += 2, samples++) {
+                        wrong += w[i] < last;
+                        last = w[i];
+                    }
+                    if (const auto s = watcher.take()) {
+                        uint32_t words[8];
+                        rounds++;
+                        wrong += s->read(p.codeAddress, 32, reinterpret_cast<uint8_t *>(words)) != Snapshot::Result::Ok ||
+                                 std::memcmp(words, p.code.data(), 32) != 0;
+                        bad += s->read(0x70000000, 4, reinterpret_cast<uint8_t *>(words)) == Snapshot::Result::Failed;
+                    }
+                    if (!watcher.busy()) {
+                        std::vector<uint32_t> want;
+                        for (uint32_t i = 0; i < 8; i++)
+                            want.push_back(p.codeAddress + 4 * i);
+                        if (rounds % 2)
+                            want.push_back(0x70000000);
+                        watcher.request(want);
+                    }
+                    return since(start) < 0.7;
+                }, false, &watcher);
+                returns++;
+            }
+            std::printf("      %.0f samples/s with %zu rounds in between, %zu of them with a bad address\n",
+                        double(samples) / since(start), rounds, bad);
+            CHECK(rounds > 1 && wrong == 0 && returns < rounds + 3);
+        }
         // OpenOCD hides failed reads unless told not to.
         if (!throws([&] { m.read32(0x70000000); }))
             std::printf("      reading a bad address gives no error here\n");

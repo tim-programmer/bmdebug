@@ -75,6 +75,7 @@ void LiveSampler::start(Config config)
         m_streamBatches.clear();
         m_queued = 0;
     }
+    m_watcher.clear();
     m_thread = std::thread([this, c = std::move(config)] { run(c); });
 }
 
@@ -294,6 +295,7 @@ void LiveSampler::sample(Connection &connection)
                 m_status.pc = pc;
             }
             halted = true;
+            m_watcher.finish(mem);
             continue;
         }
         if (std::exchange(halted, false)) {
@@ -337,6 +339,8 @@ void LiveSampler::sample(Connection &connection)
             sampleWithStream(mem, core, vars, source, *reader, time);
         } else if (!vars->empty()) {
             standstill = sampleFast(mem, vars, time, time.host() - lastJob < 0.5);
+        } else {
+            m_watcher.finish(mem);
         }
     }
 }
@@ -405,7 +409,7 @@ bool LiveSampler::sampleFast(Memory &mem, const VariableList &vars, TimeLine &ti
         // Without a cycle counter, go and look for a halt now and then.
         return !m_stop && m_variables == vars && !m_stream && m_jobs.empty() && !standstill &&
                ((base && !prompt) || arrival - began < 0.1);
-    }, prompt);
+    }, prompt, &m_watcher);
     return standstill;
 }
 
@@ -473,7 +477,12 @@ void LiveSampler::sampleWithStream(Memory &mem, RunControl &core, const Variable
             bytes += r.bytes;
         const size_t polls = vars->empty() ? 0 : std::max<size_t>(8, (bytes + 127) / 128);
         const size_t piece = polls ? std::max<size_t>(4, (bytes / polls + 4) & ~size_t(3)) : 1024;
-        struct Piece { size_t skip, bytes; }; // within the words read
+        // Errands go in between too, a few words at a time, for the same reason.
+        constexpr size_t kEvery = 4;
+        const size_t errand = polls ? std::max(2 * (base + words.addresses.size()), piece / 4) : 64;
+        const std::vector<uint32_t> watched = m_watcher.next(errand * std::max<size_t>(1, polls / kEvery));
+        size_t asked = 0;
+        struct Piece { size_t skip, bytes, watched; }; // within the words read
         std::vector<Piece> pieces;
         size_t range = 0, done = 0;
         for (size_t i = 0; i < polls || range < ranges.size(); i++) {
@@ -493,7 +502,15 @@ void LiveSampler::sampleWithStream(Memory &mem, RunControl &core, const Variable
                     done = 0;
                 }
             }
-            pieces.push_back({skip, n});
+            const size_t extra = i % kEvery == kEvery - 1 || !polls ? std::min(errand, watched.size() - asked) : 0;
+            for (size_t k = 0; k < extra; k++)
+                ops.push_back({watched[asked++]});
+            pieces.push_back({skip, n, extra});
+        }
+        if (asked < watched.size()) { // there were no pieces
+            pieces.push_back({0, 0, watched.size() - asked});
+            while (asked < watched.size())
+                ops.push_back({watched[asked++]});
         }
         if (reader.isOpen()) {
             if (base)
@@ -505,15 +522,29 @@ void LiveSampler::sampleWithStream(Memory &mem, RunControl &core, const Variable
             ops.push_back({haltFlag});
 
         const double began = time.host();
-        const std::vector<uint32_t> raw = mem.batch(ops);
+        std::vector<uint32_t> raw;
+        try {
+            raw = mem.batch(ops);
+        } catch (const std::exception &) {
+            if (watched.empty())
+                throw;
+            mem.clearErrors();
+            mem.read32(CPUID); // throws if it is the connection that failed
+            m_watcher.failed();
+            continue;
+        }
         if (haltFlag ? (raw.back() & 1u << 17) != 0 : core.state() == RunControl::State::Halted) // halted, so this round's times mean nothing
+        {
+            m_watcher.dropped();
             return;
+        }
         const double ended = time.host();
 
         // Take it apart again.
         rows.clear();
         streamRows.clear();
         data.clear();
+        std::vector<uint32_t> seen;
         const uint32_t *p = raw.data();
         for (size_t i = 0; i < pieces.size(); i++) {
             if (i < polls) {
@@ -531,7 +562,11 @@ void LiveSampler::sampleWithStream(Memory &mem, RunControl &core, const Variable
                 data.insert(data.end(), b, b + pieces[i].bytes);
                 p += (pieces[i].skip + pieces[i].bytes + 3) / 4;
             }
+            seen.insert(seen.end(), p, p + pieces[i].watched);
+            p += pieces[i].watched;
         }
+        if (!watched.empty())
+            m_watcher.done(seen);
         if (reader.isOpen()) {
             const double t = base ? time.at(*p++) : ended;
             reader.finish(data, p, t, streamRows);

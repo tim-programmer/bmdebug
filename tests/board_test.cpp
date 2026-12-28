@@ -4,6 +4,7 @@
 #include "app/plot_widget.h"
 #include "app/spectrum_widget.h"
 #include "app/variable_model.h"
+#include "app/variable_panel.h"
 
 #include "probe/cmsis_dap.h"
 
@@ -258,9 +259,9 @@ int main(int argc, char **argv)
     dock->hide();
 
     // The tree: search opens structs, and long arrays load in groups when opened.
-    auto *tree = w.findChild<QTreeView *>();
+    auto *tree = w.variables()->tree();
     auto *filter = w.findChild<QLineEdit *>();
-    auto *model = w.findChild<VariableModel *>();
+    auto *model = w.variables()->model();
     filter->setText("gains.k");
     CHECK(tree->model()->rowCount() == 1);
     CHECK(tree->isExpanded(tree->model()->index(0, 0)));

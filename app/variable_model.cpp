@@ -1,7 +1,10 @@
 #include "app/variable_model.h"
 
+#include <QGuiApplication>
+#include <QPalette>
 #include <QPixmap>
 #include <algorithm>
+#include <stdexcept>
 #include <utility>
 
 namespace {
@@ -15,19 +18,21 @@ QString VariableModel::key(const probe::Variable &v)
     return QString::fromStdString(v.name) + QLatin1Char('@') + QString::number(v.address, 16);
 }
 
-void VariableModel::setProgram(const probe::Program *program)
+void VariableModel::setProgram(const probe::Program *program, std::vector<probe::Node> nodes)
 {
     clear();
     m_entries.clear();
     m_items.clear();
     m_marked.clear();
     m_program = program;
-    setHorizontalHeaderLabels({tr("Name"), tr("Type"), tr("Address")});
+    setHorizontalHeaderLabels({tr("Name"), tr("Value"), tr("Type"), tr("Address")});
     disconnect(this, &QStandardItemModel::itemChanged, this, &VariableModel::changed);
     connect(this, &QStandardItemModel::itemChanged, this, &VariableModel::changed);
 
-    for (const auto &node : program->variables)
-        add(invisibleRootItem(), {node, 0, program->childCount(node), false, false});
+    for (auto &node : nodes) {
+        const uint32_t count = program->childCount(node);
+        add(invisibleRootItem(), {std::move(node), 0, count, false, false});
+    }
 
     // Breadth first, so that one huge nested type cannot use up the whole allowance.
     std::vector<QStandardItem *> queue;
@@ -102,6 +107,7 @@ void VariableModel::add(QStandardItem *parent, Entry e)
     QString typeText = e.group ? QString() : QString::fromStdString(type.name);
     if (e.node.bitSize)
         typeText += QStringLiteral(" : %1").arg(e.node.bitSize);
+    auto *value = new QStandardItem;
     auto *kind = new QStandardItem(typeText);
     const uint32_t offset = e.group ? e.first * m_program->types[size_t(type.element)].size : 0;
     auto *address = new QStandardItem(QStringLiteral("0x%1").arg(e.node.address + offset, 8, 16, QLatin1Char('0')));
@@ -112,16 +118,22 @@ void VariableModel::add(QStandardItem *parent, Entry e)
     kind->setToolTip(typeText);
     if (variable) {
         name->setCheckable(true);
-        m_items.insert(key(*variable), name);
         if (const auto it = m_marked.constFind(key(*variable)); it != m_marked.constEnd())
             mark(name, *it);
-    } else if (e.count == 0) {
-        for (auto *item : {name, kind, address})
+    } else if (e.count == 0 && type.kind == probe::TypeInfo::Kind::Unsupported) {
+        for (auto *item : {name, value, kind, address})
             item->setEnabled(false);
-        name->setToolTip(tr("%1: cannot be read with a single 32-bit access").arg(path));
+    } else if (e.count == 0) {
+        name->setToolTip(tr("%1: cannot be plotted, as it takes more than a single 32-bit access").arg(path));
     }
+    if (e.count == 0)
+        m_items.insert(key({e.node.path, e.node.address}), name);
+    for (auto *item : {name, kind, address})
+        item->setEditable(false);
+    value->setEditable(!e.group && probe::isEditable(*m_program, e.node));
+    e.value = value;
     m_entries.push_back(std::move(e));
-    parent->appendRow({name, kind, address});
+    parent->appendRow({name, value, kind, address});
 }
 
 void VariableModel::mark(QStandardItem *item, const QColor &color)
@@ -180,8 +192,91 @@ QList<QPersistentModelIndex> VariableModel::ancestorsOfMatches(const QString &te
     return result;
 }
 
+void VariableModel::setHexadecimal(const QStringList &paths)
+{
+    m_hex = QSet<QString>(paths.begin(), paths.end());
+}
+
+bool VariableModel::isHexadecimal(QString path) const
+{
+    while (!m_hex.isEmpty() && !path.isEmpty()) {
+        if (m_hex.contains(path))
+            return true;
+        path.truncate(std::max({qsizetype(0), path.lastIndexOf(QLatin1Char('.')), path.lastIndexOf(QLatin1Char('['))}));
+    }
+    return false;
+}
+
+void VariableModel::setLive(bool live)
+{
+    m_live = live;
+}
+
+void VariableModel::addWords(const std::vector<int> &entries, std::vector<uint32_t> &words) const
+{
+    for (const int i : entries)
+        if (const Entry &e = m_entries[size_t(i)]; !e.group)
+            probe::addWords(*m_program, e.node, e.text, words);
+}
+
+void VariableModel::showValues(const std::vector<int> &entries, const probe::Snapshot &snapshot)
+{
+    using State = probe::Formatted::State;
+    for (const int i : entries) {
+        Entry &e = m_entries[size_t(i)];
+        if (e.group)
+            continue;
+        const auto v = probe::formatValue(*m_program, e.node, snapshot, isHexadecimal(QString::fromStdString(e.node.path)));
+        if (v.state == State::Missing) // it has only just come into view
+            continue;
+        e.text = v.textAddress;
+        const QString text = v.state == State::Unreadable ? tr("unreadable")
+                             : v.state == State::Inactive ? QStringLiteral("–") : QString::fromStdString(v.text);
+        if (e.value->text() != text) {
+            e.value->setText(text);
+            e.value->setToolTip(text);
+        }
+    }
+}
+
+QVariant VariableModel::data(const QModelIndex &index, int role) const
+{
+    if (role == Qt::ForegroundRole && index.column() == Value && !m_live)
+        return QGuiApplication::palette().brush(QPalette::Disabled, QPalette::Text);
+    if (role == ChoicesRole && index.isValid()) {
+        QStringList names;
+        for (const auto &name : probe::choices(*m_program, entry(index)->node))
+            names << QString::fromStdString(name);
+        return names;
+    }
+    return QStandardItemModel::data(index, role);
+}
+
+Qt::ItemFlags VariableModel::flags(const QModelIndex &index) const
+{
+    const auto flags = QStandardItemModel::flags(index);
+    return m_live ? flags : flags & ~Qt::ItemIsEditable;
+}
+
+bool VariableModel::setData(const QModelIndex &index, const QVariant &value, int role)
+{
+    if (role != Qt::EditRole || index.column() != Value)
+        return QStandardItemModel::setData(index, value, role);
+    if (!(flags(index) & Qt::ItemIsEditable))
+        return false;
+    try {
+        emit edited(probe::parseValue(*m_program, entry(index)->node, value.toString().toStdString()));
+        return true;
+    } catch (const std::invalid_argument &e) {
+        emit message(QString::fromStdString(e.what()));
+        return false;
+    }
+}
+
 bool VariableFilter::lessThan(const QModelIndex &a, const QModelIndex &b) const
 {
+    if (a.column() == VariableModel::Value) // rows must not jump about while values change
+        return a.row() < b.row();
     if (a.parent().isValid())
         return sortOrder() == Qt::AscendingOrder ? a.row() < b.row() : a.row() > b.row();
     return QSortFilterProxyModel::lessThan(a, b);

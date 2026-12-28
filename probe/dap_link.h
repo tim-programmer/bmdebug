@@ -28,11 +28,14 @@ public:
     }
     // Sends `request` over and over with `depth` packets in flight. `onResponse` gets each
     // response in order and returns false to stop; packets already in flight are still
-    // delivered, and its result is then ignored.
+    // delivered, and its result is then ignored. `replace`, if any, is asked once for each
+    // packet sent, in order, and can fill in another request to send instead.
     virtual void stream(std::span<const uint8_t> request, size_t /*depth*/,
-                        const std::function<bool(std::span<const uint8_t>)> &onResponse)
+                        const std::function<bool(std::span<const uint8_t>)> &onResponse,
+                        const std::function<bool(Bytes &)> &replace = {})
     {
-        while (onResponse(command(request))) { }
+        Bytes other;
+        while (onResponse(command(replace && replace(other) ? std::span<const uint8_t>(other) : request))) { }
     }
 
     // For commands that answer with a single DAP_OK status byte.

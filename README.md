@@ -29,10 +29,29 @@ reset, run `livepoll.py` again (setup is in `poc/README.md`). `build/sampler --h
 lists the options.
 
 Structs, unions, bit-fields and arrays open up in the tree, and the filter also finds
-members (`gains.kp`). Values that one 32-bit read cannot fetch, such as 64-bit ones, are
-greyed out. Members are read one after another while the core runs, so values in one
+members (`gains.kp`). Members are read one after another while the core runs, so values in one
 sample can be a few microseconds apart. The filter does not look inside arrays of more
 than 32 elements until you open them.
+
+### Values
+
+While connected, the tree shows the values of the rows in view, about four times a second.
+The core does not stop for this, and it costs next to no sampling speed.
+
+- **Change a value:** double-click it (or F2). Numbers can be decimal, `0x…` or `0b…`, and
+  enums and booleans offer their names. Constants cannot be changed. While the core runs, the
+  firmware may overwrite the new value at once.
+- **Bit-fields** are read, changed and written back. If the firmware changes a neighbouring
+  bit in between, that change is lost, so halt the core first if that matters.
+- **Watch list:** right-click a variable, or a name in the source, and choose Watch. The list
+  is kept for each ELF. Delete takes an entry off.
+- **Hexadecimal** in the same menu applies to everything inside a struct or array too.
+- 64-bit numbers and `double` are shown but cannot be plotted. They take two reads, so on a
+  running core the halves may not belong together.
+- Strings show their first 64 characters. A pointer is only followed into memory that the
+  program itself occupies, because reading a peripheral can have side effects.
+- Rust enums show the active case, such as `Some(7)`, and a dash in the others. Zig works too,
+  though its tagged unions show as payload and tag. Without debug info for globals there are only names and sizes.
 
 ### Debugging
 
@@ -72,7 +91,7 @@ held (Ctrl+Shift+S): `time_s`, then one column per plotted variable. Integers an
 read back exactly. A stream goes to a second file ending in `-stream`, because its samples
 have their own times. A cell is empty where a variable was not being sampled yet.
 
-Not supported yet: following pointers, 64-bit values, enum names, choosing a sample rate or between
+Not supported yet: following pointers to structs, plotting 64-bit values, choosing a sample rate or between
 several probes.
 
 ## Tests
@@ -82,6 +101,11 @@ several probes.
 
 The second one drives the window against the board, which must be running the PoC
 program. `OTHER.elf` is any different firmware, to test the wrong-program warning.
+
+`value_test` shows and changes values in the window. Load the program again before it, as it
+changes `g_values`:
+
+    QT_QPA_PLATFORM=offscreen build/value_test poc/firmware/build/poc.elf /tmp
 
 `debug_test` drives the source debugger in the window:
 

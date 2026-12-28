@@ -1,0 +1,51 @@
+// A tree of variables with their values, which can be edited.
+#pragma once
+#include "probe/values.h"
+#include "probe/variables.h"
+
+#include <QColor>
+#include <QWidget>
+#include <vector>
+
+class QTreeView;
+class VariableFilter;
+class VariableModel;
+
+class VariablePanel : public QWidget {
+    Q_OBJECT
+public:
+    // The watch list keeps its order and has no filter box.
+    enum class Kind { All, Watch };
+    explicit VariablePanel(Kind kind, QWidget *parent = nullptr);
+
+    // `program` must outlive its use here.
+    void setProgram(const probe::Program *program, std::vector<probe::Node> nodes);
+    void setMarked(const std::vector<probe::Variable> &variables, const std::vector<QColor> &colors);
+    void setHexadecimal(const QStringList &paths);
+    // Whether values can be read and written now. If not, the last ones are shown in grey.
+    void setLive(bool live);
+
+    // The words behind the values now in view.
+    void addWords(std::vector<uint32_t> &words) const;
+    void showValues(const probe::Snapshot &snapshot);
+
+    VariableModel *model() const { return m_model; }
+    QTreeView *tree() const { return m_tree; }
+
+signals:
+    void toggled(const probe::Variable &variable, bool on); // to be plotted
+    void edited(const probe::Edit &edit);
+    void message(const QString &text);
+    void watchRequested(const QString &path, bool on);
+    void hexadecimalRequested(const QString &path, bool on);
+
+private:
+    std::vector<int> visible() const; // entries of the model
+    void filterChanged(const QString &text);
+    void showMenu(const QPoint &pos);
+
+    Kind m_kind;
+    VariableModel *m_model;
+    VariableFilter *m_filter;
+    QTreeView *m_tree;
+};

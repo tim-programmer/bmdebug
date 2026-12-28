@@ -4,6 +4,7 @@
 #include "app/plot_widget.h"
 #include "app/spectrum_widget.h"
 #include "app/variable_model.h"
+#include "app/variable_panel.h"
 #include "probe/jlink.h"
 
 #include <QApplication>
@@ -31,7 +32,7 @@
 #include <algorithm>
 
 using State = probe::LiveSampler::State;
-static constexpr int kLayout = 3; // raise this when toolbars or docks are added, or old settings misplace them
+static constexpr int kLayout = 4; // raise this when toolbars or docks are added, or old settings misplace them
 
 static QString spanText(double s)
 {
@@ -57,33 +58,26 @@ MainWindow::MainWindow()
     setWindowTitle(QStringLiteral("bmdebug"));
 
     // Variables dock.
-    m_model = new VariableModel(this);
-    m_filter = new VariableFilter(this);
-    m_filter->setFilterRole(VariableModel::PathRole);
-    m_filter->setRecursiveFilteringEnabled(true);
-    m_filter->setSourceModel(m_model);
-    m_filter->setFilterCaseSensitivity(Qt::CaseInsensitive);
-    auto *search = new QLineEdit;
-    search->setPlaceholderText(tr("Filter, e.g. gains.kp"));
-    search->setClearButtonEnabled(true);
-    m_tree = new QTreeView;
-    m_tree->setModel(m_filter);
-    m_tree->setUniformRowHeights(true);
-    m_tree->setSortingEnabled(true);
-    m_tree->sortByColumn(0, Qt::AscendingOrder);
-    m_tree->setEditTriggers(QAbstractItemView::NoEditTriggers);
-    auto *panel = new QWidget;
-    auto *layout = new QVBoxLayout(panel);
-    layout->setContentsMargins(4, 4, 4, 4);
-    layout->addWidget(search);
-    layout->addWidget(m_tree);
+    m_variables = new VariablePanel(VariablePanel::Kind::All);
+    m_watch = new VariablePanel(VariablePanel::Kind::Watch);
     auto *dock = new QDockWidget(tr("Variables"));
     dock->setObjectName(QStringLiteral("variables"));
-    dock->setWidget(panel);
+    dock->setWidget(m_variables);
     addDockWidget(Qt::LeftDockWidgetArea, dock);
-    resizeDocks({dock}, {300}, Qt::Horizontal);
-    connect(search, &QLineEdit::textChanged, this, &MainWindow::filterChanged);
-    connect(m_model, &VariableModel::toggled, this, &MainWindow::select);
+    m_watchDock = new QDockWidget(tr("Watch"));
+    m_watchDock->setObjectName(QStringLiteral("watch"));
+    m_watchDock->setWidget(m_watch);
+    addDockWidget(Qt::LeftDockWidgetArea, m_watchDock);
+    m_watchDock->hide();
+    resizeDocks({dock, m_watchDock}, {420, 200}, Qt::Vertical);
+    resizeDocks({dock}, {340}, Qt::Horizontal);
+    for (auto *panel : {m_variables, m_watch}) {
+        connect(panel, &VariablePanel::toggled, this, &MainWindow::select);
+        connect(panel, &VariablePanel::edited, this, &MainWindow::writeValue);
+        connect(panel, &VariablePanel::message, this, [this](const QString &text) { statusBar()->showMessage(text, 8000); });
+        connect(panel, &VariablePanel::watchRequested, this, &MainWindow::setWatched);
+        connect(panel, &VariablePanel::hexadecimalRequested, this, &MainWindow::setHexadecimal);
+    }
 
     m_plot = new PlotWidget({&m_history, &m_streamHistory});
     setCentralWidget(m_plot);
@@ -132,6 +126,8 @@ MainWindow::MainWindow()
     });
     connect(&m_debugger->gdb(), &GdbSession::stateChanged, this, [this] { showStatus(m_sampler.status()); });
     connect(m_debugger, &Debugger::expressionMenu, this, [this](QMenu *menu, const QString &expression) {
+        if (m_program.node(expression.toStdString()))
+            menu->addAction(tr("Watch %1").arg(expression), this, [this, expression] { setWatched(expression, true); });
         const auto variable = m_program.find(expression.toStdString());
         if (!variable)
             return;
@@ -369,9 +365,14 @@ bool MainWindow::openElf(const QString &path, bool quiet)
     m_slots.clear();
 
     m_debugger->setElf(m_elfPath);
-    m_model->setProgram(&m_program);
-    m_tree->resizeColumnToContents(0);
-    m_tree->setColumnWidth(0, std::clamp(m_tree->columnWidth(0), 160, 320));
+    const auto saved = [this](const char *name) { return QSettings().value(QLatin1String(name)).toMap().value(m_elfPath).toStringList(); };
+    m_watched = saved("watched");
+    m_hexadecimal = saved("hexadecimal");
+    for (auto *panel : {m_variables, m_watch})
+        panel->setHexadecimal(m_hexadecimal);
+    m_variables->setProgram(&m_program, m_program.variables);
+    fillWatch();
+    m_watchDock->setVisible(m_watch->model()->rowCount() > 0);
     const QString stream = m_stream->currentIndex() > 0 ? m_stream->currentText() : QString();
     m_streams = probe::findStreams(m_program);
     m_stream->clear();
@@ -497,17 +498,104 @@ void MainWindow::showMarks()
     std::vector<QColor> colors;
     for (int slot : m_slots)
         colors.push_back(PlotWidget::color(slot, palette()));
-    m_model->setMarked(m_selected, colors);
+    for (auto *panel : {m_variables, m_watch})
+        panel->setMarked(m_selected, colors);
 }
 
-void MainWindow::filterChanged(const QString &text)
+bool MainWindow::setWatched(const QString &path, bool on)
 {
-    m_filter->setFilterFixedString(text);
-    if (text.size() < 2)
+    if (!on)
+        m_watched.removeAll(path);
+    else if (!m_program.node(path.toStdString()))
+        return false;
+    else if (!m_watched.contains(path))
+        m_watched << path;
+    fillWatch();
+    saveDisplay();
+    if (on)
+        m_watchDock->show();
+    return true;
+}
+
+void MainWindow::fillWatch()
+{
+    std::vector<probe::Node> nodes;
+    for (const QString &path : m_watched) // one that a rebuild removed may come back later
+        if (auto node = m_program.node(path.toStdString())) {
+            node->label = node->path;
+            nodes.push_back(std::move(*node));
+        }
+    m_watch->setProgram(&m_program, std::move(nodes));
+    showMarks();
+    m_valueTimer.invalidate();
+}
+
+void MainWindow::setHexadecimal(const QString &path, bool on)
+{
+    // This one alone decides for all that is inside it, and for itself.
+    QStringList kept;
+    for (const QString &p : m_hexadecimal) {
+        const auto within = [](const QString &inner, const QString &outer) {
+            return inner.startsWith(outer) &&
+                   (inner.size() == outer.size() || inner[outer.size()] == u'.' || inner[outer.size()] == u'[');
+        };
+        if (!within(p, path) && (on || !within(path, p)))
+            kept << p;
+    }
+    if (on)
+        kept << path;
+    m_hexadecimal = kept;
+    for (auto *panel : {m_variables, m_watch})
+        panel->setHexadecimal(m_hexadecimal);
+    saveDisplay();
+    m_valueTimer.invalidate();
+}
+
+void MainWindow::saveDisplay()
+{
+    QSettings settings;
+    for (const auto &[name, list] : {std::pair("watched", &m_watched), std::pair("hexadecimal", &m_hexadecimal)}) {
+        auto all = settings.value(QLatin1String(name)).toMap();
+        if (list->isEmpty())
+            all.remove(m_elfPath);
+        else
+            all[m_elfPath] = *list;
+        settings.setValue(QLatin1String(name), all);
+    }
+}
+
+// Reads what is in view a few times a second.
+void MainWindow::updateValues(const probe::LiveSampler::Status &status)
+{
+    constexpr int kEveryMs = 200;
+    const bool live = status.state == State::Running &&
+                      (status.liveReads || status.core == probe::RunControl::State::Halted);
+    for (auto *panel : {m_variables, m_watch})
+        panel->setLive(live);
+    if (!live)
         return;
-    // Open the structs that are only shown because of something inside them.
-    for (const auto &index : m_model->ancestorsOfMatches(text))
-        m_tree->expand(m_filter->mapFromSource(index));
+    auto &watcher = m_sampler.watcher();
+    if (const auto snapshot = watcher.take())
+        for (auto *panel : {m_variables, m_watch})
+            panel->showValues(*snapshot);
+    if (watcher.busy() || (m_valueTimer.isValid() && m_valueTimer.elapsed() < kEveryMs))
+        return;
+    std::vector<uint32_t> words;
+    for (auto *panel : {m_variables, m_watch})
+        panel->addWords(words);
+    watcher.request(std::move(words));
+    m_valueTimer.start();
+}
+
+void MainWindow::writeValue(const probe::Edit &edit)
+{
+    try {
+        m_requests.push_back(m_sampler.post([edit](probe::Memory &m, probe::RunControl &) { probe::write(m, edit); }));
+    } catch (const std::exception &e) {
+        statusBar()->showMessage(QString::fromLocal8Bit(e.what()), 8000);
+    }
+    m_sampler.watcher().clear(); // that round may have read the old value
+    m_valueTimer.invalidate();
 }
 
 void MainWindow::changeEvent(QEvent *event)
@@ -784,6 +872,7 @@ void MainWindow::tick()
     if (!m_plot->paused())
         m_plot->update();
     m_spectrum->refresh(m_plot->viewEnd(), !m_timer.isActive());
+    updateValues(status);
     showStatus(status);
 }
 

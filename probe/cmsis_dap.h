@@ -23,7 +23,8 @@ public:
     Bytes command(std::span<const uint8_t> request) override;
     std::vector<Bytes> commands(std::span<const Bytes> requests) override;
     void stream(std::span<const uint8_t> request, size_t depth,
-                const std::function<bool(std::span<const uint8_t>)> &onResponse) override;
+                const std::function<bool(std::span<const uint8_t>)> &onResponse,
+                const std::function<bool(Bytes &)> &replace = {}) override;
 
 private:
     void send(std::span<const uint8_t> request);

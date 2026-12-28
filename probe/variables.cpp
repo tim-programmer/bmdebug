@@ -61,10 +61,25 @@ Node Program::child(const Node &node, uint32_t index) const
     const TypeInfo &t = types[size_t(node.type)];
     if (t.kind == TypeInfo::Kind::Array) {
         const std::string label = "[" + std::to_string(index) + "]";
-        return {node.path + label, label, node.address + index * types[size_t(t.element)].size, t.element};
+        return {node.path + label, label, node.address + index * types[size_t(t.element)].size, t.element, 0, 0, node.guards};
     }
     const auto &m = t.members.at(index);
-    return {node.path + "." + m.name, m.name, node.address + m.offset, m.type, m.bitOffset, m.bitSize};
+    Node result{node.path + "." + m.name, m.name, node.address + m.offset, m.type, m.bitOffset, m.bitSize, node.guards};
+    if (m.variant >= 0)
+        result.guards.push_back({node.address, node.type, m.variant});
+    return result;
+}
+
+int TypeInfo::variant(uint64_t tag) const
+{
+    int other = -1;
+    for (size_t i = 0; i < variants.size(); i++) {
+        if (variants[i].value == tag)
+            return int(i);
+        if (!variants[i].value)
+            other = int(i);
+    }
+    return other;
 }
 
 std::optional<Variable> Program::scalar(const Node &node) const
@@ -79,6 +94,12 @@ std::optional<Variable> Program::scalar(const Node &node) const
 }
 
 std::optional<Variable> Program::find(std::string_view path) const
+{
+    const auto n = node(path);
+    return n ? scalar(*n) : std::nullopt;
+}
+
+std::optional<Node> Program::node(std::string_view path) const
 {
     // A child's path always extends its parent's by '.' or '['.
     const auto leadsTo = [&](const Node &n) {
@@ -108,8 +129,7 @@ std::optional<Variable> Program::find(std::string_view path) const
             node = std::move(*next);
         }
         if (node.path.size() == path.size())
-            if (auto v = scalar(node))
-                return v;
+            return node;
     }
     return std::nullopt;
 }
@@ -148,12 +168,7 @@ public:
         if (!dwarf_formref_die(dwarf_attr_integrate(die, DW_AT_type, &attr), &type))
             return add({});
         // Keep the typedef's name: "gains_t" says more than an unnamed struct does.
-        const char *name = nullptr;
-        for (Dwarf_Die t = type; !name;) {
-            name = dwarf_diename(&t);
-            if (!dwarf_formref_die(dwarf_attr_integrate(&t, DW_AT_type, &attr), &t))
-                break;
-        }
+        const char *name = plainName(type);
         if (dwarf_peel_type(&type, &type) != 0)
             return add({});
         const auto key = std::pair(dwarf_dieoffset(&type), std::string(name ? name : ""));
@@ -175,6 +190,48 @@ public:
     }
 
 private:
+    // The type's name, whether or not it is const or volatile. Null if it has none.
+    static const char *plainName(Dwarf_Die type)
+    {
+        for (Dwarf_Attribute attr;;) {
+            if (const char *name = dwarf_diename(&type))
+                return name;
+            const int tag = dwarf_tag(&type);
+            if ((tag != DW_TAG_const_type && tag != DW_TAG_volatile_type && tag != DW_TAG_restrict_type &&
+                 tag != DW_TAG_atomic_type) ||
+                !dwarf_formref_die(dwarf_attr_integrate(&type, DW_AT_type, &attr), &type))
+                return nullptr;
+        }
+    }
+
+    // Names what a pointer points to. Does not add that type, which may lead to many others.
+    static std::string pointeeName(Dwarf_Die *pointer)
+    {
+        Dwarf_Attribute attr;
+        Dwarf_Die to, bare;
+        if (!dwarf_formref_die(dwarf_attr_integrate(pointer, DW_AT_type, &attr), &to))
+            return "void";
+        if (const char *name = plainName(to))
+            return name;
+        if (dwarf_peel_type(&to, &bare) != 0)
+            return "void"; // const void
+        switch (dwarf_tag(&bare)) {
+        case DW_TAG_pointer_type: return pointeeName(&bare) + " *";
+        case DW_TAG_subroutine_type: return "function";
+        case DW_TAG_array_type: return "array";
+        case DW_TAG_union_type: return "union";
+        case DW_TAG_enumeration_type: return "enum";
+        default: return "struct";
+        }
+    }
+
+    static void setWide(TypeInfo &info, TypeInfo::Encoding encoding)
+    {
+        info.encoding = encoding;
+        if (info.kind == TypeInfo::Kind::Unsupported && info.size == 8)
+            info.kind = TypeInfo::Kind::Wide;
+    }
+
     static void setScalar(TypeInfo &info, std::optional<Type> scalar)
     {
         if (scalar) {
@@ -193,39 +250,64 @@ private:
         switch (dwarf_tag(type)) {
         case DW_TAG_pointer_type:
         case DW_TAG_reference_type:
-            info.name = "pointer";
+        case DW_TAG_rvalue_reference_type: {
+            const std::string to = pointeeName(type);
+            info.name = to + (dwarf_tag(type) == DW_TAG_pointer_type ? " *" : " &");
             info.size = 4;
+            info.text = to == "char" ? TypeInfo::Text::Terminated
+                        : to == "u8" ? TypeInfo::Text::Counted : TypeInfo::Text::No;
+            info.encoding = TypeInfo::Encoding::Pointer;
             setScalar(info, Type::U32);
             break;
+        }
         case DW_TAG_enumeration_type: { // the underlying type, where given, knows the sign
             Dwarf_Attribute attr;
             Dwarf_Die base;
             const bool typed = dwarf_formref_die(dwarf_attr(type, DW_AT_type, &attr), &base) &&
                                dwarf_peel_type(&base, &base) == 0;
             const auto encoding = typed ? number(&base, DW_AT_encoding) : std::nullopt;
-            setScalar(info, integerType(size, encoding == DW_ATE_signed || encoding == DW_ATE_signed_char));
+            const bool isSigned = encoding == DW_ATE_signed || encoding == DW_ATE_signed_char;
+            setScalar(info, integerType(size, isSigned));
+            setWide(info, isSigned ? TypeInfo::Encoding::Signed : TypeInfo::Encoding::Unsigned);
             info.name = "enum";
+            Dwarf_Die die;
+            if (dwarf_child(type, &die) == 0)
+                do {
+                    Dwarf_Attribute value;
+                    Dwarf_Sword v = 0;
+                    const char *name = dwarf_diename(&die);
+                    if (dwarf_tag(&die) == DW_TAG_enumerator && name &&
+                        dwarf_formsdata(dwarf_attr(&die, DW_AT_const_value, &value), &v) == 0)
+                        info.enumerators.push_back({name, v});
+                } while (dwarf_siblingof(&die, &die) == 0);
             break;
         }
         case DW_TAG_base_type:
-            switch (number(type, DW_AT_encoding).value_or(0)) {
+            switch (const auto encoding = number(type, DW_AT_encoding).value_or(0)) {
             case DW_ATE_float:
                 if (size == 4)
                     setScalar(info, Type::F32);
+                setWide(info, TypeInfo::Encoding::Float);
                 break;
             case DW_ATE_signed:
             case DW_ATE_signed_char:
                 setScalar(info, integerType(size, true));
+                setWide(info, TypeInfo::Encoding::Signed);
                 break;
             case DW_ATE_boolean:
             case DW_ATE_unsigned:
             case DW_ATE_unsigned_char:
             case DW_ATE_UTF:
                 setScalar(info, integerType(size, false));
+                setWide(info, encoding == DW_ATE_boolean ? TypeInfo::Encoding::Bool
+                              : encoding == DW_ATE_UTF ? TypeInfo::Encoding::Unicode : TypeInfo::Encoding::Unsigned);
                 break;
             default:
                 break;
             }
+            // Not uint8_t or int8_t, which are other types: those are numbers.
+            if (const char *name = dwarf_diename(type); name && size == 1 && std::strcmp(name, "char") == 0)
+                info.encoding = TypeInfo::Encoding::Char;
             break;
         case DW_TAG_structure_type:
         case DW_TAG_class_type:
@@ -248,6 +330,8 @@ private:
             return;
         do {
             const int tag = dwarf_tag(&die);
+            if (tag == DW_TAG_variant_part)
+                readVariants(&die, info);
             if (tag != DW_TAG_member && tag != DW_TAG_inheritance)
                 continue;
             if (dwarf_hasattr(&die, DW_AT_external) || dwarf_hasattr(&die, DW_AT_const_value))
@@ -285,6 +369,35 @@ private:
         } while (dwarf_siblingof(&die, &die) == 0);
         if (!info.members.empty())
             info.kind = TypeInfo::Kind::Struct;
+    }
+
+    // A Rust enum whose cases hold data. The compiler describes each case as a member.
+    void readVariants(Dwarf_Die *part, TypeInfo &info)
+    {
+        Dwarf_Attribute attr;
+        Dwarf_Die tag, die;
+        if (!info.variants.empty())
+            return;
+        if (dwarf_formref_die(dwarf_attr(part, DW_AT_discr, &attr), &tag)) {
+            info.tagOffset = uint32_t(number(&tag, DW_AT_data_member_location).value_or(0));
+            info.tagSize = m_types[size_t(typeOf(&tag))].size;
+        }
+        if (info.tagSize > 8 || dwarf_child(part, &die) != 0)
+            return;
+        do {
+            Dwarf_Die member;
+            if (dwarf_tag(&die) != DW_TAG_variant || dwarf_child(&die, &member) != 0)
+                continue;
+            const char *name = dwarf_diename(&member);
+            if (dwarf_tag(&member) != DW_TAG_member || !name)
+                continue;
+            auto value = number(&die, DW_AT_discr_value);
+            if (value && info.tagSize < 8)
+                *value &= (uint64_t(1) << (8 * info.tagSize)) - 1;
+            const auto offset = uint32_t(number(&member, DW_AT_data_member_location).value_or(0));
+            info.members.push_back({name, offset, typeOf(&member), 0, 0, int(info.variants.size())});
+            info.variants.push_back({name, value});
+        } while (dwarf_siblingof(&die, &die) == 0);
     }
 
     TypeInfo readArray(Dwarf_Die *type, uint32_t size)
@@ -378,6 +491,9 @@ void readCode(Elf *elf, Program &program)
 {
     size_t count = 0;
     elf_getphdrnum(elf, &count);
+    for (size_t i = 0; i < count; i++)
+        if (GElf_Phdr ph; gelf_getphdr(elf, int(i), &ph) && ph.p_type == PT_LOAD && ph.p_memsz > 0)
+            program.segments.push_back({uint32_t(ph.p_vaddr), uint32_t(ph.p_memsz), (ph.p_flags & PF_W) != 0});
     for (size_t i = 0; i < count; i++) {
         GElf_Phdr ph;
         if (!gelf_getphdr(elf, int(i), &ph) || ph.p_type != PT_LOAD || !(ph.p_flags & PF_X) ||

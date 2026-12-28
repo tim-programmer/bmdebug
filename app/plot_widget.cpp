@@ -230,13 +230,32 @@ void PlotWidget::paintEvent(QPaintEvent *)
         p.setRenderHint(QPainter::Antialiasing);
         p.setPen(QPen(line, 1.5, Qt::SolidLine, Qt::RoundCap, Qt::BevelJoin));
         p.setBrush(Qt::NoBrush);
+        // A signal that swings back and forth within most columns looks like a solid band. As
+        // a line that is very slow to draw, so give each column a bar instead.
+        constexpr double kDense = 25; // times the height of the plot
+        struct Bar { double x, top, bottom; };
+        std::vector<Bar> bars;
+        double travel = 0;
         QPolygonF points;
         const auto flush = [&] {
-            if (points.size() == 1)
+            if (travel > kDense * plot.height()) {
+                p.setRenderHint(QPainter::Antialiasing, false);
+                for (size_t b = 0; b < bars.size(); b++) {
+                    double top = bars[b].top, bottom = bars[b].bottom;
+                    if (b > 0) { // leave no gap to the one before
+                        top = std::min(top, bars[b - 1].bottom);
+                        bottom = std::max(bottom, bars[b - 1].top);
+                    }
+                    p.fillRect(QRectF(bars[b].x, top - 0.75, 1, bottom - top + 1.5), line);
+                }
+                p.setRenderHint(QPainter::Antialiasing);
+            } else if (points.size() == 1)
                 p.drawPoint(points.front());
             else if (!points.empty())
                 p.drawPolyline(points);
             points.clear();
+            bars.clear();
+            travel = 0;
         };
         for (uint64_t i = from; i < to;) {
             const double x = toX(h.time(i)), pixel = std::floor(x);
@@ -256,6 +275,8 @@ void PlotWidget::paintEvent(QPaintEvent *)
                 close = y;
                 closeX = nextX;
             }
+            bars.push_back({pixel, toY(high), toY(low)});
+            travel += bars.back().bottom - bars.back().top;
             points << QPointF(x, toY(open));
             if (low < std::min(open, close))
                 points << QPointF((x + closeX) / 2, toY(low));
