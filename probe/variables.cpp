@@ -410,6 +410,9 @@ Program readProgram(const std::string &path)
         throw std::runtime_error(path + ": " + elf_errmsg(-1));
     readCode(elf.get(), program);
 
+    if (const auto rtt = symbols.find("_SEGGER_RTT"); rtt != symbols.end())
+        program.rttAddress = rtt->second.address;
+
     Found found;
     TypeReader types(program.types);
     if (const std::unique_ptr<Dwarf, int (*)(Dwarf *)> dwarf(

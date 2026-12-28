@@ -33,7 +33,8 @@ QColor PlotWidget::color(int slot, const QPalette &palette)
     return (palette.color(QPalette::Base).lightnessF() < 0.5f ? dark : light)[slot % kColors];
 }
 
-PlotWidget::PlotWidget(const History &history, QWidget *parent) : QWidget(parent), m_history(history)
+PlotWidget::PlotWidget(std::vector<const History *> histories, QWidget *parent)
+    : QWidget(parent), m_histories(std::move(histories))
 {
     setMouseTracking(true);
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
@@ -70,14 +71,30 @@ void PlotWidget::setPaused(bool pause)
 
 double PlotWidget::viewEnd() const
 {
-    return m_viewEnd ? *m_viewEnd : m_history.empty() ? 0 : m_history.time(m_history.end() - 1);
+    if (m_viewEnd)
+        return *m_viewEnd;
+    const auto range = recorded();
+    return range ? range->second : 0;
+}
+
+std::optional<std::pair<double, double>> PlotWidget::recorded() const
+{
+    std::optional<std::pair<double, double>> range;
+    for (const auto *h : m_histories) {
+        if (h->empty() || h->variables().empty())
+            continue;
+        const double first = h->time(h->begin()), last = h->time(h->end() - 1);
+        range = range ? std::pair(std::min(range->first, first), std::max(range->second, last)) : std::pair(first, last);
+    }
+    return range;
 }
 
 void PlotWidget::moveView(double end)
 {
-    if (m_history.empty())
+    const auto range = recorded();
+    if (!range)
         return;
-    const double first = m_history.time(m_history.begin()), last = m_history.time(m_history.end() - 1);
+    const auto [first, last] = *range;
     m_viewEnd = std::clamp(end, std::min(first + m_span, last), last);
     update();
     emit viewMoved();
@@ -97,11 +114,11 @@ void PlotWidget::paintEvent(QPaintEvent *)
     const QColor muted = mix(base, ink, 0.65), grid = mix(base, ink, 0.12);
     p.fillRect(rect(), base);
 
-    const auto &vars = m_history.variables();
-    if (vars.empty() || m_history.empty()) {
+    const auto lanes = lanesOf(m_histories);
+    if (lanes.empty() || !recorded()) {
         p.setPen(muted);
         p.drawText(rect(), Qt::AlignCenter | Qt::TextWordWrap,
-                   vars.empty() ? tr("Tick variables on the left to plot them.")
+                   lanes.empty() ? tr("Tick variables on the left to plot them.")
                                 : tr("No samples yet. Press Start to connect."));
         return;
     }
@@ -111,24 +128,28 @@ void PlotWidget::paintEvent(QPaintEvent *)
     const double t1 = viewEnd(), t0 = t1 - m_span;
     const auto toX = [&](double t) { return area.left() + (t - t0) / m_span * area.width(); };
 
-    // One sample either side, so lines run to the edges.
-    uint64_t from = m_history.find(t0), to = m_history.find(t1);
-    from = std::max(m_history.begin(), from ? from - 1 : 0);
-    to = std::min(m_history.end(), to + 2);
-
-    // The sample under the cursor, or the newest one in view.
-    std::optional<uint64_t> hover;
+    // The nearest sample to the cursor in each lane, if there is one close by.
+    std::vector<std::optional<uint64_t>> hover(lanes.size());
+    std::optional<double> hoverTime; // of the very nearest
     if (m_cursorX && *m_cursorX >= area.left() && *m_cursorX <= area.right()) {
         const double t = t0 + (*m_cursorX - area.left()) / area.width() * m_span;
-        uint64_t i = m_history.find(t);
-        if (i > m_history.begin() && (i == m_history.end() || t - m_history.time(i - 1) < m_history.time(i) - t))
-            i--;
-        if (std::abs(toX(m_history.time(i)) - *m_cursorX) < 20)
-            hover = i;
+        for (size_t v = 0; v < lanes.size(); v++) {
+            const History &h = *lanes[v].history;
+            if (h.empty())
+                continue;
+            uint64_t i = h.find(t);
+            if (i > h.begin() && (i == h.end() || t - h.time(i - 1) < h.time(i) - t))
+                i--;
+            if (std::abs(toX(h.time(i)) - *m_cursorX) >= 20)
+                continue;
+            hover[v] = i;
+            if (!hoverTime || std::abs(h.time(i) - t) < std::abs(*hoverTime - t))
+                hoverTime = h.time(i);
+        }
     }
 
     const double headerH = fm.height() + 6, gap = 8;
-    const double laneH = (area.height() - gap * double(vars.size() - 1)) / double(vars.size());
+    const double laneH = (area.height() - gap * double(lanes.size() - 1)) / double(lanes.size());
 
     // Time axis, shared by all lanes.
     const double timeStep = tickStep(m_span, area.width() / 110);
@@ -142,14 +163,22 @@ void PlotWidget::paintEvent(QPaintEvent *)
     p.drawText(QRectF(area.left(), area.bottom() + 6 + fm.height(), area.width(), fm.height()), Qt::AlignCenter,
                tr("time since start (s)"));
 
-    for (size_t v = 0; v < vars.size(); v++) {
+    for (size_t v = 0; v < lanes.size(); v++) {
+        const History &h = *lanes[v].history;
+        const size_t column = lanes[v].column;
+        const probe::Variable &variable = lanes[v].variable();
+        // One sample either side, so lines run to the edges.
+        uint64_t from = h.find(t0), to = h.find(t1);
+        from = std::max(h.begin(), from ? from - 1 : 0);
+        to = std::min(h.end(), to + 2);
+
         const QRectF lane(area.left(), area.top() + double(v) * (laneH + gap), area.width(), laneH);
         const QRectF plot = lane.adjusted(0, headerH, 0, 0);
         const QColor line = color(v < m_colors.size() ? m_colors[v] : int(v), palette());
 
         // Header: colour swatch, name, and the value at the cursor or the newest one.
-        const double value = m_history.value(v, hover ? *hover : to - 1);
-        const QString valueText = valueLabel(value, vars[v].type);
+        const double value = hover[v] ? h.value(column, *hover[v]) : to > from ? h.value(column, to - 1) : NAN;
+        const QString valueText = valueLabel(value, variable.type);
         p.setRenderHint(QPainter::Antialiasing);
         p.setPen(Qt::NoPen);
         p.setBrush(line);
@@ -159,13 +188,13 @@ void PlotWidget::paintEvent(QPaintEvent *)
         p.setPen(ink);
         p.drawText(QPointF(lane.right() - valueW, lane.top() + fm.ascent()), valueText);
         p.drawText(QPointF(lane.left() + 16, lane.top() + fm.ascent()),
-                   fm.elidedText(QString::fromStdString(vars[v].name), Qt::ElideMiddle, lane.width() - valueW - 30));
+                   fm.elidedText(QString::fromStdString(variable.name), Qt::ElideMiddle, lane.width() - valueW - 30));
         if (plot.height() < 8)
             continue;
 
         double lo = INFINITY, hi = -INFINITY;
         for (uint64_t i = from; i < to; i++) {
-            const double y = m_history.value(v, i);
+            const double y = h.value(column, i);
             if (std::isfinite(y)) {
                 lo = std::min(lo, y);
                 hi = std::max(hi, y);
@@ -210,8 +239,8 @@ void PlotWidget::paintEvent(QPaintEvent *)
             points.clear();
         };
         for (uint64_t i = from; i < to;) {
-            const double x = toX(m_history.time(i)), column = std::floor(x);
-            const double open = m_history.value(v, i);
+            const double x = toX(h.time(i)), pixel = std::floor(x);
+            const double open = h.value(column, i);
             if (!std::isfinite(open)) {
                 flush();
                 i++;
@@ -219,8 +248,8 @@ void PlotWidget::paintEvent(QPaintEvent *)
             }
             double low = open, high = open, close = open, closeX = x;
             for (i++; i < to; i++) {
-                const double nextX = toX(m_history.time(i)), y = m_history.value(v, i);
-                if (nextX >= column + 1 || !std::isfinite(y))
+                const double nextX = toX(h.time(i)), y = h.value(column, i);
+                if (nextX >= pixel + 1 || !std::isfinite(y))
                     break;
                 low = std::min(low, y);
                 high = std::max(high, y);
@@ -236,16 +265,16 @@ void PlotWidget::paintEvent(QPaintEvent *)
                 points << QPointF(closeX, toY(close));
         }
         flush();
-        if (hover && std::isfinite(value)) {
+        if (hover[v] && std::isfinite(value)) {
             p.setPen(QPen(base, 2));
             p.setBrush(line);
-            p.drawEllipse(QPointF(toX(m_history.time(*hover)), toY(value)), 5, 5);
+            p.drawEllipse(QPointF(toX(h.time(*hover[v])), toY(value)), 5, 5);
         }
         p.restore();
     }
 
-    if (hover) {
-        const double t = m_history.time(*hover), x = toX(t);
+    if (hoverTime) {
+        const double t = *hoverTime, x = toX(t);
         p.setPen(QPen(muted, 1));
         p.drawLine(QPointF(x, area.top() + headerH), QPointF(x, area.bottom()));
         const QString text = QString::number(t, 'f', 6) + QStringLiteral(" s");
@@ -277,7 +306,7 @@ void PlotWidget::wheelEvent(QWheelEvent *e)
 
 void PlotWidget::mousePressEvent(QMouseEvent *e)
 {
-    if (e->button() == Qt::LeftButton && !m_history.empty())
+    if (e->button() == Qt::LeftButton && recorded())
         m_dragX = e->position().x();
 }
 
@@ -303,15 +332,15 @@ void PlotWidget::leaveEvent(QEvent *)
 
 void PlotWidget::contextMenuEvent(QContextMenuEvent *e)
 {
-    const auto &vars = m_history.variables();
+    const auto lanes = lanesOf(m_histories);
     const QRectF area = plotArea();
-    const double lane = (e->pos().y() - area.top()) / area.height() * double(vars.size());
-    if (vars.empty() || lane < 0 || lane >= double(vars.size()))
+    const double lane = (e->pos().y() - area.top()) / area.height() * double(lanes.size());
+    if (lanes.empty() || lane < 0 || lane >= double(lanes.size()))
         return;
     const size_t index = size_t(lane);
     QMenu menu(this);
-    const QString name = QString::fromStdString(vars[index].name).replace(QLatin1Char('&'), QStringLiteral("&&"));
+    const QString name = QString::fromStdString(lanes[index].variable().name).replace(QLatin1Char('&'), QStringLiteral("&&"));
     const QAction *remove = menu.addAction(tr("Stop plotting %1").arg(name));
-    if (menu.exec(e->globalPos()) == remove && index < vars.size())
+    if (menu.exec(e->globalPos()) == remove && index < lanesOf(m_histories).size())
         emit removeRequested(index);
 }

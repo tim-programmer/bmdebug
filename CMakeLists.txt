@@ -17,7 +17,7 @@ find_package(Threads REQUIRED)
 
 # Probe and ELF access. No GUI dependency belongs in here.
 add_library(probe STATIC probe/cmsis_dap.cpp probe/mem_ap.cpp probe/elf_symbols.cpp
-            probe/variables.cpp probe/live_sampler.cpp)
+            probe/variables.cpp probe/live_sampler.cpp probe/stream.cpp)
 target_include_directories(probe PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(probe PRIVATE PkgConfig::LIBUSB PkgConfig::LIBDW PUBLIC Threads::Threads)
 

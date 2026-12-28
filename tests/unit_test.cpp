@@ -1,6 +1,7 @@
 #include "app/csv.h"
 #include "app/history.h"
 #include "app/spectrum.h"
+#include "probe/stream.h"
 #include "probe/variables.h"
 
 #include <QBuffer>
@@ -113,6 +114,45 @@ private slots:
         record(h, v, 600, 0, [](double) { return 7.0; });
         const auto s = computeSpectrum(h, 0, h.end(), 1024);
         QVERIFY(s && std::isfinite(s->peakHz) && s->peakAmplitude < 1e-9);
+    }
+
+    void streamFormats()
+    {
+        QCOMPARE(*probe::parseFormat("i2u4f4"), (std::vector<Type>{Type::I16, Type::U32, Type::F32}));
+        QCOMPARE(probe::parseFormat("JScope_t4b1")->size(), size_t(2));
+        QCOMPARE(probe::parseFormat("J-Scope_i1u1u2i4")->size(), size_t(4));
+        for (const char *bad : {"", "Terminal", "i3", "i", "i2 i2", "JScope_", "i1i1i1i1i1i1i1i1i1"})
+            QVERIFY2(!probe::parseFormat(bad), bad);
+    }
+
+    // Blocks of 24 frames, noticed up to 300 us late, from a firmware clock 0.25% slow.
+    void frameClock()
+    {
+        const double rate = 47880;
+        probe::FrameClock clock;
+        double previous = 0, worst = 0;
+        uint64_t next = 0;
+        uint32_t noise = 1;
+        for (uint64_t n = 24; n < 48000 * 10; n += 24) {
+            noise = noise * 1664525 + 1013904223;
+            clock.observe(7 + double(n) / rate + (noise >> 16) % 300 * 1e-6, n, next);
+            for (; clock.ready() && next < n; next++) {
+                const double t = clock.time(next);
+                QVERIFY(t > previous);
+                previous = t;
+                if (n > 48000 * 5)
+                    worst = std::max(worst, std::abs(t - 7 - double(next) / rate));
+            }
+            next = n;
+        }
+        qInfo("rate %.2f of %.0f, worst timing error %.0f us", clock.rate(), rate, worst * 1e6);
+        QVERIFY(std::abs(clock.rate() / rate - 1) < 2e-4);
+        QVERIFY(worst < 50e-6);
+        QCOMPARE(clock.takeJump(), 0.0);
+        // 100 ms go missing.
+        for (uint64_t n = 48000 * 10; n < 48000 * 11; n += 24)
+            clock.observe(7.1 + double(n) / rate, n, n);
+        QVERIFY(std::abs(clock.takeJump() / (0.1 * rate) - 1) < 0.01);
     }
 
     void csv()

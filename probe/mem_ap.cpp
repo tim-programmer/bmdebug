@@ -1,5 +1,6 @@
 #include "probe/mem_ap.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <stdexcept>
@@ -121,6 +122,62 @@ void MemAp::write32(uint32_t addr, uint32_t value)
     put32(r, value);
     r.push_back(DP_CTRL_STAT | kRead); // writes are posted: this read surfaces a fault
     checkTransfer(m_dap.command(r), 3, 1);
+}
+
+std::vector<uint32_t> MemAp::batch(std::span<const Op> ops)
+{
+    const size_t limit = m_dap.packetSize() - 1;
+    std::vector<Bytes> packets;
+    std::vector<size_t> expected; // words in each response
+    // Makes room for `transfers` more, in a new packet if need be.
+    const auto reserve = [&](size_t bytes, size_t words, size_t transfers) {
+        if (packets.empty() || packets.back().size() + bytes > limit ||
+            3 + 4 * (expected.back() + words) > limit || packets.back()[2] + transfers > 255) {
+            packets.push_back({kTransfer, 0, 0});
+            expected.push_back(0);
+        }
+    };
+    const auto setAddress = [&](uint32_t address) {
+        packets.back().push_back(AP_TAR);
+        put32(packets.back(), address);
+        packets.back()[2]++;
+    };
+    for (const Op &op : ops) {
+        if (op.address & 3)
+            throw std::invalid_argument("addresses must be 32-bit aligned");
+        if (op.write) {
+            reserve(10, 0, 2);
+            setAddress(op.address);
+            packets.back().push_back(AP_DRW);
+            put32(packets.back(), op.value);
+            packets.back()[2]++;
+            continue;
+        }
+        uint32_t address = op.address;
+        for (uint32_t left = op.words; left > 0;) {
+            reserve(6, 1, 2);
+            setAddress(address);
+            // As many as fit here, but no further than the next 1 KB boundary, where
+            // TAR auto-increment may wrap.
+            const size_t n = std::min({size_t(left), size_t(0x400 - (address & 0x3FF)) / 4,
+                                       limit - packets.back().size(), (limit - 3) / 4 - expected.back(),
+                                       size_t(255) - packets.back()[2]});
+            packets.back().insert(packets.back().end(), n, AP_DRW | kRead);
+            packets.back()[2] = uint8_t(packets.back()[2] + n);
+            expected.back() += n;
+            address += uint32_t(4 * n);
+            left -= uint32_t(n);
+        }
+    }
+
+    const std::vector<Bytes> replies = m_dap.commands(packets);
+    std::vector<uint32_t> out;
+    for (size_t i = 0; i < replies.size(); i++) {
+        checkTransfer(replies[i], packets[i][2], expected[i]);
+        for (size_t w = 0; w < expected[i]; w++)
+            out.push_back(get32(&replies[i][3 + 4 * w]));
+    }
+    return out;
 }
 
 MemAp::ReadPlan MemAp::plan(std::span<const uint32_t> addrs, size_t maxSamples, bool merge) const

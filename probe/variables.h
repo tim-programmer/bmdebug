@@ -53,6 +53,7 @@ struct Node {
 struct Program {
     std::vector<TypeInfo> types;
     std::vector<Node> variables; // globals and statics, sorted by name
+    uint32_t rttAddress = 0;     // SEGGER RTT control block, or 0
     bool typed = false;          // false: no debug info, so types are guesses from the size
     // Start of the code, for checking that the target runs this same program.
     uint32_t codeAddress = 0;

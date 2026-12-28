@@ -36,3 +36,20 @@ private:
     std::vector<probe::Variable> m_variables;
     std::vector<std::vector<double>> m_values;
 };
+
+// One plotted line. Polled variables and stream channels live in separate histories,
+// because they are sampled at different times.
+struct Lane {
+    const History *history;
+    size_t column;
+    const probe::Variable &variable() const { return history->variables()[column]; }
+};
+
+inline std::vector<Lane> lanesOf(const std::vector<const History *> &histories)
+{
+    std::vector<Lane> lanes;
+    for (const auto *h : histories)
+        for (size_t c = 0; c < h->variables().size(); c++)
+            lanes.push_back({h, c});
+    return lanes;
+}

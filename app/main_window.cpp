@@ -33,6 +33,20 @@ static QString spanText(double s)
     return s < 1 ? QStringLiteral("%1 ms").arg(s * 1000, 0, 'g', 3) : QStringLiteral("%1 s").arg(s, 0, 'g', 3);
 }
 
+static QString streamText(const probe::LiveSampler::Status &s)
+{
+    using Stream = probe::LiveSampler::Status::Stream;
+    const QString dot = QStringLiteral("  ·  ");
+    switch (s.stream) {
+    case Stream::Off: return {};
+    case Stream::Waiting: return dot + MainWindow::tr("stream: waiting for the firmware to set it up");
+    case Stream::Measuring: return dot + MainWindow::tr("stream: measuring its rate");
+    case Stream::Failed: return dot + MainWindow::tr("stream: %1").arg(QString::fromStdString(s.streamError));
+    case Stream::Running: break;
+    }
+    return dot + MainWindow::tr("stream %L1 frames/s, %L2 lost").arg(s.streamHz, 0, 'f', 0).arg(s.streamLost);
+}
+
 MainWindow::MainWindow()
 {
     setWindowTitle(QStringLiteral("bmdebug"));
@@ -66,14 +80,18 @@ MainWindow::MainWindow()
     connect(search, &QLineEdit::textChanged, this, &MainWindow::filterChanged);
     connect(m_model, &VariableModel::toggled, this, &MainWindow::select);
 
-    m_plot = new PlotWidget(m_history);
+    m_plot = new PlotWidget({&m_history, &m_streamHistory});
     setCentralWidget(m_plot);
     connect(m_plot, &PlotWidget::removeRequested, this, [this](size_t i) {
-        const probe::Variable v = m_selected[i]; // select() changes the list
-        select(v, false);
+        if (i < m_selected.size()) {
+            const probe::Variable v = m_selected[i]; // select() changes the list
+            select(v, false);
+        } else {
+            setStream({});
+        }
     });
 
-    m_spectrum = new SpectrumWidget(m_history);
+    m_spectrum = new SpectrumWidget({&m_history, &m_streamHistory});
     auto *spectrumDock = new QDockWidget(tr("Spectrum"));
     spectrumDock->setObjectName(QStringLiteral("spectrum"));
     spectrumDock->setWidget(m_spectrum);
@@ -150,6 +168,22 @@ MainWindow::MainWindow()
     m_clock->setToolTip(tr("Takes effect at the next start. Lower it if a cabled probe gives errors."));
     bar->addWidget(m_clock);
 
+    bar->addWidget(new QLabel(tr("  Stream ")));
+    m_stream = new QComboBox;
+    m_stream->setSizeAdjustPolicy(QComboBox::AdjustToContents);
+    m_stream->setToolTip(tr("Follow a block capture stream or an RTT buffer that the firmware writes"));
+    m_stream->addItem(tr("None"));
+    bar->addWidget(m_stream);
+    m_streamFormat = new QLineEdit;
+    m_streamFormat->setPlaceholderText(tr("format, e.g. i2i2"));
+    m_streamFormat->setMaximumWidth(140);
+    m_streamFormat->setToolTip(tr("One pair per channel: i1 i2 i4 signed, u1 u2 u4 unsigned, f4 float.\n"
+                                  "Leave empty if the buffer has a J-Scope name such as JScope_i2i2."));
+    m_streamFormatAction = bar->addWidget(m_streamFormat);
+    m_streamFormatAction->setVisible(false);
+    connect(m_stream, &QComboBox::activated, this, &MainWindow::streamChosen);
+    connect(m_streamFormat, &QLineEdit::editingFinished, this, &MainWindow::streamChosen);
+
     m_state = new QLabel;
     m_warning = new QLabel;
     statusBar()->addWidget(m_state, 1);
@@ -181,6 +215,8 @@ MainWindow::~MainWindow()
         for (const auto &v : m_selected)
             names << QString::fromStdString(v.name);
         settings.setValue(QStringLiteral("elf"), m_elfPath);
+        settings.setValue(QStringLiteral("stream"), m_stream->currentIndex() > 0 ? m_stream->currentText() : QString());
+        settings.setValue(QStringLiteral("streamFormat"), m_streamFormat->text());
         settings.setValue(QStringLiteral("plotted"), names);
     }
 }
@@ -208,6 +244,15 @@ bool MainWindow::openElf(const QString &path, bool quiet)
     m_model->setProgram(&m_program);
     m_tree->resizeColumnToContents(0);
     m_tree->setColumnWidth(0, std::clamp(m_tree->columnWidth(0), 160, 320));
+    const QString stream = m_stream->currentIndex() > 0 ? m_stream->currentText() : QString();
+    m_streams = probe::findStreams(m_program);
+    m_stream->clear();
+    m_stream->addItem(tr("None"));
+    for (const auto &s : m_streams)
+        m_stream->addItem(QString::fromStdString(s.name));
+    if (!setStream(stream, m_streamFormat->text()))
+        setStream({});
+
     applySelection();
     for (const auto &name : plotted)
         setPlotted(name, true);
@@ -231,16 +276,12 @@ bool MainWindow::select(const probe::Variable &variable, bool on)
     if (!on) {
         m_slots.erase(m_slots.begin() + (it - m_selected.begin()));
         m_selected.erase(it);
-    } else if (m_selected.size() >= PlotWidget::kColors) {
+    } else if (freeSlot() < 0) {
         statusBar()->showMessage(tr("At most %1 variables can be plotted at once.").arg(PlotWidget::kColors), 5000);
         return false;
     } else {
-        // Lowest free colour, so the others keep theirs.
-        int slot = 0;
-        while (std::find(m_slots.begin(), m_slots.end(), slot) != m_slots.end())
-            slot++;
+        m_slots.push_back(freeSlot());
         m_selected.push_back(variable);
-        m_slots.push_back(slot);
     }
     applySelection();
     return true;
@@ -249,11 +290,78 @@ bool MainWindow::select(const probe::Variable &variable, bool on)
 void MainWindow::applySelection()
 {
     m_history.setVariables(m_selected);
-    m_plot->setColors(m_slots);
-    m_spectrum->setColors(m_slots);
+    updateLanes();
     m_sampler.setVariables(m_selected);
     showStatus(m_sampler.status());
     showMarks();
+}
+
+// The lowest colour not in use, so that the others keep theirs. -1 if there is none left.
+int MainWindow::freeSlot() const
+{
+    for (int slot = 0; slot < PlotWidget::kColors; slot++)
+        if (std::find(m_slots.begin(), m_slots.end(), slot) == m_slots.end() &&
+            std::find(m_streamSlots.begin(), m_streamSlots.end(), slot) == m_streamSlots.end())
+            return slot;
+    return -1;
+}
+
+void MainWindow::updateLanes()
+{
+    std::vector<int> all = m_slots;
+    all.insert(all.end(), m_streamSlots.begin(), m_streamSlots.end());
+    m_plot->setColors(all);
+    m_spectrum->setColors(all);
+}
+
+bool MainWindow::setStream(const QString &name, const QString &format)
+{
+    const int index = name.isEmpty() ? 0 : m_stream->findText(name);
+    if (index < 0)
+        return false;
+    m_stream->setCurrentIndex(index);
+    m_streamFormat->setText(format);
+    streamChosen();
+    return true;
+}
+
+void MainWindow::streamChosen()
+{
+    std::optional<probe::StreamSource> source;
+    if (const int i = m_stream->currentIndex(); i > 0) {
+        source = m_streams[size_t(i - 1)];
+        source->format = m_streamFormat->text().trimmed().toStdString();
+        if (source->kind == probe::StreamSource::Kind::Bmd)
+            source->format.clear();
+    }
+    m_streamFormatAction->setVisible(source && source->kind == probe::StreamSource::Kind::Rtt);
+    if (!source)
+        setStreamChannels({});
+    m_sampler.setStream(std::move(source));
+    showStatus(m_sampler.status());
+}
+
+void MainWindow::setStreamChannels(const std::vector<probe::Variable> &channels)
+{
+    if (channels == m_streamAll)
+        return;
+    m_streamAll = channels;
+    m_streamHistory.clear();
+    m_streamSlots.clear();
+    std::vector<probe::Variable> shown;
+    for (const auto &c : channels) {
+        const int slot = freeSlot();
+        if (slot < 0) {
+            statusBar()->showMessage(tr("Showing %1 of %2 channels: at most %3 lines fit. Untick some variables "
+                                        "and choose the stream again.")
+                                         .arg(shown.size()).arg(channels.size()).arg(PlotWidget::kColors), 8000);
+            break;
+        }
+        shown.push_back(c);
+        m_streamSlots.push_back(slot);
+    }
+    m_streamHistory.setVariables(shown);
+    updateLanes();
 }
 
 void MainWindow::showMarks()
@@ -285,8 +393,7 @@ void MainWindow::askExport(bool visibleOnly)
 {
     // Fix the range now: sampling goes on while the dialog is open.
     const double end = m_plot->viewEnd();
-    const double from = visibleOnly ? end - m_plot->span() : m_history.time(m_history.begin());
-    const double to = visibleOnly ? end : m_history.time(m_history.end() - 1);
+    const double from = visibleOnly ? end - m_plot->span() : 0, to = visibleOnly ? end : 1e12;
 
     QSettings settings;
     const QString folder = settings.value(QStringLiteral("exportFolder"), QDir::homePath()).toString();
@@ -307,18 +414,38 @@ void MainWindow::askExport(bool visibleOnly)
 
 bool MainWindow::exportCsv(const QString &path, double from, double to, QString *error)
 {
+    const auto holds = [](const History &h) { return !h.empty() && !h.variables().empty(); };
+    struct Part { const History *history; QString path; };
+    std::vector<Part> parts;
+    if (holds(m_history))
+        parts.push_back({&m_history, path});
+    if (holds(m_streamHistory)) {
+        const QFileInfo info(path);
+        const QString suffix = info.suffix().isEmpty() ? QString() : QLatin1Char('.') + info.suffix();
+        parts.push_back({&m_streamHistory, parts.empty() ? path : info.path() + QLatin1Char('/') +
+                                           info.completeBaseName() + QStringLiteral("-stream") + suffix});
+    }
+
+    QStringList saved;
+    bool ok = true;
     QApplication::setOverrideCursor(Qt::WaitCursor);
-    const uint64_t begin = m_history.find(from);
-    uint64_t end = m_history.find(to);
-    if (end < m_history.end() && m_history.time(end) <= to)
-        end++;
-    QSaveFile file(path); // replaces an existing file only once everything is written
-    const bool ok = file.open(QIODevice::WriteOnly) && writeCsv(m_history, begin, end, file) && file.commit();
+    for (const auto &[history, file] : parts) {
+        const uint64_t begin = history->find(from);
+        uint64_t end = history->find(to);
+        if (end < history->end() && history->time(end) <= to)
+            end++;
+        QSaveFile out(file); // replaces an existing file only once everything is written
+        ok = out.open(QIODevice::WriteOnly) && writeCsv(*history, begin, end, out) && out.commit();
+        if (!ok) {
+            if (error)
+                *error = out.errorString();
+            break;
+        }
+        saved << tr("%L1 samples to %2").arg(end - begin).arg(QDir::toNativeSeparators(file));
+    }
     QApplication::restoreOverrideCursor();
     if (ok)
-        statusBar()->showMessage(tr("Saved %L1 samples to %2").arg(end - begin).arg(QDir::toNativeSeparators(path)), 5000);
-    else if (error)
-        *error = file.errorString();
+        statusBar()->showMessage(tr("Saved %1").arg(saved.join(tr(" and "))), 5000);
     return ok;
 }
 
@@ -333,6 +460,7 @@ void MainWindow::start()
     config.codeAddress = m_program.codeAddress;
     config.code = m_program.code;
     m_history.clear();
+    m_streamHistory.clear();
     m_plot->setPaused(false);
     m_rate = 0;
     m_rateFrom = 0;
@@ -352,6 +480,11 @@ void MainWindow::tick()
     const auto status = m_sampler.status(); // before poll(), so nothing sent by then is missed
     for (const auto &batch : m_sampler.poll())
         m_history.append(*batch.variables, batch.rows);
+    if (m_stream->currentIndex() > 0)
+        for (const auto &batch : m_sampler.pollStream()) {
+            setStreamChannels(*batch.variables);
+            m_streamHistory.append(*batch.variables, batch.rows);
+        }
     if (m_history.empty()) {
         m_rateTimer.start(); // do not count the time it takes to connect
     } else if (m_rateTimer.elapsed() >= 500) {
@@ -375,7 +508,8 @@ void MainWindow::showStatus(const probe::LiveSampler::Status &status)
     m_run->setIcon(active ? QIcon::fromTheme(QStringLiteral("media-playback-stop"), style()->standardIcon(QStyle::SP_MediaStop))
                           : QIcon::fromTheme(QStringLiteral("media-playback-start"), style()->standardIcon(QStyle::SP_MediaPlay)));
     m_clock->setEnabled(!active);
-    const bool hasData = !m_history.empty() && !m_history.variables().empty();
+    const auto holds = [](const History &h) { return !h.empty() && !h.variables().empty(); };
+    const bool hasData = holds(m_history) || holds(m_streamHistory);
     m_exportView->setEnabled(hasData);
     m_exportAll->setEnabled(hasData);
 
@@ -387,7 +521,8 @@ void MainWindow::showStatus(const probe::LiveSampler::Status &status)
         m_state->setText(tr("%1  ·  %L2 samples/s  ·  %3")
                              .arg(QString::fromStdString(status.probeName)).arg(m_rate, 0, 'f', 0)
                              .arg(status.coreHz > 0 ? tr("target clock %1 MHz").arg(status.coreHz / 1e6, 0, 'f', 2)
-                                                    : tr("no steady cycle counter, times are approximate")));
+                                                    : tr("no steady cycle counter, times are approximate")) +
+                         streamText(status));
         break;
     }
     QStringList warnings;
@@ -395,6 +530,8 @@ void MainWindow::showStatus(const probe::LiveSampler::Status &status)
         warnings << tr("⚠ No debug info: types are guessed, so floats show as integers");
     if (status.programMismatch)
         warnings << tr("⚠ The target is not running this ELF, so values may be wrong");
+    if (status.streamOverrun)
+        warnings << tr("⚠ RTT buffer full: the firmware is probably dropping data");
     if (status.dropped)
         warnings << tr("⚠ %L1 samples dropped").arg(status.dropped);
     m_warning->setText(warnings.join(QStringLiteral("   ")));

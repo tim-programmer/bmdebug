@@ -13,9 +13,9 @@ public:
     // Colour `slot` for a light or dark background, taken from `palette`.
     static QColor color(int slot, const QPalette &palette);
 
-    explicit PlotWidget(const History &history, QWidget *parent = nullptr);
+    explicit PlotWidget(std::vector<const History *> histories, QWidget *parent = nullptr);
 
-    // Colour slot for each variable in the history, in order.
+    // Colour slot for each lane, in the order of lanesOf().
     void setColors(std::vector<int> slots_);
     double span() const { return m_span; }
     void setSpan(double seconds);
@@ -29,7 +29,7 @@ public:
 signals:
     void spanChanged(double seconds);
     void pausedChanged(bool paused);
-    void removeRequested(size_t variable);
+    void removeRequested(size_t lane);
     void viewMoved(); // by the user, not by new samples
 
 protected:
@@ -45,7 +45,10 @@ private:
     void moveView(double end);
     QRectF plotArea() const;
 
-    const History &m_history;
+    // Times of the oldest and newest samples of anything plotted.
+    std::optional<std::pair<double, double>> recorded() const;
+
+    const std::vector<const History *> m_histories;
     std::vector<int> m_colors;
     double m_span = 1.0;
     std::optional<double> m_viewEnd; // set while paused

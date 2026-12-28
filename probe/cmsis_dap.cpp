@@ -151,20 +151,44 @@ const std::string &CmsisDap::serial() const { return d->serial; }
 size_t CmsisDap::packetSize() const { return d->packetSize; }
 size_t CmsisDap::packetCount() const { return d->packetCount; }
 
-Bytes CmsisDap::command(std::span<const uint8_t> request)
+void CmsisDap::send(std::span<const uint8_t> request)
 {
     if (request.empty() || request.size() > d->packetSize)
         throw std::logic_error("CMSIS-DAP request does not fit in a packet");
     int n;
     check(libusb_bulk_transfer(d->handle, d->itf.out, const_cast<uint8_t *>(request.data()),
                                static_cast<int>(request.size()), &n, kTimeoutMs), "USB write");
+}
+
+Bytes CmsisDap::receive(uint8_t id)
+{
+    int n;
     Bytes reply(std::max<size_t>(d->packetSize, 512));
     check(libusb_bulk_transfer(d->handle, d->itf.in, reply.data(), static_cast<int>(reply.size()),
                                &n, kTimeoutMs), "USB read");
     reply.resize(static_cast<size_t>(n));
-    if (reply.size() < 2 || reply[0] != request[0])
-        throw std::runtime_error("unexpected reply to CMSIS-DAP command " + std::to_string(request[0]));
+    if (reply.size() < 2 || reply[0] != id)
+        throw std::runtime_error("unexpected reply to CMSIS-DAP command " + std::to_string(id));
     return reply;
+}
+
+Bytes CmsisDap::command(std::span<const uint8_t> request)
+{
+    send(request);
+    return receive(request[0]);
+}
+
+std::vector<Bytes> CmsisDap::commands(std::span<const Bytes> requests)
+{
+    std::vector<Bytes> replies;
+    replies.reserve(requests.size());
+    for (size_t sent = 0; replies.size() < requests.size();) {
+        if (sent < requests.size() && sent - replies.size() < d->packetCount)
+            send(requests[sent++]);
+        else
+            replies.push_back(receive(requests[replies.size()][0]));
+    }
+    return replies;
 }
 
 void CmsisDap::commandOk(std::span<const uint8_t> request)

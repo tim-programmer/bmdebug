@@ -11,6 +11,11 @@
 #include <math.h>
 #include <stdint.h>
 
+#include "bmd_stream.h"
+#ifdef HAVE_RTT
+#include "SEGGER_RTT.h"
+#endif
+
 #define CORE_HZ    48000000u
 #define TICK_HZ    10000u
 #define SINE_TICKS 1000u /* 10 Hz at 10 kHz */
@@ -58,6 +63,30 @@ volatile point_t g_points[4];     /* x = index, y = g_counter % 100 + index */
 volatile float g_history[256];    /* the last 256 values of g_sine */
 volatile uint8_t g_grid[2][3];    /* row * 10 + column */
 
+/* 48 kHz stereo, by the core's clock: 24 frames every 5 ticks. Left is a 1 kHz sine of
+ * amplitude 20000, right the low 16 bits of the frame number. */
+#define BLOCK 24
+#define BLOCK_TICKS 5
+BMD_STREAM(audio_in, BMD_S16, 2, 48000, 4096, BLOCK);
+static int16_t s_tone[48];
+static uint32_t s_frame;
+#ifdef HAVE_RTT
+static uint32_t s_rtt_data[4096]; /* the same frames through RTT up-buffer 1 */
+#endif
+
+static void audio_block(void)
+{
+    int16_t block[BLOCK][2];
+    for (int i = 0; i < BLOCK; i++, s_frame++) {
+        block[i][0] = s_tone[s_frame % 48u];
+        block[i][1] = (int16_t)s_frame;
+    }
+    bmd_write(&audio_in, block, BLOCK);
+#ifdef HAVE_RTT
+    SEGGER_RTT_Write(1, block, sizeof block);
+#endif
+}
+
 extern uint32_t __bss_start__, __bss_end__, __stack_top__, __stack_limit__;
 
 void SysTick_Handler(void)
@@ -81,6 +110,7 @@ void SysTick_Handler(void)
         g_points[i].x = (int16_t)i;
         g_points[i].y = (int16_t)((int)(n % 100u) + i);
     }
+    if (n % BLOCK_TICKS == 0) audio_block();
 }
 
 /* Distinct loop so a crash is obvious in a debugger. */
@@ -123,6 +153,12 @@ __attribute__((noreturn, used)) static void start(void)
     clock_48mhz();
     for (int r = 0; r < 2; r++)
         for (int c = 0; c < 3; c++) g_grid[r][c] = (uint8_t)(r * 10 + c);
+
+    for (int i = 0; i < 48; i++) s_tone[i] = (int16_t)(20000.0f * sinf((float)i * (6.28318530718f / 48.0f)));
+    bmd_init(&audio_in);
+#ifdef HAVE_RTT
+    SEGGER_RTT_ConfigUpBuffer(1, "JScope_i2i2", s_rtt_data, sizeof s_rtt_data, SEGGER_RTT_MODE_NO_BLOCK_SKIP);
+#endif
 
     DEMCR |= 1u << 24;   /* TRCENA */
     DWT_CTRL |= 1u;      /* free-running cycle counter */

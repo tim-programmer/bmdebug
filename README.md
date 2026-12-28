@@ -3,6 +3,7 @@
 - `app/`: the Qt 6 window with live plots.
 - `probe/`: C++ library for CMSIS-DAP v2 over libusb, memory access over SWD, typed
   variables from an ELF, and a background sampler. No GUI dependency.
+- `target/bmd_stream.h`: header for firmware that streams data.
 - `tools/sampler.cpp`: command-line sampler that measures the library's speed.
 - `poc/`: the original Python proof of concept and the target firmware.
 
@@ -18,8 +19,9 @@ Tick variables, then press Start (F5). Scroll to zoom in time, drag to look back
 freeze or resume, hover for exact values. The ELF, ticked variables and SWD clock are
 remembered. Right-click a lane to stop plotting it. Up to 8 variables, and the last million samples (about a minute at 17k/s).
 
-The window and the sampler only attach: they do not reset, halt or load anything. Their
-only writes switch on the core's cycle counter, which gives the sample times. After a board
+The window and the sampler only attach: they do not reset, halt or load anything. They
+write only to switch on the core's cycle counter, which gives the sample times, and to
+move the read position of an RTT buffer if you choose one. After a board
 reset, run `livepoll.py` again (setup is in `poc/README.md`). `build/sampler --help`
 lists the options.
 
@@ -44,11 +46,19 @@ earlier moment. Amplitudes are peak values in the variable's own units.
 - It never analyses across a gap, such as after pausing or ticking another variable, so
   it starts again with fewer samples.
 
+### Streams
+
+For signals too fast to poll, such as 48 kHz audio, the firmware can write to a ring buffer
+that the app reads in blocks. **Stream** in the toolbar lists what the ELF offers: streams
+made with `target/bmd_stream.h`, and SEGGER RTT buffers. Channels appear as extra lanes, and
+the spectrum works on them too. See `docs/block-capture.md`.
+
 ### Export
 
 **Export CSV** saves either the visible part of the plot (Ctrl+S) or everything still
 held (Ctrl+Shift+S): `time_s`, then one column per plotted variable. Integers and floats
-read back exactly. A cell is empty where a variable was not being sampled yet.
+read back exactly. A stream goes to a second file ending in `-stream`, because its samples
+have their own times. A cell is empty where a variable was not being sampled yet.
 
 Not supported yet: following pointers, 64-bit values, enum names, choosing a sample rate or between
 several probes.

@@ -25,6 +25,10 @@ int main(int argc, char **argv)
     window.show();
     const bool opened = !args.positionalArguments().isEmpty() ? window.openElf(args.positionalArguments().first())
                                                               : !last.isEmpty() && window.openElf(last, true);
+    const QString stream = settings.value(QStringLiteral("stream")).toString();
+    const QString format = settings.value(QStringLiteral("streamFormat")).toString();
+    if (opened && !stream.isEmpty())
+        window.setStream(stream, format);
     if (opened)
         for (const auto &name : plotted)
             window.setPlotted(name, true);

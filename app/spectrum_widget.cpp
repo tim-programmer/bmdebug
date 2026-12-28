@@ -91,7 +91,7 @@ void SpectrumWidget::View::paintEvent(QPaintEvent *)
     if (!m_owner->m_spectrum) {
         p.setPen(muted);
         p.drawText(rect(), Qt::AlignCenter | Qt::TextWordWrap,
-                   m_owner->m_history.variables().empty() ? tr("Tick a variable to see its spectrum.")
+                   lanesOf(m_owner->m_histories).empty() ? tr("Tick a variable to see its spectrum.")
                                                           : tr("Not enough continuous samples yet."));
         return;
     }
@@ -173,7 +173,7 @@ void SpectrumWidget::View::paintEvent(QPaintEvent *)
         p.setPen(QPen(base, 2));
         p.setBrush(line);
         p.drawEllipse(at, 5, 5);
-        QString text = hertz(hz) + QStringLiteral("   ") + QString::number(*best, 'g', 4);
+        QString text = hertz(hz) + QStringLiteral("   ") + QString::number(*best, 'g', 6);
         if (*best > 0)
             text += QStringLiteral("   %1 dB").arg(20 * std::log10(*best), 0, 'f', 1);
         const double w = fm.horizontalAdvance(text) + 12;
@@ -188,7 +188,8 @@ void SpectrumWidget::View::paintEvent(QPaintEvent *)
     p.restore();
 }
 
-SpectrumWidget::SpectrumWidget(const History &history, QWidget *parent) : QWidget(parent), m_history(history)
+SpectrumWidget::SpectrumWidget(std::vector<const History *> histories, QWidget *parent)
+    : QWidget(parent), m_histories(std::move(histories))
 {
     m_variable = new QComboBox;
     m_variable->setSizeAdjustPolicy(QComboBox::AdjustToContents);
@@ -228,8 +229,8 @@ void SpectrumWidget::setColors(const std::vector<int> &slots_)
     {
         const QSignalBlocker block(m_variable);
         m_variable->clear();
-        for (const auto &v : m_history.variables())
-            m_variable->addItem(QString::fromStdString(v.name));
+        for (const Lane &lane : lanesOf(m_histories))
+            m_variable->addItem(QString::fromStdString(lane.variable().name));
         m_variable->setCurrentIndex(m_variable->count() ? std::max(0, m_variable->findText(current)) : -1);
     }
     refresh(m_end, true);
@@ -243,17 +244,19 @@ void SpectrumWidget::refresh(double end, bool force)
     m_last.start();
     const int variable = m_variable->currentIndex();
     m_spectrum.reset();
-    if (variable >= 0 && !m_history.empty()) {
-        uint64_t last = m_history.find(end);
-        if (last < m_history.end() && m_history.time(last) <= end)
+    const auto lanes = lanesOf(m_histories);
+    if (variable >= 0 && size_t(variable) < lanes.size() && !lanes[size_t(variable)].history->empty()) {
+        const History &h = *lanes[size_t(variable)].history;
+        uint64_t last = h.find(end);
+        if (last < h.end() && h.time(last) <= end)
             last++;
-        m_spectrum = computeSpectrum(m_history, size_t(variable), last, size_t(points()));
+        m_spectrum = computeSpectrum(h, lanes[size_t(variable)].column, last, size_t(points()));
     }
     QString info;
     if (m_spectrum) {
         const auto &s = *m_spectrum;
         if (s.peakAmplitude > 0)
-            info = tr("Peak %1, amplitude %2  ·  ").arg(hertz(s.peakHz)).arg(s.peakAmplitude, 0, 'g', 4);
+            info = tr("Peak %1, amplitude %2  ·  ").arg(hertz(s.peakHz)).arg(s.peakAmplitude, 0, 'g', 6);
         info += tr("mean %1  ·  %2 per bin, %3 s").arg(s.mean, 0, 'g', 4).arg(hertz(s.binHz)).arg(s.seconds, 0, 'g', 3);
         if (s.amplitude.size() * 2 < size_t(points()))
             info += tr("  ·  only %L1 samples so far").arg(s.amplitude.size() * 2);

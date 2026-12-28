@@ -19,7 +19,8 @@ target memory. It may grow into a full debugger later.
 Feasibility stage. Milestone steps 1-2 and the MCU-Link baseline are done: see
 `poc/README.md` for how to run it and the numbers.
 A C++ probe library (`probe/`), a command-line sampler (`tools/`) and a first Qt 6
-window with live plots and an FFT view (`app/`) also work: see `README.md`. The Pico probe work (the
+window with live plots and an FFT view (`app/`) also work: see `README.md`.
+Block capture works through our own format and SEGGER RTT: see `docs/block-capture.md`. The Pico probe work (the
 rest of step 3, and step 4) is on hold as of 2026-12-28. Items marked PROPOSED came out of planning and are not final: confirm before building on them.
 
 ## Hardware

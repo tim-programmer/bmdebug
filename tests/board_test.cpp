@@ -174,7 +174,8 @@ int main(int argc, char **argv)
     QSettings().setValue("exportFolder", shots);
     QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
     for (auto *action : w.actions()) {
-        if (!action->text().endsWith(QString::fromUtf8("…")))
+        // Qt's file dialog starts threads that crash ThreadSanitizer.
+        if (!action->text().endsWith(QString::fromUtf8("…")) || qEnvironmentVariableIsSet("SKIP_DIALOG"))
             continue;
         CHECK(action->isEnabled());
         QTimer::singleShot(300, [&] {
@@ -194,6 +195,65 @@ int main(int argc, char **argv)
     dock->hide();
     for (const auto *n : {"g_sine", "g_motor.phase", "g_counter"})
         w.setPlotted(n, false);
+
+    // Streams: the same frames through our own format and through RTT, next to a polled
+    // variable. Left is a 1 kHz sine, right counts frames.
+    dock->show();
+    w.plot()->setSpan(0.02);
+    CHECK(w.setPlotted("g_counter", true));
+    for (const char *name : {"audio_in", "RTT1"}) {
+        CHECK(w.setStream(name));
+        w.start();
+        QTest::qWait(3500);
+        const auto status = w.status();
+        const History &f = w.streamHistory(), &poll = w.history();
+        std::printf("      %s: %.1f frames/s, %llu lost, %.0f polled samples/s\n", name, status.streamHz,
+                    static_cast<unsigned long long>(status.streamLost), w.sampleRate());
+        CHECK(f.variables().size() == 2 && f.end() > 100000);
+        CHECK(status.streamLost == 0 && !status.streamOverrun);
+        if (f.variables().size() != 2 || f.empty())
+            continue;
+        uint64_t wrong = 0;
+        for (uint64_t i = f.begin() + 1; i < f.end(); i++)
+            wrong += uint16_t(int(f.value(1, i)) - int(f.value(1, i - 1))) != 1 || f.time(i) <= f.time(i - 1);
+        CHECK(wrong == 0);
+        // The firmware makes 4.8 frames per tick, so both lanes must agree on the time.
+        double worst = 0;
+        for (uint64_t i = poll.find(2); i < poll.find(3); i += 97) {
+            const uint64_t k = f.find(poll.time(i));
+            const double expected = poll.value(0, i) * 4.8;
+            const auto off = int16_t(uint16_t(int64_t(expected)) - uint16_t(int(f.value(1, k))));
+            worst = std::max(worst, std::abs(off / status.streamHz));
+        }
+        std::printf("      stream and polled variable agree to %.2f ms\n", worst * 1000);
+        CHECK(worst < 0.002);
+        CHECK(w.spectrum()->select(QString(name) + ":0"));
+        const auto &s = w.spectrum()->spectrum();
+        CHECK(s && std::abs(s->peakHz - status.streamHz / 48) < 0.5 && std::abs(s->peakAmplitude / 20000 - 1) < 0.001);
+        if (s)
+            std::printf("      peak %.2f Hz, amplitude %.1f\n", s->peakHz, s->peakAmplitude);
+        w.grab().save(shots + "/stream-" + name + ".png");
+        CHECK(w.exportCsv(shots + "/both.csv", 2, 2.1) && QFile::exists(shots + "/both-stream.csv"));
+        w.stop();
+    }
+    CHECK(w.setStream("RTT0")); // the text terminal: no format
+    w.start();
+    QTest::qWait(600);
+    std::printf("      %s\n", qPrintable(statusText(w)));
+    CHECK(statusText(w).contains("does not describe its data"));
+    CHECK(w.sampleRate() >= 0 && w.history().end() > 1000); // polling goes on
+    CHECK(w.setStream("audio_in")); // switch while running
+    QTest::qWait(1200);
+    CHECK(w.streamHistory().end() > 10000);
+    CHECK(w.setStream({}));
+    CHECK(w.streamHistory().variables().empty());
+    const uint64_t polled = w.history().end();
+    QTest::qWait(200);
+    CHECK(w.history().end() > polled);
+    w.stop();
+    w.setPlotted("g_counter", false);
+    w.plot()->setSpan(1);
+    dock->hide();
 
     // The tree: search opens structs, and long arrays load in groups when opened.
     auto *tree = w.findChild<QTreeView *>();

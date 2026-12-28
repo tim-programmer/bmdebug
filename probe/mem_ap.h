@@ -23,6 +23,17 @@ public:
     uint32_t read32(uint32_t addr);
     void write32(uint32_t addr, uint32_t value);
 
+    // A run of consecutive words to read, or one word to write.
+    struct Op {
+        uint32_t address;
+        uint32_t words = 1;
+        bool write = false;
+        uint32_t value = 0;
+    };
+    // Carries out the operations in order, packed into as few packets as possible.
+    // Returns everything that was read.
+    std::vector<uint32_t> batch(std::span<const Op> ops);
+
     // A prebuilt packet that reads the same words `samples` times over.
     struct ReadPlan {
         Bytes request;

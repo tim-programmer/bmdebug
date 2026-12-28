@@ -30,6 +30,10 @@ public:
     // As above, for commands that answer with a single DAP_OK status byte.
     void commandOk(std::span<const uint8_t> request);
 
+    // Several commands, with as many in flight as the probe can hold. Returns the
+    // responses in order.
+    std::vector<Bytes> commands(std::span<const Bytes> requests);
+
     void setClock(uint32_t hz);
 
     // Sends `request` over and over with `depth` packets in flight. `onResponse` gets each
@@ -39,6 +43,9 @@ public:
                 const std::function<bool(std::span<const uint8_t>)> &onResponse);
 
 private:
+    void send(std::span<const uint8_t> request);
+    Bytes receive(uint8_t id);
+
     struct Impl;
     std::unique_ptr<Impl> d;
 };

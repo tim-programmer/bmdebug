@@ -72,9 +72,19 @@ std::optional<Spectrum> computeSpectrum(const History &h, size_t variable, uint6
         const double a = t(i) - t(i - 1), b = t(i + 1) - t(i);
         return ((y(i) - y(i - 1)) / a * b + (y(i + 1) - y(i)) / b * a) / (a + b);
     };
+    // Stream frames are evenly spaced already, apart from tiny corrections to the clock.
+    bool even = true;
+    for (size_t i = 1; i < n && even; i++)
+        even = std::abs(t(i) - t(i - 1) - step) < 0.05 * step;
+
     std::vector<Complex> x(n);
     double mean = 0;
     for (size_t i = 0, k = 0; i < n; i++) {
+        if (even) {
+            x[i] = y(i);
+            mean += y(i) / double(n);
+            continue;
+        }
         const double at = t0 + double(i) * step;
         while (k + 2 < n && t(k + 1) <= at)
             k++;

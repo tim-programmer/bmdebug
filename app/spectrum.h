@@ -17,6 +17,6 @@ struct Spectrum {
 // missing value comes sooner, it uses the largest power of two that fits after it, and
 // returns nothing below 256 samples.
 //
-// The samples are not evenly spaced, so they are first interpolated onto an even grid.
+// Polled samples are not evenly spaced, so they are first interpolated onto an even grid.
 // That is accurate for signals well below the sample rate and rolls off towards half of it.
 std::optional<Spectrum> computeSpectrum(const History &history, size_t variable, uint64_t end, size_t points);
