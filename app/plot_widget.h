@@ -37,6 +37,7 @@ public:
 
     // Times at which the target was reset, in order.
     void setResets(std::vector<double> times);
+    void setEmptyText(const QString &text); // shown while there are no samples. Empty: how to get some
     const std::vector<double> &resets() const { return m_resets; }
 
     QSize sizeHint() const override { return {900, 600}; }
@@ -76,4 +77,5 @@ private:
     double m_span = 1.0;
     std::optional<double> m_viewEnd; // set while paused
     std::optional<double> m_cursorX, m_dragX;
+    QString m_emptyText;
 };

@@ -31,6 +31,8 @@ constexpr uint32_t kRttMagic = 0x47474553; // "SEGG", the first word of the cont
 std::optional<RttChannels> readRtt(Memory &memory, uint32_t address);
 // Takes everything out of an up-buffer. Throws RttChanged if the buffer is not what it was.
 Bytes rttTake(Memory &memory, const RttBuffer &buffer);
+// What an up-buffer still holds, taken out or not. Changes nothing. It may begin in mid-line.
+Bytes rttKept(Memory &memory, const RttBuffer &buffer);
 // Puts as much into a down-buffer as there is room for, and returns how much that was.
 size_t rttPut(Memory &memory, const RttBuffer &buffer, std::span<const uint8_t> data);
 

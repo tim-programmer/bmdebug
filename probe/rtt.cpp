@@ -71,6 +71,15 @@ Bytes rttTake(Memory &memory, const RttBuffer &b)
     return data;
 }
 
+Bytes rttKept(Memory &memory, const RttBuffer &b)
+{
+    const uint32_t written = offsets(memory, b).written;
+    Bytes data = memory.readBytes(b.data, b.size);
+    std::rotate(data.begin(), data.begin() + written, data.end()); // the oldest first
+    std::erase(data, 0); // not used so far
+    return data;
+}
+
 size_t rttPut(Memory &memory, const RttBuffer &b, std::span<const uint8_t> data)
 {
     const auto [written, read] = offsets(memory, b);

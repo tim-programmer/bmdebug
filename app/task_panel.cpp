@@ -233,7 +233,7 @@ void TaskPanel::show(const probe::Rtos &rtos)
     const QString name = QString::fromStdString(rtos.name());
     m_state = !rtos.started() ? tr("%1 has not started yet").arg(name)
                        : rtos.complete() ? tr("%1, %2 tasks, tick %L3").arg(name).arg(rtos.tasks().size()).arg(rtos.ticks())
-                                         : tr("%1, looking for tasks…").arg(name);
+                                         : tr("%1, %2 of %3 tasks so far, tick %L4").arg(name).arg(rtos.tasks().size()).arg(rtos.count()).arg(rtos.ticks());
     showSummary();
     QStringList lines;
     for (const auto &h : rtos.hints())

@@ -184,7 +184,7 @@ void LiveSampler::run(const Config &config)
             for (const auto &o : config.others)
                 others.push_back(differs(o.address, o.words));
 
-            if (!live)
+            if (!live && !connection->recorded())
                 connection->core().resume();
 
             hz = 0;
@@ -227,6 +227,7 @@ void LiveSampler::run(const Config &config)
             m_status.state = State::Running;
             m_status.connection = connection->name();
             m_status.liveReads = live;
+            m_status.recorded = connection->recorded();
             m_status.unlocked = unlocked;
             m_status.coreHz = hz;
             m_status.programMismatch = mismatch;
@@ -248,6 +249,8 @@ void LiveSampler::finish(State state, const std::string &error)
     const std::lock_guard lock(m_mutex);
     m_status.state = state;
     m_status.error = error;
+    if (std::exchange(m_status.recorded, false)) // what comes next need not be one
+        m_status.liveReads = true;
     for (const auto &job : std::exchange(m_jobs, {}))
         job->done.set_exception(std::make_exception_ptr(std::runtime_error("not connected")));
 }

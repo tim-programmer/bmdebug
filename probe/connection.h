@@ -10,12 +10,13 @@
 namespace probe {
 
 struct Endpoint {
-    enum class Kind { CmsisDap, JLink, GdbServer };
+    enum class Kind { CmsisDap, JLink, GdbServer, File };
     Kind kind = Kind::CmsisDap;
     std::string serial;         // probes; empty: the only one
     uint32_t swdHz = 8'000'000; // probes
     std::string host = "localhost"; // GDB server
     uint16_t port = 3333;           // GDB server
+    std::string path = {};          // file: see openCoreFile()
     bool mailbox = false;           // probes: if the chip keeps debuggers out, see MemAp::openMailbox()
     bool pinReset = false;          // probes: first reset the target through its pin
 };
@@ -34,6 +35,8 @@ public:
     virtual RunControl &core() = 0;
     // False if memory can only be read while the core is halted.
     virtual bool liveReads() const { return true; }
+    // True if this only is what a halted target once held. Nothing can be changed then.
+    virtual bool recorded() const { return false; }
     // Whether Endpoint::mailbox was needed, and worked. The chip was reset then.
     virtual bool unlocked() const { return false; }
 };

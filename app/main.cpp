@@ -14,7 +14,7 @@ int main(int argc, char **argv)
     QCommandLineParser args;
     args.setApplicationDescription(QStringLiteral("Live plots of Cortex-M variables over CMSIS-DAP."));
     args.addHelpOption();
-    args.addPositionalArgument(QStringLiteral("elf"), QStringLiteral("Firmware ELF, and those of any bootloaders. Default: the last ones used."),
+    args.addPositionalArgument(QStringLiteral("elf"), QStringLiteral("Firmware ELF, and those of any bootloaders, or a snapshot. Default: the last ones used."),
                                QStringLiteral("[elf...]"));
     args.process(app);
 
@@ -23,6 +23,11 @@ int main(int argc, char **argv)
     const QString last = settings.value(QStringLiteral("elf")).toString();
     const QStringList plotted = settings.value(QStringLiteral("plotted")).toStringList();
     window.show();
+    const QString first = args.positionalArguments().value(0);
+    if (probe::isCoreFile(first.toStdString())) {
+        window.openSnapshot(first);
+        return app.exec();
+    }
     const bool opened = !args.positionalArguments().isEmpty() ? window.openElf(args.positionalArguments().first())
                                                               : !last.isEmpty() && window.openElf(last, true);
     for (const QString &other : args.positionalArguments().mid(1))

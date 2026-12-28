@@ -104,6 +104,12 @@ The *Machine* menu has memory (also while running), disassembly and the CPU regi
 
 *Terminal* shows text that the firmware prints through SEGGER RTT, and sends it what you type.
 
+### Snapshots
+
+*Snapshot* saves what the halted target holds, for instance after a crash. Open the file later to look at variables,
+tasks and call stacks without the board. It holds all of the RAM, which can include keys and passwords. See
+`docs/debugging.md`.
+
 ### Tasks
 
 If the program contains FreeRTOS, a **Tasks** panel appears: every task with its state,
@@ -230,6 +236,10 @@ A program of over 250 KB as a fourth argument also tests cancelling:
 `profile_test` checks the profile of the PoC program:
 
     QT_QPA_PLATFORM=offscreen build/profile_test poc/firmware/build/poc.elf /tmp
+
+`snapshot_test` saves snapshots of a crash, of tasks and of text, and compares them with the board:
+
+    QT_QPA_PLATFORM=offscreen build/snapshot_test poc/faults/build/faults.elf poc/rtos/build/rtos.elf poc/firmware/build/poc.elf /tmp
 
 `register_test` reads and changes peripheral registers. It hangs the chip's bus on purpose and resets the board
 through its pin, so the program in RAM is gone afterwards:

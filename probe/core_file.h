@@ -1,0 +1,49 @@
+// Keeps what a halted target holds in an ELF core file, and looks at such a file later as if it
+// were the target. GDB can open the files too, along with the program's ELF.
+#pragma once
+#include "probe/connection.h"
+#include "probe/flash.h"
+#include "probe/variables.h"
+
+#include <atomic>
+#include <map>
+#include <memory>
+#include <span>
+#include <string>
+#include <vector>
+
+namespace probe {
+
+struct CoreFile {
+    std::vector<Segment> memory; // in ascending order, and apart from each other
+    std::map<uint8_t, uint32_t> registers; // numbered as in RunControl
+    RunControl::Reason reason = RunControl::Reason::None;
+    uint32_t reasonAddress = 0;
+    // The rest is empty if another program wrote the file.
+    std::string connection, taken; // what it was read through, and when
+    struct Elf {
+        std::string path, hash;
+    };
+    std::vector<Elf> programs;
+    std::vector<uint32_t> tasks; // see Rtos::expect()
+};
+
+struct CaptureProgress {
+    std::atomic<uint32_t> bytes = 0;
+    std::atomic<bool> cancel = false;
+};
+
+// Reads the registers, what `segments` cover, the RAM around those that are written to and
+// around the stack pointers, and the core's own fault and interrupt registers. No peripherals,
+// as reading some of them has side effects. What cannot be read is left out. Writes nothing.
+// Throws if the core is running.
+CoreFile capture(Memory &memory, RunControl &core, std::span<const Program::Segment> segments, CaptureProgress &progress);
+
+Bytes writeCoreFile(const CoreFile &core);
+CoreFile readCoreFile(const std::string &path); // throws
+bool isCoreFile(const std::string &path);
+
+// A halted core that cannot be changed.
+std::unique_ptr<Connection> openCoreFile(const std::string &path);
+
+} // namespace probe

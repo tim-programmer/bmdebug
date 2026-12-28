@@ -147,6 +147,22 @@ int main(int argc, char **argv)
     CHECK(source->current() && source->current()->path().endsWith("/boot.c"));
     show("halted");
     CHECK(status().contains("wait_for_update") && status().contains("boot.c") && status().contains("in boot.elf") && !status().contains("may be left over"));
+    { // The same from a snapshot, in another window.
+        const QString path = shots + "/stages.core";
+        CHECK(w.saveSnapshot(path));
+        WAIT(!w.savingSnapshot() && w.snapshotError().isEmpty());
+        MainWindow later;
+        later.show();
+        CHECK(later.openSnapshot(path) && later.programs() == w.programs());
+        auto &gdb2 = later.debugger()->gdb();
+        WAIT(gdb2.state() == Session::Halted && gdb2.frames().size() == gdb.frames().size() && gdb2.frames()[0].address == gdb.frames()[0].address);
+        WAIT(later.runningProgram() == bootElf && later.shownProgram() == bootElf);
+        QString text;
+        for (auto *l : later.statusBar()->findChildren<QLabel *>())
+            text += l->text() + ' ';
+        std::printf("      %s\n", qPrintable(text));
+        CHECK(text.contains("wait_for_update") && text.contains("in boot.elf") && !text.contains("⚠"));
+    }
     // Its own variables, of which one has the same name as the application's.
     const auto value = [&](const char *name) {
         auto *model = w.variables()->model();

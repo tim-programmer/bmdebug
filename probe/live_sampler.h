@@ -47,6 +47,7 @@ public:
         uint32_t pc = 0;       // while halted
         unsigned restarts = 0; // resets that did not come from here
         std::vector<double> restartTimes; // of the latest, on the time line of the samples
+        bool recorded = false; // see Connection::recorded()
         bool liveReads = true; // false: nothing can be sampled over this connection
         double coreHz = 0;            // 0: no usable cycle counter, so times come from the host
         bool programMismatch = false; // target memory differs from Config::code

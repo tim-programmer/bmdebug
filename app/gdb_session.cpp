@@ -50,8 +50,10 @@ void GdbSession::start(const QString &gdb, const std::vector<ProgramFile> &progr
     // -nx: somebody's .gdbinit could change how GDB answers.
     m_process.start(gdb, {QStringLiteral("-nx"), QStringLiteral("-q"), QStringLiteral("--interpreter=mi3")});
     setState(State::Offline);
+    // Our server listens before GDB is told of it. If it has gone, a retry would block GDB for 15 s.
     for (const char *setting : {"mi-async on", "confirm off", "pagination off", "print elements 64",
-                                "backtrace limit 64", "style enabled off", "remotetimeout 5"})
+                                "backtrace limit 64", "style enabled off", "remotetimeout 5",
+                                "tcp auto-retry off"})
         send(QStringLiteral("-gdb-set ") + QLatin1String(setting));
     m_programs = programs;
     for (size_t i = 0; i < programs.size(); i++)
@@ -191,6 +193,7 @@ void GdbSession::quit()
     m_whenListed.clear();
     m_epoch++;
     m_task.clear();
+    m_stale = 0;
     m_state = State::Off;
 }
 
@@ -299,13 +302,18 @@ GdbSession::Frame GdbSession::frameOf(const QVariantMap &f)
     return frame;
 }
 
-void GdbSession::connectTarget(quint16 port, bool thenContinue)
+void GdbSession::connectTarget(quint16 port, bool thenContinue, bool faulted)
 {
     if (m_state != State::Offline)
         return;
     setState(State::Connecting);
     m_pausing = thenContinue;
+    m_faultedBefore = faulted;
     send(QStringLiteral("-target-select remote localhost:%1").arg(port), [this](const MiRecord &r) {
+        if (m_stale > 0) {
+            m_stale--;
+            return;
+        }
         if (r.name != QLatin1String("error"))
             return; // "stopped" follows
         m_pausing = false;
@@ -318,6 +326,7 @@ void GdbSession::disconnected()
 {
     if (m_state == State::Off || m_state == State::Offline)
         return;
+    m_stale += m_state == State::Connecting;
     m_pausing = false;
     m_whenHalted.clear();
     send(QStringLiteral("-target-disconnect"));
@@ -326,7 +335,7 @@ void GdbSession::disconnected()
 
 void GdbSession::stopped(const QVariantMap &data)
 {
-    if (m_state == State::Off || m_state == State::Offline)
+    if (m_state == State::Off || m_state == State::Offline || m_stale > 0)
         return; // left over from a connection that is gone
     const QString reason = data[QStringLiteral("reason")].toString();
     if (reason.startsWith(QLatin1String("exited"))) {
@@ -349,7 +358,7 @@ void GdbSession::stopped(const QVariantMap &data)
     m_reason = reason;
     m_stopNumber = data[QStringLiteral("bkptno")].toInt();
     m_stopDetail.clear();
-    m_faulted = data[QStringLiteral("signal-name")].toString() == QLatin1String("SIGSEGV");
+    m_faulted = std::exchange(m_faultedBefore, false) || data[QStringLiteral("signal-name")].toString() == QLatin1String("SIGSEGV");
     for (const char *key : {"wpt", "hw-rwpt", "hw-awpt"})
         if (const auto w = data[QLatin1String(key)].toMap(); !w.isEmpty()) {
             const auto value = data[QStringLiteral("value")].toMap();

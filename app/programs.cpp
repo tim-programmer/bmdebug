@@ -31,6 +31,7 @@ std::unique_ptr<MainWindow::Other> MainWindow::loadOther(const QString &path)
     auto o = std::make_unique<Other>();
     o->path = QFileInfo(path).absoluteFilePath();
     o->time = QFileInfo(path).lastModified();
+    o->hash = hashOf(path);
     o->program = probe::readProgram(path.toStdString());
     o->lines = std::make_unique<probe::SourceLines>(path.toStdString());
     try {

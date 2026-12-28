@@ -1,6 +1,7 @@
 #include "probe/connection.h"
 #include "probe/cmsis_dap.h"
 #include "probe/core_debug.h"
+#include "probe/core_file.h"
 #include "probe/gdb_remote.h"
 #include "probe/jlink.h"
 #include "probe/mem_ap.h"
@@ -50,6 +51,7 @@ std::unique_ptr<Connection> connect(const Endpoint &e)
     case Endpoint::Kind::JLink:
         return open(reach([&] { return std::make_unique<JLink>(e.serial); }));
     case Endpoint::Kind::GdbServer: return reach([&] { return std::make_unique<GdbRemote>(e.host, e.port); });
+    case Endpoint::Kind::File: return reach([&] { return openCoreFile(e.path); });
     case Endpoint::Kind::CmsisDap: break;
     }
     return open(reach([&] { return std::make_unique<CmsisDap>(e.serial); }));

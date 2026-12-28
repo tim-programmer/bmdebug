@@ -131,6 +131,12 @@ void PlotWidget::setTasks(std::vector<TaskRow> rows)
     update();
 }
 
+void PlotWidget::setEmptyText(const QString &text)
+{
+    m_emptyText = text;
+    update();
+}
+
 void PlotWidget::setResets(std::vector<double> times)
 {
     if (times == m_resets)
@@ -268,7 +274,7 @@ void PlotWidget::paintEvent(QPaintEvent *)
         p.setPen(muted);
         p.drawText(rect(), Qt::AlignCenter | Qt::TextWordWrap,
                    nothing ? tr("Tick variables on the left to plot them.")
-                           : tr("No samples yet. Press Start to connect."));
+                   : m_emptyText.isEmpty() ? tr("No samples yet. Press Start to connect.") : m_emptyText);
         return;
     }
 

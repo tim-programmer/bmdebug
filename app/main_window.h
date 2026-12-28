@@ -3,6 +3,7 @@
 #include "app/register_panel.h"
 #include "probe/rtt.h"
 #include "app/profile.h"
+#include "probe/core_file.h"
 #include "app/task_load.h"
 #include "probe/stages.h"
 #include "app/history.h"
@@ -62,6 +63,13 @@ public:
     bool setPlotted(const QString &name, bool on);
     void start(bool pinReset = false);
     void stop();
+
+    // Keeps what the halted target holds in a file. It takes a moment, see savingSnapshot().
+    bool saveSnapshot(const QString &path);
+    bool savingSnapshot() const { return m_capturing != nullptr; }
+    // Shows such a file in place of a target, until stop(). Opens its program too.
+    bool openSnapshot(const QString &path);
+    const QString &snapshotError() const { return m_snapshotError; } // of the last time
 
     // What start() connects to. The address is for a GDB server, as HOST:PORT.
     void setEndpoint(probe::Endpoint::Kind kind, const QString &address = {});
@@ -143,6 +151,12 @@ private:
     std::optional<Chip> askChip();
     void showValueAt(class SourceEdit *edit, const QString &expression, const QPoint &globalPos);
     std::optional<probe::Node> globalNamed(const std::string &expression) const;
+    void begin(probe::LiveSampler::Config config); // completes and uses it
+    static QByteArray hashOf(const QString &path);
+    void askSaveSnapshot();
+    void askOpenSnapshot();
+    void checkCapture();
+    bool refuseInSnapshot(); // and says so
     void beginProgramming();
     void checkProgramming(); // shows how it is going, or how it went
     void request(std::function<void(probe::RunControl &)> f);
@@ -170,11 +184,25 @@ private:
         probe::ProgramProgress progress;
         probe::ProgramResult result;
     };
+    struct Capturing {
+        QString path;
+        std::vector<probe::Program::Segment> segments;
+        std::vector<probe::CoreFile::Elf> programs;
+        std::vector<uint32_t> tasks;
+        probe::CaptureProgress progress;
+        probe::CoreFile result;
+    };
+    std::shared_ptr<Capturing> m_capturing; // shared with the sampler's thread
+    std::future<void> m_captured;
+    QString m_snapshotError;
+    QStringList m_snapshotChanged; // programs that were built again since the one that is shown
+    QAction *m_saveSnapshot;
     std::function<bool()> m_hover; // shows the value once it is there, and returns true then
     std::shared_ptr<Programming> m_programming; // shared with the sampler's thread
     std::future<void> m_programmed;             // valid once it has begun
     QString m_programError;
     QDateTime m_elfTime;                        // when the ELF that is open was built
+    QByteArray m_elfHash;
     uint32_t m_entry = 0;
     uint32_t m_placePc = 1; // what m_place is for
     QString m_place;
@@ -182,6 +210,7 @@ private:
     struct Other {
         QString path;
         QDateTime time;
+        QByteArray hash;
         probe::Program program;
         std::unique_ptr<probe::SourceLines> lines;
         uint32_t entry = 0;
@@ -293,6 +322,7 @@ private:
     std::shared_ptr<RttRead> m_rttRead;
     std::future<void> m_rttReading;
     bool m_rttBusy = false; // look again soon
+    int m_rttKept = -1; // the channel whose text was taken from a snapshot
     double m_rttTime = 0;
     RegisterPanel *m_registers;
     uint32_t addressOf(const QString &expression) const; // throws if there is none

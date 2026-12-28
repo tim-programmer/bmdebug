@@ -59,7 +59,8 @@ public:
     State state() const { return m_state; }
     bool attached() const { return m_state == State::Halted || m_state == State::Running; }
 
-    void connectTarget(quint16 port, bool thenContinue);
+    // `faulted`: the core halted because of a fault. GDB does not tell when it connects.
+    void connectTarget(quint16 port, bool thenContinue, bool faulted = false);
     // To be called when the server ends the connection.
     void disconnected();
 
@@ -176,7 +177,8 @@ private:
     bool m_shown = false; // whether the views hold anything
     QString m_reason, m_stopDetail;
     int m_stopNumber = 0;
-    bool m_faulted = false;
+    int m_stale = 0; // connections that ended before GDB answered
+    bool m_faulted = false, m_faultedBefore = false;
     std::vector<Value> m_locals;
     unsigned m_epoch = 0;       // counts stops and frame changes, to drop late replies
     QStringList m_handles;

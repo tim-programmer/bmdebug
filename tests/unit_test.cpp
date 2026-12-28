@@ -8,6 +8,7 @@
 #include "app/zip_file.h"
 #include "app/task_load.h"
 #include "app/spectrum.h"
+#include "probe/core_file.h"
 #include "probe/definitions.h"
 #include "probe/flash.h"
 #include "probe/rsp.h"
@@ -66,7 +67,8 @@ struct FakeChip final : probe::Memory, probe::RunControl {
     {
         std::vector<uint32_t> words;
         for (const Op &op : ops)
-            words.push_back(op.address >= 0xE0000000 ? 0 : at(op.address) | at(op.address + 1) << 8 | at(op.address + 2) << 16 | uint32_t(at(op.address + 3)) << 24);
+            for (uint32_t x = op.address; x != op.address + 4 * op.words; x += 4)
+                words.push_back(x >= 0xE0000000 ? 0 : at(x) | at(x + 1) << 8 | at(x + 2) << 16 | uint32_t(at(x + 3)) << 24);
         return words;
     }
     void repeat(std::span<const uint32_t>, const std::function<bool(std::span<const uint32_t>)> &, bool, Errands *) override { }
@@ -424,6 +426,28 @@ private slots:
         QCOMPARE(rtos->tasks().size(), size_t(3));
         QVERIFY(rtos->tasks()[2].state == State::Blocked && rtos->tasks()[2].waitingFor == "notification");
         QCOMPARE(rtos->tasks()[2].stackPeak.value_or(0), 84u);
+
+        // Halted while the kernel moves a task from one list to another, for as long as it takes.
+        t.list("xDelayedTaskList1", {});
+        t.set("tcb[1].xStateListItem.pxContainer", 0);
+        for (int i = 0; i < 12; i++)
+            t.round(*rtos);
+        QVERIFY(rtos->complete() && rtos->tasks().size() == 3 && rtos->tasks()[1].name == "main" && rtos->tasks()[1].state == State::Ready);
+        rtos->clear(); // now nothing leads to it
+        for (int i = 0; i < 12; i++)
+            t.round(*rtos);
+        QVERIFY(!rtos->complete() && rtos->tasks().size() == 2 && rtos->count() == 3);
+        rtos->clear();
+        rtos->expect({t.at("tcb[0]"), t.at("tcb[1]"), t.at("tcb[2]"), 0x40000000, 3});
+        for (int i = 0; i < 12; i++)
+            t.round(*rtos);
+        QVERIFY(rtos->complete() && rtos->tasks().size() == 3 && rtos->tasks()[1].name == "main");
+        // But if it is not counted any more, it was deleted.
+        t.set("uxCurrentNumberOfTasks", 2);
+        for (int i = 0; i < 6; i++)
+            t.round(*rtos);
+        QCOMPARE(rtos->tasks().size(), size_t(2));
+        t.set("uxCurrentNumberOfTasks", 3);
 
         // The tick count wraps, and the lists change places. This is not a reset.
         t.list("xDelayedTaskList1", {});
@@ -1485,6 +1509,105 @@ private slots:
         // Things that go in circles, or nowhere.
         QCOMPARE(readRegisterMap("<device><peripherals><peripheral derivedFrom='B'><name>A</name></peripheral><peripheral derivedFrom='A'><name>B</name></peripheral>"
                                  "<peripheral derivedFrom='C'><name>C</name></peripheral><peripheral derivedFrom='gone'><name>D</name></peripheral></peripherals></device>").peripherals.size(), size_t(4));
+    }
+
+    void snapshots()
+    {
+        using namespace probe;
+        FakeChip chip;
+        chip.a.start = 0x10000000;
+        for (size_t i = 0; i < chip.ram.size(); i++)
+            chip.ram[i] = uint8_t(i * 7 + i / 251);
+        chip.flash[5] = 1;
+        for (uint8_t i = 0; i < 21; i++)
+            chip.r[i] = 0x100u + i;
+        chip.r[17] = 0x20008000; // just behind the RAM
+        chip.r[18] = 0x30000000; // there is nothing
+        CaptureProgress progress;
+        const std::vector<Program::Segment> segments{{0x10000004, 0x1800, false}, {0x20001010, 0x20, true}};
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, capture(chip, chip, segments, progress)); // it runs
+        chip.halted = true;
+        CoreFile file = capture(chip, chip, segments, progress);
+        const auto part = [](const CoreFile &f, uint32_t address) {
+            for (const auto &s : f.memory)
+                if (s.address == address)
+                    return s.data;
+            return Bytes();
+        };
+        QCOMPARE(part(file, 0x20000000), chip.ram); // all of it, though the program only mentions a little
+        QCOMPARE(part(file, 0x10000000).size(), size_t(0x2000)); // but of the flash only what is used
+        QCOMPARE(part(file, 0xE000ED00).size(), size_t(240));
+        QCOMPARE(uint32_t(progress.bytes), 0xA000u);
+        QCOMPARE(chip.resetCount, 0);
+        // One segment from the RAM to somewhere far behind it, with a stack at the end.
+        chip.r[17] = 0x20000100;
+        file = capture(chip, chip, std::vector<Program::Segment>{{0x20000000, 0x1FFFF000, true}}, progress);
+        QCOMPARE(part(file, 0x20000000), chip.ram);
+        progress.cancel = true;
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, capture(chip, chip, segments, progress));
+
+        file.reason = RunControl::Reason::Watchpoint;
+        file.reasonAddress = 0x20000010;
+        file.taken = "2026-12-29 12:00:00";
+        file.connection = "a\nprobe";
+        file.programs = {{"/some where/a.elf", "abc"}, {"/b.elf", ""}};
+        file.registers[33] = 5;
+        file.tasks = {0x20000100, 0x20000200};
+        for (uint8_t i = 64; i < 96; i++)
+            file.registers[i] = i * 3u;
+        const Bytes bytes = writeCoreFile(file);
+        QTemporaryDir dir;
+        const QString path = dir.filePath("x.core");
+        const auto save = [&](const Bytes &b) {
+            QFile f(path);
+            QVERIFY(f.open(QIODevice::WriteOnly) && f.write(reinterpret_cast<const char *>(b.data()), qint64(b.size())) == qint64(b.size()));
+        };
+        save(bytes);
+        QVERIFY(isCoreFile(path.toStdString()) && !isCoreFile(TEST_DATA "/kernel.elf") && !isCoreFile("/nowhere"));
+        const CoreFile back = readCoreFile(path.toStdString());
+        QVERIFY(back.registers == file.registers && back.reason == file.reason && back.reasonAddress == file.reasonAddress);
+        QCOMPARE(back.connection, std::string("a probe"));
+        QCOMPARE(back.taken, file.taken);
+        QCOMPARE(back.programs.size(), size_t(2));
+        QCOMPARE(back.tasks, file.tasks);
+        QVERIFY(back.programs[0].path == "/some where/a.elf" && back.programs[0].hash == "abc" && back.programs[1].hash.empty());
+        QCOMPARE(back.memory.size(), file.memory.size());
+        for (size_t i = 0; i < back.memory.size(); i++)
+            QVERIFY(back.memory[i].address == file.memory[i].address && back.memory[i].data == file.memory[i].data);
+
+        // As a connection.
+        const auto c = openCoreFile(path.toStdString());
+        QVERIFY(c->recorded() && !c->liveReads() && c->core().state() == RunControl::State::Halted && c->core().hasFpu());
+        QCOMPARE(c->name(), std::string("Snapshot x.core of 2026-12-29 12:00:00"));
+        uint32_t address = 0;
+        QVERIFY(c->core().reason(&address) == RunControl::Reason::Watchpoint && address == 0x20000010);
+        QCOMPARE(c->core().readRegister(15), 0x10Fu);
+        QCOMPARE(c->memory().readBytes(0x20007FFD, 3), Bytes(chip.ram.end() - 3, chip.ram.end()));
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, c->memory().readBytes(0x20007FFD, 4));
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, c->memory().read32(0x1FFFFFFC));
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, c->memory().read32(0xFFFFFFFC));
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, c->memory().write32(0x20000000, 0));
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, c->memory().writeBytes(0x20000000, Bytes{1}));
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, c->core().resume());
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, c->core().writeRegister(0, 1));
+
+        // Damaged files are refused or read, but nothing worse.
+        for (const size_t size : {size_t(0), size_t(3), size_t(51), size_t(60), size_t(400), bytes.size() / 2}) {
+            save(Bytes(bytes.begin(), bytes.begin() + ptrdiff_t(size)));
+            QVERIFY_THROWS_EXCEPTION(std::runtime_error, readCoreFile(path.toStdString()));
+        }
+        std::mt19937 random(1);
+        const Bytes small = writeCoreFile({{{0x20000000, Bytes(64)}}, file.registers, file.reason, 0, "", "", {}, {}});
+        for (int i = 0; i < 3000; i++) {
+            Bytes broken = small;
+            for (int k = 0; k < 3; k++)
+                broken[random() % (i % 2 ? 160 : broken.size())] = uint8_t(random());
+            save(broken);
+            try {
+                readCoreFile(path.toStdString());
+            } catch (const std::runtime_error &) {
+            }
+        }
     }
 };
 

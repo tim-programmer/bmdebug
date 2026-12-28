@@ -514,6 +514,19 @@ MainWindow::MainWindow()
     });
     resetButton->setMenu(resetMenu);
     debug->addWidget(resetButton);
+    auto *snapshotButton = new QToolButton;
+    snapshotButton->setText(tr("Snapshot"));
+    snapshotButton->setIcon(QIcon::fromTheme(QStringLiteral("camera-photo"), style()->standardIcon(QStyle::SP_DriveFDIcon)));
+    snapshotButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    snapshotButton->setPopupMode(QToolButton::InstantPopup);
+    auto *snapshotMenu = new QMenu(snapshotButton);
+    m_saveSnapshot = snapshotMenu->addAction(tr("Save…"), this, &MainWindow::askSaveSnapshot);
+    m_saveSnapshot->setToolTip(tr("Keeps the RAM and registers of the halted target, to look at later without it.\n"
+                                  "That includes keys and passwords, if the firmware has any in RAM"));
+    snapshotMenu->addAction(tr("Open…"), this, &MainWindow::askOpenSnapshot)->setToolTip(tr("Shows a snapshot in place of a target"));
+    snapshotMenu->setToolTipsVisible(true);
+    snapshotButton->setMenu(snapshotMenu);
+    debug->addWidget(snapshotButton);
     debug->addSeparator();
     m_serve = debug->addAction(QIcon::fromTheme(QStringLiteral("network-connect"), style()->standardIcon(QStyle::SP_ComputerIcon)),
                                tr("Serve GDB"));
@@ -632,6 +645,7 @@ bool MainWindow::openElf(const QString &path, bool quiet)
             statusBar()->showMessage(tr("Compile the source files of %1 with -g to see its tasks.").arg(QString::fromStdString(kernel)), 15000);
     m_elfPath = QFileInfo(path).absoluteFilePath();
     m_elfTime = QFileInfo(path).lastModified();
+    m_elfHash = hashOf(path);
     m_entry = 0;
     try {
         m_entry = probe::readImage(path.toStdString()).entry;
@@ -988,6 +1002,7 @@ void MainWindow::updateValues(const probe::LiveSampler::Status &status)
         m_rttRead.reset();
         m_rttOut.clear();
         m_rttBusy = false;
+        m_rttKept = -1;
         return;
     }
     auto &watcher = m_sampler.watcher();
@@ -1114,6 +1129,13 @@ void MainWindow::checkRtt(const probe::Snapshot &snapshot)
     }
     m_terminal->setNote({});
     const auto &up = m_rtt->up[size_t(channel)];
+    if (m_sampler.status().recorded) { // the last of it, once, though it has been shown before
+        if (std::exchange(m_rttKept, channel) != channel) {
+            m_terminal->clear();
+            post([read, up](probe::Memory &m) { read->data = probe::rttKept(m, up); });
+        }
+        return;
+    }
     const auto written = word(up.written()), taken = word(up.written() + 4);
     std::optional<probe::RttBuffer> down;
     for (const auto &b : m_rtt->down)
@@ -1161,6 +1183,8 @@ void MainWindow::finishRtt()
 
 void MainWindow::sendRtt(const QByteArray &bytes)
 {
+    if (refuseInSnapshot())
+        return;
     if (m_sampler.status().state != State::Running) {
         statusBar()->showMessage(tr("Nothing is connected to send that to."), 5000);
         return;
@@ -1200,6 +1224,8 @@ void MainWindow::showMemory(const QString &expression)
 
 void MainWindow::writeValue(const probe::Edit &edit)
 {
+    if (refuseInSnapshot())
+        return;
     try {
         m_requests.push_back(m_sampler.post([edit](probe::Memory &m, probe::RunControl &) { probe::write(m, edit); }));
     } catch (const std::exception &e) {
@@ -1282,16 +1308,10 @@ void MainWindow::start(bool pinReset)
         statusBar()->showMessage(tr("Open the firmware's ELF first."), 5000);
         return;
     }
-    if (m_rtos)
-        m_rtos->clear();
-    m_tasksTimer.invalidate();
     probe::LiveSampler::Config config;
     config.endpoint.kind = probe::Endpoint::Kind(m_kind->currentData().toInt());
     config.endpoint.swdHz = m_clock->currentData().toUInt();
     config.endpoint.pinReset = pinReset;
-    m_stuckAt.clear();
-    m_unlockTold = false;
-    m_registerWritten.reset();
     if (config.endpoint.kind == probe::Endpoint::Kind::GdbServer) {
         const QString address = m_address->text().trimmed();
         const qsizetype colon = address.lastIndexOf(QLatin1Char(':'));
@@ -1304,10 +1324,21 @@ void MainWindow::start(bool pinReset)
             return;
         }
     }
+    config.catchResets = m_catchResets->isChecked();
+    begin(std::move(config));
+}
+
+void MainWindow::begin(probe::LiveSampler::Config config)
+{
+    if (m_rtos)
+        m_rtos->clear();
+    m_tasksTimer.invalidate();
+    m_stuckAt.clear();
+    m_unlockTold = false;
+    m_registerWritten.reset();
     config.codeAddress = m_program.codeAddress;
     config.code = m_program.code;
     config.entry = firstEntry();
-    config.catchResets = m_catchResets->isChecked();
     for (const auto &o : m_others)
         config.others.push_back({o->program.codeAddress, o->program.code});
     m_history.clear();
@@ -1317,7 +1348,9 @@ void MainWindow::start(bool pinReset)
     m_streamHistory.clear();
     m_plot->setResets({});
     m_plot->setPaused(false);
+    m_plot->setEmptyText(config.endpoint.kind == probe::Endpoint::Kind::File ? tr("A snapshot is of one moment, so there is nothing to plot.") : QString());
     m_counted.clear();
+    m_tasks->setLoad({});
     m_countTimer.start();
     m_rate = 0;
     m_rateFrom = 0;
@@ -1437,12 +1470,15 @@ bool MainWindow::attachDebugger(bool thenContinue)
         statusBar()->showMessage(QString::fromLocal8Bit(e.what()), 8000);
         return false;
     }
-    m_debugger->gdb().connectTarget(m_ownGdb->port(), thenContinue);
+    m_debugger->gdb().connectTarget(m_ownGdb->port(), thenContinue, m_sampler.status().core == probe::RunControl::State::Halted &&
+                                                                              m_sampler.status().haltReason == probe::RunControl::Reason::Fault);
     return true;
 }
 
 void MainWindow::resetTarget(bool halt)
 {
+    if (refuseInSnapshot())
+        return;
     if (m_debugger->gdb().attached())
         m_debugger->gdb().reset(halt);
     else
@@ -1452,6 +1488,8 @@ void MainWindow::resetTarget(bool halt)
 void MainWindow::toggleHalt()
 {
     auto &gdb = m_debugger->gdb();
+    if (refuseInSnapshot())
+        return;
     if (gdb.state() == GdbSession::State::Halted)
         return gdb.resume();
     if (gdb.state() == GdbSession::State::Running)
@@ -1520,6 +1558,8 @@ void MainWindow::stop()
 {
     if (m_programming) // the sampler waits for it to end
         m_programming->progress.cancel = true;
+    if (m_capturing)
+        m_capturing->progress.cancel = true;
     // Ending the server removes the breakpoints from the chip and lets the core run.
     m_ownGdb.reset();
     m_debugger->gdb().disconnected();
@@ -1569,6 +1609,7 @@ void MainWindow::tick()
     if (m_hover && m_hover())
         m_hover = {};
     checkProgramming();
+    checkCapture();
     // The source debugger connects by itself only if there is something for it to show or do.
     const bool halted = status.core == probe::RunControl::State::Halted;
     if (status.state == State::Running && !m_programming && !m_attachTried && !(m_gdb && m_gdb->connected()) &&
@@ -1792,6 +1833,8 @@ void MainWindow::readRegisters(std::vector<std::pair<uint32_t, uint32_t>> all)
 
 void MainWindow::writeRegister(const RegisterEdit &edit)
 {
+    if (refuseInSnapshot())
+        return;
     m_registerWritten = edit.to.address;
     m_registerTimer.start();
     try {
@@ -1839,6 +1882,8 @@ void MainWindow::program()
         m_programming->progress.cancel = true;
         return;
     }
+    if (m_capturing || refuseInSnapshot())
+        return;
     if (m_elfPath.isEmpty()) {
         statusBar()->showMessage(tr("Open the firmware's ELF first."), 5000);
         return;
@@ -1949,7 +1994,7 @@ void MainWindow::showStatus(const probe::LiveSampler::Status &status)
                                         : tr("Write the program to the target's flash, or RAM if it is made for that, and start it (Ctrl+P)"));
     const bool active = status.state == State::Running || status.state == State::Connecting;
     m_run->setText(active ? tr("Stop") : tr("Start"));
-    m_run->setToolTip(active ? tr("Disconnect from the probe (F5)")
+    m_run->setToolTip(active ? (status.recorded ? tr("Close the snapshot (F5)") : tr("Disconnect from the probe (F5)"))
                              : tr("Connect and sample. Does not reset or halt the target (F5)"));
     m_run->setIcon(active ? QIcon::fromTheme(QStringLiteral("media-playback-stop"), style()->standardIcon(QStyle::SP_MediaStop))
                           : QIcon::fromTheme(QStringLiteral("media-playback-start"), style()->standardIcon(QStyle::SP_MediaPlay)));
@@ -1965,17 +2010,19 @@ void MainWindow::showStatus(const probe::LiveSampler::Status &status)
                            : QIcon::fromTheme(QStringLiteral("debug-pause"), style()->standardIcon(QStyle::SP_MediaPause)));
     const auto session = m_debugger->gdb().state();
     const bool connecting = session == GdbSession::State::Connecting, source = session == GdbSession::State::Halted;
-    m_halt->setEnabled(running && !(halted && gdb) && !connecting);
-    m_step->setEnabled(halted && !gdb && !connecting && session != GdbSession::State::Running);
+    m_saveSnapshot->setEnabled(halted && !status.recorded && !m_programming && !m_capturing);
+    m_programAction->setEnabled(!status.recorded && !m_capturing);
+    m_halt->setEnabled(running && !status.recorded && !(halted && gdb) && !connecting);
+    m_step->setEnabled(halted && !status.recorded && !gdb && !connecting && session != GdbSession::State::Running);
     for (auto *a : {m_stepOver, m_stepInto, m_stepOut})
-        a->setEnabled(running && source);
+        a->setEnabled(running && source && !status.recorded);
     m_toggleBreak->setEnabled(session != GdbSession::State::Off);
-    m_reset->setEnabled(running && !gdb && !connecting);
-    m_resetHalt->setEnabled(running && !gdb && !connecting);
-    const bool pin = !gdb && !connecting && status.state != State::Connecting && !m_elfPath.isEmpty() &&
+    m_reset->setEnabled(running && !status.recorded && !gdb && !connecting);
+    m_resetHalt->setEnabled(running && !status.recorded && !gdb && !connecting);
+    const bool pin = !status.recorded && !gdb && !connecting && status.state != State::Connecting && !m_elfPath.isEmpty() &&
                      m_kind->currentData().toInt() != int(probe::Endpoint::Kind::GdbServer);
     m_pinReset->setEnabled(pin);
-    m_resetButton->setEnabled(((running && !gdb && !connecting) || pin) && !m_programming);
+    m_resetButton->setEnabled(((running && !status.recorded && !gdb && !connecting) || pin) && !m_programming);
     m_serve->setEnabled(!connecting && !m_debugger->gdb().attached());
     const auto holds = [](const History &h) { return !h.empty() && !h.variables().empty(); };
     const bool hasData = holds(m_history) || holds(m_streamHistory);
@@ -2015,13 +2062,20 @@ void MainWindow::showStatus(const probe::LiveSampler::Status &status)
         m_state->setText(tr("Programming: %1, %2%").arg(tr(steps[int(p.step.load())])).arg(total ? int(100.0 * p.done / total) : 0));
         for (auto *a : {m_halt, m_step, m_stepOver, m_stepInto, m_stepOut, m_toggleBreak, m_reset, m_resetHalt, m_serve, m_run})
             a->setEnabled(false);
+    } else if (m_capturing) {
+        m_state->setText(tr("Saving a snapshot: %L1 KB so far").arg(m_capturing->progress.bytes / 1024));
+        for (auto *a : {m_halt, m_step, m_stepOver, m_stepInto, m_stepOut, m_toggleBreak, m_reset, m_resetHalt, m_serve})
+            a->setEnabled(false);
+        m_run->setEnabled(true); // that cancels it
     } else {
         m_run->setEnabled(true);
     }
     QStringList warnings;
     if (!m_elfPath.isEmpty() && !m_program.typed)
         warnings << tr("⚠ No debug info: types are guessed, so floats show as integers");
-    if (!status.liveReads)
+    if (status.recorded && !m_snapshotChanged.isEmpty())
+        warnings << tr("⚠ %1 was built again since this snapshot, so names and values may be wrong").arg(m_snapshotChanged.join(QStringLiteral(", ")));
+    if (!status.liveReads && !status.recorded)
         warnings << tr("⚠ This GDB server cannot read memory while the core runs, so there are no live plots");
     if (const auto wrong = mismatches(status); !wrong.isEmpty() && !m_programming)
         warnings << (m_others.empty() ? tr("⚠ The target is not running this ELF, so values may be wrong")

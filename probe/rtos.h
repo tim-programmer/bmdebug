@@ -38,6 +38,9 @@ public:
     virtual void update(const Snapshot &snapshot) = 0;
     // Forgets what it has found, for instance because the target was reset.
     virtual void clear() = 0;
+    // Tasks that were there when the core halted, by `id`. The kernel may have been moving one
+    // of them from one list to another just then, and nothing leads to it. For after clear().
+    virtual void expect(const std::vector<uint32_t> &ids) = 0;
 
     // Holds the running task's `id`. Nothing if there are several cores, with one each.
     virtual std::optional<Variable> current() const = 0;
@@ -45,6 +48,7 @@ public:
     const std::vector<RtosTask> &tasks() const { return m_tasks; }
     bool started() const { return m_started; }  // whether the scheduler runs
     bool complete() const { return m_complete; } // whether these are all the tasks
+    uint32_t count() const { return m_total; }   // how many there are, by the kernel's own count
     uint32_t ticks() const { return m_ticks; }
     // What to change in the program to see more.
     const std::vector<std::string> &hints() const { return m_hints; }
@@ -53,7 +57,7 @@ protected:
     std::vector<RtosTask> m_tasks; // in order of `id`
     std::vector<std::string> m_hints;
     bool m_started = false, m_complete = false;
-    uint32_t m_ticks = 0;
+    uint32_t m_ticks = 0, m_total = 0;
 };
 
 // Null if the program has no kernel that is known here. `program` must outlive the result.

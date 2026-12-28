@@ -132,6 +132,14 @@ public:
         m_started = m_complete = m_filled = false;
     }
 
+    void expect(const std::vector<uint32_t> &ids) override
+    {
+        m_ticks = 0; // these count from another time
+        for (const uint32_t tcb : ids)
+            if (isMemory(tcb) && m_known.size() < kMaxTasks)
+                m_known.try_emplace(tcb).first->second.expected = true;
+    }
+
     void addWords(std::vector<uint32_t> &words) const override
     {
         for (const uint32_t a : {m_count, m_tick, m_running, m_delayedNow})
@@ -192,6 +200,7 @@ public:
             m_started = *running != 0;
         }
         m_ticks = *tick;
+        m_total = *count;
         if (!m_started)
             return;
 
@@ -209,6 +218,14 @@ public:
             for (const uint32_t offset : {m_next, m_previous})
                 link(word(s, list + m_end + offset));
 
+        // If a task that is known is in no list and the kernel counts one more than there are in
+        // them, the kernel is just moving it. It stays like that if the core halts then.
+        size_t listed = 0;
+        for (const auto &[tcb, task] : m_known)
+            listed += word(s, tcb + m_state + m_owner) == tcb &&
+                      (current.contains(tcb) || m_lists.contains(word(s, tcb + m_state + m_container).value_or(0)));
+        size_t moving = *count > listed ? *count - listed : 0;
+
         for (auto it = m_known.begin(); it != m_known.end();) {
             auto &[tcb, task] = *it;
             const auto top = word(s, tcb + m_top);
@@ -216,7 +233,11 @@ public:
                 it = gone(task) ? m_known.erase(it) : std::next(it);
                 continue;
             }
-            if (describe(s, tcb, task, current.contains(tcb), *top)) {
+            // One that is just being created looks the same, in memory that another may have had.
+            const bool moves = moving && !current.contains(tcb) && word(s, tcb + m_state + m_container) == 0u &&
+                               (task.expected || (!task.info.name.empty() && task.info.name == nameOf(s, tcb)));
+            if (describe(s, tcb, task, current.contains(tcb), moves, *top)) {
+                moving -= moves;
                 task.missing = 0;
                 task.shown = true;
                 link(word(s, tcb + m_state + m_next));
@@ -255,7 +276,7 @@ private:
     enum class Kind { Ready, Delayed, Pending, Suspended, Deleted };
     struct Task {
         RtosTask info;
-        bool shown = false;
+        bool shown = false, expected = false;
         unsigned missing = 0;
         uint32_t stack = 0;
         // Unused stack still holds the pattern it was filled with. A search finds where that
@@ -339,8 +360,19 @@ private:
         return task.missing >= kForgotten;
     }
 
-    // Returns false if this does not look like a task, or it is just moving between lists.
-    bool describe(const Snapshot &s, uint32_t tcb, Task &task, bool current, uint32_t top)
+    std::string nameOf(const Snapshot &s, uint32_t tcb) const
+    {
+        char text[65] = {};
+        s.read(tcb + m_name, m_nameSize, reinterpret_cast<uint8_t *>(text));
+        std::string name = text;
+        for (char &c : name)
+            if (uint8_t(c) < 0x20)
+                c = '?';
+        return name;
+    }
+
+    // Returns false if this does not look like a task. `moves`: it is in no list.
+    bool describe(const Snapshot &s, uint32_t tcb, Task &task, bool current, bool moves, uint32_t top)
     {
         const auto owner = word(s, tcb + m_state + m_owner), owner2 = word(s, tcb + m_event + m_owner),
                    priority = word(s, tcb + m_priority), list = word(s, tcb + m_state + m_container),
@@ -351,7 +383,7 @@ private:
             return false;
         const auto kind = m_lists.find(*list);
         const bool pending = m_lists.contains(*event);
-        if (kind == m_lists.end() && !current)
+        if (kind == m_lists.end() && !current && !moves)
             return false;
 
         RtosTask &t = task.info;
@@ -364,12 +396,7 @@ private:
         t.number = number;
         t.runTime = m_runTime ? word(s, tcb + m_runTime->offset) : std::nullopt;
         t.id = tcb;
-        char name[65] = {};
-        s.read(tcb + m_name, m_nameSize, reinterpret_cast<uint8_t *>(name));
-        t.name = name;
-        for (char &c : t.name)
-            if (uint8_t(c) < 0x20)
-                c = '?';
+        t.name = nameOf(s, tcb);
         t.idle = std::any_of(m_idle.begin(), m_idle.end(), [&](uint32_t a) { return word(s, a) == tcb; });
         t.savedStack = tcb + m_top;
         t.priority = *priority;
@@ -387,6 +414,8 @@ private:
         const bool waits = kind != m_lists.end() && (kind->second == Kind::Delayed || kind->second == Kind::Suspended) && !pending;
         if (current) {
             t.state = State::Running;
+        } else if (moves) {
+            t.state = State::Ready; // or about to be, as only a running task can start to wait
         } else if (!waits) {
             t.state = kind->second == Kind::Deleted ? State::Deleted : State::Ready;
         } else {

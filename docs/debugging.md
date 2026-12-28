@@ -259,6 +259,27 @@ in interrupts and on the process stack, and lockup. TrustZone faults are recogni
 - Division by zero is only a fault if the program sets `DIV_0_TRP`. Otherwise the result is 0.
 - A `bkpt` instruction halts the core, and Continue goes on behind it.
 
+## Snapshots
+
+**Snapshot > Save…** in the second toolbar keeps what a halted target holds in a file. **Open…**, or
+`build/bmdebug crash.core`, shows it later without the target: variables, memory, tasks and their call stacks,
+CPU registers, the explanation of a fault, and what is left in the RTT buffers. Nothing can run or be
+changed then. **Stop** closes it.
+
+- It holds the CPU's registers, the core's own fault and interrupt registers, the program as it is in the
+  target, and all the RAM that is connected to what the program or its stacks use. For the 384 KB of the
+  MCXN947 that takes a second.
+- **It can contain secrets**: everything in RAM, such as keys and passwords, and the full path of the
+  ELF. Only you can read the file at first. Look at that before you pass it on.
+- **Keep the ELF.** It is not in the file. If it was built again since, the app says so, as names and values may be
+  wrong then. If it has moved, the app asks for it.
+- Peripheral registers are not saved, since reading some of them changes something or hangs the chip.
+  Plots are not saved either.
+- The file is an ELF core file. GDB can open it: `arm-none-eabi-gdb app.elf crash.core`. The app also opens those that
+  GDB wrote with `generate-core-file`. They hold less, so variables or tasks may be missing.
+- Tested on the MCXN947 with a fault, 18 FreeRTOS tasks and RTT text: RAM, registers, call stacks and the task table
+  were the same as live. Also with a crashed application that is back in its bootloader. Not tested with external RAM.
+
 ## Run control
 
 **Halt/Continue** (F8), **Instruction** (Ctrl+F10) and **Reset**. The status bar shows why
