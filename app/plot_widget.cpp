@@ -131,6 +131,39 @@ void PlotWidget::setTasks(std::vector<TaskRow> rows)
     update();
 }
 
+void PlotWidget::setResets(std::vector<double> times)
+{
+    if (times == m_resets)
+        return;
+    m_resets = std::move(times);
+    update();
+}
+
+void PlotWidget::drawResets(QPainter &p, const QRectF &area) const
+{
+    const double t1 = viewEnd(), t0 = t1 - m_span;
+    const QFontMetricsF fm(font());
+    const QColor line = mix(palette().color(QPalette::Base), palette().color(QPalette::Text), 0.65);
+    const QString text = tr("reset");
+    const double w = fm.horizontalAdvance(text) + 6;
+    double free = area.left(); // no text before this
+    for (const double t : m_resets) {
+        if (t < t0 || t > t1)
+            continue;
+        const double x = area.left() + (t - t0) / m_span * area.width();
+        p.setPen(QPen(line, 1, Qt::DashLine));
+        p.drawLine(QPointF(x, area.top()), QPointF(x, area.bottom()));
+        const double left = x + w <= area.right() ? x + 3 : x - w;
+        if (left < free)
+            continue; // the line has to do
+        free = left + w;
+        const QRectF box(left, area.top() + 2, w, fm.height());
+        p.fillRect(box, palette().color(QPalette::Base));
+        p.setPen(line);
+        p.drawText(box, Qt::AlignCenter, text);
+    }
+}
+
 void PlotWidget::drawTimeline(QPainter &p, const QRectF &area, const std::vector<double> &timeTicks) const
 {
     const QColor base = palette().color(QPalette::Base), ink = palette().color(QPalette::Text);
@@ -413,6 +446,8 @@ void PlotWidget::paintEvent(QPaintEvent *)
         }
         p.restore();
     }
+
+    drawResets(p, area.adjusted(0, headerH, 0, 0));
 
     if (hoverTime) {
         const double t = *hoverTime, x = toX(t);

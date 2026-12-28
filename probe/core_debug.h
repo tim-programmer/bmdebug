@@ -30,6 +30,7 @@ public:
     void setWatchpoint(uint32_t address, uint32_t size, Access access) override;
     void clearWatchpoint(uint32_t address, uint32_t size, Access access) override;
     void catchFaults(bool on) override;
+    bool catchResets(bool on) override;
     void detach() override;
     uint32_t haltFlagAddress() const override;
     void noteRestart() override;
@@ -50,9 +51,13 @@ private:
     void prepare();
     void restore(); // writes all comparators again
     void clearAll();
+    void remove(uint32_t breakpoint);
+    void guardReset(bool on);
 
     MemAp &m_mem;
     bool m_prepared = false, m_stepped = false, m_catching = false;
+    bool m_catchingResets = false, m_atReset = false;
+    uint32_t m_guard = 0; // breakpoint of our own on the program's first instruction
     uint32_t m_hit = 0; // address of the watchpoint that halted the core
     bool m_v8 = true; // FPB and DWT come in two register layouts
     std::vector<uint32_t> m_breakpoints; // address per comparator; kFree if unused

@@ -5,6 +5,9 @@
 #include "probe/jlink.h"
 #include "probe/mem_ap.h"
 
+#include <chrono>
+#include <thread>
+
 namespace probe {
 namespace {
 
@@ -26,13 +29,28 @@ private:
 
 std::unique_ptr<Connection> connect(const Endpoint &e)
 {
+    const auto reach = [](auto make) {
+        try {
+            return make();
+        } catch (const std::exception &error) {
+            throw Unavailable(error.what());
+        }
+    };
+    const auto open = [&](std::unique_ptr<DapLink> link) {
+        if (e.pinReset) {
+            link->holdReset(true);
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            link->holdReset(false);
+        }
+        return std::make_unique<ProbeConnection>(std::move(link), e.swdHz);
+    };
     switch (e.kind) {
     case Endpoint::Kind::JLink:
-        return std::make_unique<ProbeConnection>(std::make_unique<JLink>(e.serial), e.swdHz);
-    case Endpoint::Kind::GdbServer: return std::make_unique<GdbRemote>(e.host, e.port);
+        return open(reach([&] { return std::make_unique<JLink>(e.serial); }));
+    case Endpoint::Kind::GdbServer: return reach([&] { return std::make_unique<GdbRemote>(e.host, e.port); });
     case Endpoint::Kind::CmsisDap: break;
     }
-    return std::make_unique<ProbeConnection>(std::make_unique<CmsisDap>(e.serial), e.swdHz);
+    return open(reach([&] { return std::make_unique<CmsisDap>(e.serial); }));
 }
 
 } // namespace probe

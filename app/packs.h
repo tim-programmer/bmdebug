@@ -2,6 +2,7 @@
 #pragma once
 #include "probe/flash.h"
 
+#include <QByteArray>
 #include <QString>
 #include <QStringList>
 #include <vector>
@@ -18,3 +19,5 @@ QStringList findPacks(const QStringList &extra = {});
 std::vector<Chip> chipsIn(const QString &pack); // throws
 // Throws if there are none that work.
 std::vector<probe::FlashAlgorithm> flashAlgorithms(const Chip &chip);
+// The description of its registers, for readRegisterMap(). Throws if there is none.
+QByteArray registerDescription(const Chip &chip);

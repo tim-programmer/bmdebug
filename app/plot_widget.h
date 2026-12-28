@@ -35,6 +35,10 @@ public:
     void setTasks(std::vector<TaskRow> rows);
     const std::vector<TaskRow> &tasks() const { return m_tasks; }
 
+    // Times at which the target was reset, in order.
+    void setResets(std::vector<double> times);
+    const std::vector<double> &resets() const { return m_resets; }
+
     QSize sizeHint() const override { return {900, 600}; }
     QSize minimumSizeHint() const override { return {300, 160}; }
 
@@ -58,6 +62,7 @@ private:
     QRectF plotArea() const;
     QRectF laneArea() const; // without the timeline
     bool hasTimeline() const { return m_taskHistory && !m_taskHistory->variables().empty(); }
+    void drawResets(QPainter &p, const QRectF &area) const;
     void drawTimeline(QPainter &p, const QRectF &area, const std::vector<double> &timeTicks) const;
 
     // Times of the oldest and newest samples of anything plotted.
@@ -67,6 +72,7 @@ private:
     const History *m_taskHistory = nullptr;
     std::vector<TaskRow> m_tasks;
     std::vector<int> m_colors;
+    std::vector<double> m_resets;
     double m_span = 1.0;
     std::optional<double> m_viewEnd; // set while paused
     std::optional<double> m_cursorX, m_dragX;

@@ -35,6 +35,7 @@
 #ifndef MINIMAL
 #define configRECORD_STACK_HIGH_ADDRESS 1
 #define INCLUDE_uxTaskGetStackHighWaterMark 1
+#define configUSE_TRACE_FACILITY 1
 /* Counts each task's time in cycles, to check the debugger's figures. */
 #define configGENERATE_RUN_TIME_STATS 1
 #define portCONFIGURE_TIMER_FOR_RUN_TIME_STATS() \

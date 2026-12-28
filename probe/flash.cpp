@@ -352,29 +352,45 @@ ProgramResult programTarget(Memory &memory, RunControl &core, std::span<const Fl
     }
 
     // Halt before the old program changes clocks and such, as the routines expect a fresh chip.
-    core.halt();
     const uint32_t vectors = image.segments.front().address;
-    core.setEntry(0);
-    // What runs first is at the start of the flash. That can be a bootloader.
-    std::vector<uint32_t> tables;
-    for (const Region &r : regions)
-        if (!r.sectors.empty())
-            tables.push_back(r.algorithm->start);
-    if (!tables.empty())
-        tables.push_back(vectors);
-    for (const uint32_t table : tables) {
-        try {
-            const uint32_t stack = memory.read32(table), old = memory.read32(table + 4);
-            if (isRam(stack) && (old & 1) && !isRam(old) && old < 0xE0000000) {
-                core.setEntry(old);
-                break;
+    const auto holdStill = [&] {
+        core.halt();
+        core.setEntry(0);
+        // What runs first is at the start of the flash. That can be a bootloader.
+        std::vector<uint32_t> tables;
+        for (const Region &r : regions)
+            if (!r.sectors.empty())
+                tables.push_back(r.algorithm->start);
+        if (!tables.empty())
+            tables.push_back(vectors);
+        for (const uint32_t table : tables) {
+            try {
+                const uint32_t stack = memory.read32(table), old = memory.read32(table + 4);
+                if (isRam(stack) && (old & 1) && !isRam(old) && old < 0xE0000000) {
+                    core.setEntry(old);
+                    break;
+                }
+            } catch (const std::exception &) { // such as if it is erased
+                memory.clearErrors();
             }
-        } catch (const std::exception &) { // such as if it is erased
-            memory.clearErrors();
         }
+        core.reset(true);
+        core.catchFaults(true);
+    };
+    // The old program may be resetting the chip again and again, which keeps us out at times.
+    const auto giveUp = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    for (;;) {
+        try {
+            holdStill();
+            break;
+        } catch (const std::exception &) {
+            if (std::chrono::steady_clock::now() > giveUp)
+                throw;
+        }
+        check(progress);
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        core.recover();
     }
-    core.reset(true);
-    core.catchFaults(true);
 
     size_t total = 0;
     for (const Region &r : regions)

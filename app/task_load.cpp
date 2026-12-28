@@ -37,3 +37,44 @@ std::map<uint32_t, double> taskLoad(const History &h, double from, double to)
         share /= total;
     return load;
 }
+
+bool CountedLoad::update(const probe::Rtos &rtos, double now)
+{
+    constexpr double kEvery = 0.9;
+    const auto &tasks = rtos.tasks();
+    if (!rtos.complete() || std::none_of(tasks.begin(), tasks.end(), [](const auto &t) { return t.runTime.has_value(); })) {
+        clear();
+        return false;
+    }
+    const bool restarted = rtos.ticks() < m_ticks;
+    if (!m_counts.empty() && !restarted && (now - m_since < kEvery || rtos.ticks() == m_ticks))
+        return false;
+    std::map<uint32_t, double> load;
+    double total = 0;
+    const bool first = m_counts.empty() || restarted;
+    std::map<uint32_t, Count> counts;
+    for (const auto &t : tasks) {
+        if (!t.runTime)
+            continue;
+        counts[t.id] = {t.number, *t.runTime};
+        const auto old = m_counts.find(t.id);
+        const bool same = old != m_counts.end() && old->second.number == t.number;
+        const uint32_t ran = *t.runTime - (same ? old->second.time : 0); // the counters may wrap
+        if (ran)
+            load[t.id] = ran;
+        total += ran;
+    }
+    m_counts = std::move(counts);
+    m_since = now;
+    m_ticks = rtos.ticks();
+    if (first)
+        return false;
+    for (auto &[id, share] : load)
+        share /= total;
+    if (load.empty()) // nothing else has had the core
+        for (const auto &t : tasks)
+            if (t.state == probe::RtosTask::State::Running)
+                load[t.id] = 1;
+    m_load = std::move(load);
+    return true;
+}

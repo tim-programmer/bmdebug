@@ -95,6 +95,11 @@ void JLink::setSpeed(uint32_t hz)
     check(jaylink_set_speed(d->handle, uint16_t(std::clamp<uint32_t>(hz / 1000, 5, 50000))), "setting the clock");
 }
 
+void JLink::holdReset(bool on)
+{
+    check(on ? jaylink_clear_reset(d->handle) : jaylink_set_reset(d->handle), "moving the reset pin");
+}
+
 } // namespace probe
 
 #else
@@ -108,6 +113,7 @@ bool JLink::available() { return false; }
 const std::string &JLink::name() const { throw std::logic_error("no J-Link"); }
 Bytes JLink::shift(const Bytes &, const Bytes &, size_t) { return {}; }
 void JLink::setSpeed(uint32_t) { }
+void JLink::holdReset(bool) { }
 
 } // namespace probe
 

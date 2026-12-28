@@ -4,6 +4,7 @@
 #include "probe/run_control.h"
 
 #include <memory>
+#include <stdexcept>
 #include <string>
 
 namespace probe {
@@ -15,6 +16,13 @@ struct Endpoint {
     uint32_t swdHz = 8'000'000; // probes
     std::string host = "localhost"; // GDB server
     uint16_t port = 3333;           // GDB server
+    bool pinReset = false;          // probes: first reset the target through its pin
+};
+
+// The probe or GDB server itself cannot be reached, whatever the target does.
+class Unavailable : public std::runtime_error {
+public:
+    using std::runtime_error::runtime_error;
 };
 
 class Connection {

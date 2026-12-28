@@ -3,6 +3,7 @@
 #include "app/history.h"
 #include "app/packs.h"
 #include "app/path_map.h"
+#include "app/registers.h"
 #include "app/zip_file.h"
 #include "app/task_load.h"
 #include "app/spectrum.h"
@@ -428,6 +429,94 @@ private slots:
         for (int i = 0; i < 3; i++)
             t.round(*rtos);
         QCOMPARE(rtos->tasks()[1].ticksLeft.value_or(0), 20u);
+    }
+
+    // What a kernel built with configUSE_TRACE_FACILITY and run-time counters tells as well.
+    void tracedTasks()
+    {
+        const auto p = probe::readProgram(TEST_DATA "/kernel.elf");
+        const auto rtos = probe::findRtos(p);
+        Target t{p, {}};
+        for (int i = 0; i < 2; i++) {
+            const std::string tcb = "tcb[" + std::to_string(i) + "]";
+            const uint32_t stack = t.at("stack[" + std::to_string(i) + "]");
+            t.set(tcb + ".pxStack", stack);
+            t.set(tcb + ".pxTopOfStack", stack + 200);
+            for (uint32_t a = 0; a < 256; a += 4)
+                t.memory[stack + a] = a < 100 ? 0xA5A5A5A5 : a;
+            for (const char *item : {".xStateListItem", ".xEventListItem"})
+                t.memory[t.at(tcb + item) + 12] = t.at(tcb);
+            t.memory[t.at(tcb + ".pcTaskName")] = 'a' + uint32_t(i);
+            t.set(tcb + ".uxTCBNumber", uint32_t(i) + 1);
+            t.set(tcb + ".ulRunTimeCounter", 0xFFFFFFF0);
+        }
+        for (const char *list : {"pxReadyTasksLists[1]", "pxReadyTasksLists[2]", "xDelayedTaskList1", "xDelayedTaskList2"})
+            t.list(list, {});
+        t.list("pxReadyTasksLists[0]", {0});
+        t.list("xSuspendedTaskList", {1});
+        t.set("pxDelayedTaskList", t.at("xDelayedTaskList1"));
+        t.set("pxCurrentTCB", t.at("tcb[0]"));
+        t.set("uxCurrentNumberOfTasks", 2);
+        t.set("xTickCount", 100);
+        t.set("xSchedulerRunning", 1);
+        // The second one waits for a semaphore.
+        t.list("queue.xTasksWaitingToSend", {});
+        t.list("queue.xTasksWaitingToReceive", {1}, "xEventListItem");
+        for (const char *list : {"queue.xTasksWaitingToSend", "queue.xTasksWaitingToReceive"})
+            t.set(std::string(list) + ".xListEnd.xItemValue", 0xFFFFFFFF);
+        t.set("queue.uxLength", 1);
+        t.set("handle", t.at("queue"));
+        const auto waiting = [&](uint32_t type, uint32_t head, uint32_t size) {
+            rtos->clear();
+            t.memory[t.at("queue.ucQueueType")] = type;
+            t.set("queue.pcHead", head);
+            t.set("queue.uxItemSize", size);
+            for (int i = 0; i < 8; i++)
+                t.round(*rtos);
+            return rtos->tasks().size() == 2 ? rtos->tasks()[1].waitingFor : std::string("?");
+        };
+        QCOMPARE(waiting(3, 0x20000000, 0), "binary semaphore handle");
+        QCOMPARE(waiting(2, 0x20000000, 0), "counting semaphore handle");
+        QCOMPARE(waiting(1, 0, 0), "mutex handle");
+        QCOMPARE(waiting(4, 0, 0), "recursive mutex handle");
+        QCOMPARE(waiting(5, 0x20000000, 4), "queue set handle");
+        QCOMPARE(waiting(0, 0x20000000, 4), "data in queue handle");
+        QVERIFY(waiting(77, 0x20000000, 0).ends_with("semaphore handle"));
+        t.set("handle", 0);
+        t.set("queue.uxQueueNumber", 12);
+        QVERIFY(waiting(3, 0x20000000, 0).ends_with(" (number 12)"));
+        QVERIFY(rtos->tasks()[0].number == 1u && rtos->tasks()[1].number == 2u);
+
+        // The load by the counters, which wrap here.
+        CountedLoad counted;
+        QVERIFY(!counted.update(*rtos, 0));
+        const auto after = [&](uint32_t first, uint32_t second, double now) {
+            t.memory[t.at("tcb[0].ulRunTimeCounter")] += first;
+            t.memory[t.at("tcb[1].ulRunTimeCounter")] += second;
+            t.memory[t.at("xTickCount")] += 10;
+            t.round(*rtos);
+            return counted.update(*rtos, now);
+        };
+        QVERIFY(!after(0, 0, 0.5)); // too soon
+        QVERIFY(after(75, 25, 1));
+        QCOMPARE(counted.load().at(t.at("tcb[0]")), 0.75);
+        QCOMPARE(counted.load().at(t.at("tcb[1]")), 0.25);
+        QVERIFY(after(0, 0, 2)); // no other task had the core
+        QVERIFY(counted.load() == (std::map<uint32_t, double>{{t.at("tcb[0]"), 1.0}}));
+        QVERIFY(!counted.update(*rtos, 9)); // halted: the ticks stand still
+
+        // Another task takes the place of the second one. Nothing of that may stick.
+        const uint32_t peak = rtos->tasks()[1].stackPeak.value_or(0);
+        for (uint32_t a = 0; a < 240; a += 4)
+            t.memory[t.at("stack[1]") + a] = 0xA5A5A5A5;
+        t.set("tcb[1].pxTopOfStack", t.at("stack[1]") + 240);
+        t.set("tcb[1].uxTCBNumber", 3);
+        t.set("tcb[1].ulRunTimeCounter", 50);
+        for (int i = 0; i < 8; i++)
+            t.round(*rtos);
+        QVERIFY(peak == 156 && rtos->tasks()[1].stackPeak == 16u && rtos->tasks()[1].number == 3u);
+        QVERIFY(after(150, 0, 10));
+        QCOMPARE(counted.load().at(t.at("tcb[1]")), 0.25);
     }
 
     // Bad pointers must not lead it astray, or to addresses outside memory.
@@ -1175,6 +1264,71 @@ private slots:
         h.append({b, a}, std::vector<double>{2, 20, 12});
         QCOMPARE(h.value(0, 2), 20.0);
         QCOMPARE(h.value(1, 2), 12.0);
+    }
+
+    void registerMaps()
+    {
+        const QByteArray svd = R"(<?xml version="1.0"?><device><name>X</name><size>32</size><access>read-write</access><peripherals>
+<peripheral><name>UART10</name><baseAddress>0x40001000</baseAddress></peripheral>
+<peripheral derivedFrom="UART2"><name>UART9</name><baseAddress>0x40009000</baseAddress></peripheral>
+<peripheral><name>UART2</name><description>A
+   port</description><baseAddress>0x40002000</baseAddress><registers>
+ <register><name>STAT</name><addressOffset>4</addressOffset><fields>
+  <field><name>OR</name><bitOffset>19</bitOffset><bitWidth>1</bitWidth><modifiedWriteValues>oneToClear</modifiedWriteValues></field>
+  <field><name>NZ</name><bitRange>[5:5]</bitRange><modifiedWriteValues>zeroToClear</modifiedWriteValues></field>
+  <field><name>MODE</name><lsb>8</lsb><msb>10</msb><enumeratedValues><name>modes</name>
+   <enumeratedValue><name>OFF</name><value>0</value></enumeratedValue><enumeratedValue><name>FAST</name><description>Quick</description><value>#101</value></enumeratedValue>
+   <enumeratedValue><name>ANY</name><value>0b1xx</value></enumeratedValue></enumeratedValues></field>
+  <field><name>MODE2</name><bitOffset>12</bitOffset><bitWidth>3</bitWidth><enumeratedValues derivedFrom="modes"/></field>
+  <field><name>BUSY</name><bitOffset>0</bitOffset><access>read-only</access></field>
+ </fields></register>
+ <register><name>DATA</name><addressOffset>0</addressOffset><size>8</size><readAction>modify</readAction></register>
+ <register><name>SET</name><addressOffset>1</addressOffset><size>8</size><access>write-only</access></register>
+ <register><dim>3</dim><dimIncrement>4</dimIncrement><dimIndex>A,B,C</dimIndex><name>M%s</name><addressOffset>0x10</addressOffset></register>
+ <cluster><dim>2</dim><dimIncrement>0x20</dimIncrement><name>CH[%s]</name><addressOffset>0x100</addressOffset>
+  <register><name>CTRL</name><addressOffset>8</addressOffset><size>0x10</size></register>
+  <register derivedFrom="CTRL"><name>CTRL2</name><addressOffset>10</addressOffset></register>
+  <cluster><name>IN</name><addressOffset>0x10</addressOffset><register><name>V</name><addressOffset>4</addressOffset></register></cluster></cluster>
+</registers></peripheral></peripherals></device>)";
+        using Keep = RegisterMap::Field::Keep;
+        const RegisterMap map = readRegisterMap(svd);
+        QCOMPARE(map.peripherals.size(), size_t(3));
+        QCOMPARE(map.peripherals[1].name, "UART9"); // before UART10
+        const auto &p = map.peripherals[0];
+        QCOMPARE(p.name, "UART2");
+        QCOMPARE(p.description, "A port");
+        QStringList names;
+        for (const auto &r : p.registers)
+            names << QStringLiteral("%1@%2/%3").arg(r.name).arg(r.address - p.base, 0, 16).arg(r.size);
+        QCOMPARE(names.join(' '), "DATA@0/1 SET@1/1 STAT@4/4 MA@10/4 MB@14/4 MC@18/4 CH[0].CTRL@108/2 CH[0].CTRL2@10a/2 CH[0].IN.V@114/4 "
+                                  "CH[1].CTRL@128/2 CH[1].CTRL2@12a/2 CH[1].IN.V@134/4");
+        QVERIFY(p.registers[0].readChanges && !p.registers[2].readChanges);
+        QVERIFY(!p.registers[1].readable && p.registers[1].writable);
+        const auto &stat = p.registers[2];
+        QCOMPARE(stat.fields.size(), size_t(5));
+        const auto &busy = stat.fields[0], &nz = stat.fields[1], &mode = stat.fields[2], &mode2 = stat.fields[3], &flag = stat.fields[4];
+        QVERIFY(busy.name == "BUSY" && !busy.writable && busy.readable);
+        QVERIFY(mode.bit == 8 && mode.width == 3 && mode.keep == Keep::AsRead && mode.mask() == 0x700);
+        QVERIFY(nz.bit == 5 && nz.keep == Keep::One && flag.keep == Keep::Zero);
+        QCOMPARE(map.values[size_t(mode.values)].size(), size_t(2));
+        QCOMPARE(map.values[size_t(mode.values)][1].value, 5u);
+        QCOMPARE(mode2.values, mode.values);
+        // Derived: the same registers, elsewhere.
+        QCOMPARE(map.peripherals[1].registers.size(), p.registers.size());
+        QCOMPARE(map.peripherals[1].registers[2].address, 0x40009004u);
+        QCOMPARE(map.peripherals[1].registers[2].fields[3].values, mode.values);
+
+        // Changing a field clears no flags.
+        QCOMPARE(withField(stat, mode, 0x00083101, 5), 0x00003521u);
+        QCOMPARE(withField(stat, flag, 0x00083101, 1), 0x00083121u);
+        QCOMPARE(withField(stat, mode, 0, 0xFF), 0x00000720u);
+
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, readRegisterMap("<device><peripherals><peripheral>"));
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, readRegisterMap("<other/>"));
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, readRegisterMap(""));
+        // Things that go in circles, or nowhere.
+        QCOMPARE(readRegisterMap("<device><peripherals><peripheral derivedFrom='B'><name>A</name></peripheral><peripheral derivedFrom='A'><name>B</name></peripheral>"
+                                 "<peripheral derivedFrom='C'><name>C</name></peripheral><peripheral derivedFrom='gone'><name>D</name></peripheral></peripherals></device>").peripherals.size(), size_t(4));
     }
 };
 

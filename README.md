@@ -88,6 +88,11 @@ limits and what was tested: `docs/debugging.md`.
 If the firmware ends up in a fault handler, the status bar says why, such as "division by
 zero", even while you are only plotting.
 
+### Registers
+
+*Registers* shows the chip's peripheral registers and fields by name, live and editable. See
+`docs/debugging.md` for what is read, and what is not.
+
 ### Tasks
 
 If the program contains FreeRTOS, a **Tasks** panel appears: every task with its state,
@@ -106,6 +111,11 @@ with the task's call stack and local variables. See `docs/debugging.md`.
   used. It needs `configCHECK_FOR_STACK_OVERFLOW 2` (or anything else that makes FreeRTOS fill
   new stacks), and the size of a stack that is not a static array needs
   `configRECORD_STACK_HIGH_ADDRESS 1`. The panel says so if they are missing.
+- With `configUSE_TRACE_FACILITY 1` there is also a column with each task's number, which tells apart
+  tasks of the same name, and binary semaphores, counting semaphores, recursive mutexes and queue sets are
+  called what they are. A queue without a name shows the number that `vQueueSetQueueNumber` gave it.
+- With `configGENERATE_RUN_TIME_STATS 1` the CPU load is also shown with the timeline off, from FreeRTOS's own
+  counters. That does not slow the plots, and misses no task however short it runs.
 - A queue, semaphore, mutex or event group is called by the global variable that holds its
   handle, and shown as an address if there is none.
 - The kernel's data changes while it is read, so a task that is just being created or deleted
@@ -128,6 +138,10 @@ When the core halts, source, call stack, variables and watch list are those of t
 in. So if the application crashes and the chip restarts into the bootloader, you see where in the
 bootloader it is. The connection survives such resets, and the status bar says when there was one.
 See `docs/debugging.md`.
+
+A dashed line in the plot marks each reset that did not come from the app. With several programs
+open, a variable is left blank while a program runs that does not have it. **Reset > Halt when the target
+resets itself** stops the core before the program starts again, whatever caused the reset.
 
 ### Spectrum (F7)
 
@@ -193,6 +207,11 @@ programs in the board's RAM. The first loads its own, and load the PoC program a
 A program of over 250 KB as a fourth argument also tests cancelling:
 
     make -C poc/firmware flash && QT_QPA_PLATFORM=offscreen build/flash_test poc/firmware/build/poc.elf poc/firmware/build/poc-flash.elf /tmp
+
+`register_test` reads and changes peripheral registers. It hangs the chip's bus on purpose and resets the board
+through its pin, so the program in RAM is gone afterwards:
+
+    QT_QPA_PLATFORM=offscreen build/register_test poc/firmware/build/poc.elf /tmp
 
 `stages_test` runs a bootloader and an application that crashes. **It also overwrites the start of the
 board's flash.**

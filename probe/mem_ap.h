@@ -22,6 +22,7 @@ public:
 
     Bytes readBytes(uint32_t addr, uint32_t size) override;
     void writeBytes(uint32_t addr, std::span<const uint8_t> data) override;
+    uint32_t readUnit(uint32_t addr, uint32_t size) override;
     uint32_t read32(uint32_t addr) override;
     void write32(uint32_t addr, uint32_t value) override;
     std::vector<uint32_t> batch(std::span<const Op> ops) override;

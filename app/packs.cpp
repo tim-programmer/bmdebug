@@ -84,6 +84,7 @@ struct Level {
     QStringList cores;
     QList<Algorithm> algorithms;
     QList<Memory> ram;
+    QList<QPair<QString, QString>> registers; // file and core
 };
 
 uint32_t number(const QXmlStreamAttributes &a, const char *name) { return a.value(QLatin1String(name)).toString().toUInt(nullptr, 0); }
@@ -117,6 +118,8 @@ void readChips(const QByteArray &xml, const std::function<void(const QString &, 
                                             text("default") == QLatin1String("1") || text("default") == QLatin1String("true")};
             if (is("memory") && (text("access").contains(QLatin1Char('w')) || text("id").contains(QLatin1String("RAM"))))
                 own.ram << Memory{number(a, "start"), number(a, "size")};
+            if (is("debug") && a.hasAttribute(QLatin1String("svd")))
+                own.registers << qMakePair(text("svd"), text("Pname"));
             r.skipCurrentElement();
         }
         if (!chip.isEmpty() && !divided)
@@ -127,6 +130,7 @@ void readChips(const QByteArray &xml, const std::function<void(const QString &, 
             level.cores = own.cores + level.cores;
             level.algorithms = own.algorithms + level.algorithms;
             level.ram = own.ram + level.ram;
+            level.registers = own.registers + level.registers;
         }
         return chips;
     };
@@ -175,9 +179,10 @@ std::vector<Chip> chipsIn(const QString &path)
     return chips;
 }
 
-std::vector<probe::FlashAlgorithm> flashAlgorithms(const Chip &chip)
+namespace {
+
+Level levelOf(const Chip &chip, const Pack &pack)
 {
-    const Pack pack(chip.pack);
     std::optional<Level> level;
     readChips(pack.description(), [&](const QString &name, const Level &l) {
         if (name == chip.name)
@@ -185,6 +190,26 @@ std::vector<probe::FlashAlgorithm> flashAlgorithms(const Chip &chip)
     });
     if (!level)
         fail(tr("%1 is not in its pack any more").arg(chip.name));
+    return *level;
+}
+
+} // namespace
+
+QByteArray registerDescription(const Chip &chip)
+{
+    const Pack pack(chip.pack);
+    const Level level = levelOf(chip, pack);
+    // The chip's own comes after that of its family.
+    for (auto it = level.registers.crbegin(); it != level.registers.crend(); ++it)
+        if (it->second.isEmpty() || level.cores.isEmpty() || it->second == level.cores.front())
+            return pack.read(it->first);
+    fail(tr("the pack has no description of the registers of %1").arg(chip.name));
+}
+
+std::vector<probe::FlashAlgorithm> flashAlgorithms(const Chip &chip)
+{
+    const Pack pack(chip.pack);
+    const std::optional<Level> level = levelOf(chip, pack);
     // Those marked as the default ones, or all if none is.
     const bool marked = std::any_of(level->algorithms.begin(), level->algorithms.end(), [](const auto &a) { return a.standard; });
     std::vector<probe::FlashAlgorithm> list;

@@ -159,6 +159,36 @@ MainWindow::MainWindow()
     m_breaksDock->setWidget(m_debugger->breakpointPanel());
     addDockWidget(Qt::BottomDockWidgetArea, m_breaksDock);
     m_breaksDock->hide();
+
+    m_registers = new RegisterPanel;
+    m_registersDock = new QDockWidget(tr("Registers"));
+    m_registersDock->setObjectName(QStringLiteral("registers"));
+    m_registersDock->setWidget(m_registers);
+    addDockWidget(Qt::RightDockWidgetArea, m_registersDock);
+    m_registersDock->hide();
+    connect(m_registersDock, &QDockWidget::visibilityChanged, this, &MainWindow::loadRegisters, Qt::QueuedConnection);
+    connect(m_registers, &RegisterPanel::chooseChip, this, [this] {
+        if (const auto c = askChip()) {
+            setChip(*c);
+            loadRegisters();
+        }
+    });
+    connect(m_registers, &RegisterPanel::readRequested, this, [this](uint32_t address, uint32_t size) { readRegisters({{address, size}}); });
+    connect(m_registers->model(), &RegisterModel::edited, this, &MainWindow::writeRegister);
+    connect(m_registers->model(), &RegisterModel::message, this, [this](const QString &text) { statusBar()->showMessage(text, 8000); });
+    m_registersTimer.setInterval(50);
+    connect(&m_registersTimer, &QTimer::timeout, this, [this] {
+        if (!m_registersLoading.valid() || m_registersLoading.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+            return;
+        m_registersTimer.stop();
+        try {
+            m_registers->setMap(m_registersLoading.get());
+            m_registers->model()->setRisky(riskyRegisters());
+        } catch (const std::exception &e) {
+            m_registers->setNote(tr("No registers: %1").arg(QString::fromLocal8Bit(e.what())), true);
+        }
+        loadRegisters(); // the chip may have changed meanwhile
+    });
     connect(m_debugger, &Debugger::sourceWanted, this, [this] { showSource(true); });
     connect(&m_debugger->gdb(), &GdbSession::framesChanged, this, [this] {
         const auto &gdb = m_debugger->gdb();
@@ -282,6 +312,9 @@ MainWindow::MainWindow()
     m_sourceAction->setShortcut(Qt::Key_F4);
     m_sourceAction->setToolTip(tr("Show source, call stack and local variables (F4)"));
     connect(m_sourceAction, &QAction::toggled, this, &MainWindow::showSource);
+    auto *registers = m_registersDock->toggleViewAction();
+    registers->setToolTip(tr("The chip's peripheral registers"));
+    bar->addAction(registers);
     auto *breaks = m_breaksDock->toggleViewAction();
     breaks->setIcon(QIcon::fromTheme(QStringLiteral("breakpoint"), QIcon::fromTheme(QStringLiteral("media-record"))));
     breaks->setShortcut(Qt::CTRL | Qt::Key_B);
@@ -376,6 +409,25 @@ MainWindow::MainWindow()
     m_reset = resetMenu->addAction(tr("Reset and run"), this, [this] { resetTarget(false); });
     m_resetHalt = resetMenu->addAction(tr("Reset and halt"), this, [this] { resetTarget(true); });
     m_resetHalt->setObjectName(QStringLiteral("resetHalt"));
+    m_pinReset = resetMenu->addAction(tr("Reset through the pin"), this, [this] {
+        m_sampler.stop();
+        start(true);
+    });
+    m_pinReset->setObjectName(QStringLiteral("pinReset"));
+    m_pinReset->setToolTip(tr("Works even if the chip's bus is stuck. A program that was only in RAM is not started again"));
+    resetMenu->addSeparator();
+    m_catchResets = resetMenu->addAction(tr("Halt when the target resets itself"));
+    m_catchResets->setObjectName(QStringLiteral("catchResets"));
+    m_catchResets->setCheckable(true);
+    m_catchResets->setToolTip(tr("Also catches a watchdog. This may take one of the chip's breakpoints"));
+    resetMenu->setToolTipsVisible(true);
+    connect(m_catchResets, &QAction::toggled, this, [this](bool on) {
+        if (m_sampler.status().state == State::Running)
+            request([on](probe::RunControl &c) {
+                if (!c.catchResets(on))
+                    throw std::runtime_error(tr("a GDB server has no command to catch resets").toLocal8Bit().toStdString());
+            });
+    });
     resetButton->setMenu(resetMenu);
     debug->addWidget(resetButton);
     debug->addSeparator();
@@ -401,6 +453,7 @@ MainWindow::MainWindow()
     connect(m_streamFormat, &QLineEdit::editingFinished, this, &MainWindow::streamChosen);
 
     m_state = new QLabel;
+    m_state->setObjectName(QStringLiteral("state"));
     m_warning = new QLabel;
     statusBar()->addWidget(m_state, 1);
     statusBar()->addPermanentWidget(m_warning);
@@ -518,6 +571,7 @@ bool MainWindow::openElf(const QString &path, bool quiet)
         statusBar()->showMessage(tr("Not found: %1").arg(gone.join(QStringLiteral(", "))), 15000);
     showVariables();
     programsChanged();
+    loadRegisters(); // it may be for another chip
     m_watchDock->setVisible(m_watch->model()->rowCount() > 0);
     const QString stream = m_stream->currentIndex() > 0 ? m_stream->currentText() : QString();
     m_streams = probe::findStreams(m_program);
@@ -557,8 +611,10 @@ void MainWindow::updateTimeline()
     if (wanted == m_taskHistory.variables())
         return;
     m_taskHistory.setVariables(wanted);
-    if (wanted.empty())
+    if (wanted.empty()) {
+        m_counted.clear();
         m_tasks->setLoad({});
+    }
     applySelection();
     m_plot->update();
 }
@@ -644,6 +700,8 @@ void MainWindow::applySelection()
     for (const auto &v : m_taskHistory.variables())
         if (std::find(sampled.begin(), sampled.end(), v) == sampled.end())
             sampled.push_back(v);
+    if (!sampled.empty() && !m_others.empty()) // tells with each sample which program it is from
+        sampled.push_back(kVectors);
     m_sampler.setVariables(sampled);
     showStatus(m_sampler.status());
     showMarks();
@@ -792,7 +850,7 @@ void MainWindow::saveDisplay()
 void MainWindow::updateValues(const probe::LiveSampler::Status &status)
 {
     constexpr int kEveryMs = 200, kTasksEveryMs = 500;
-    constexpr uint32_t kVtor = 0xE000ED08, kDhcsr = 0xE000EDF0;
+    constexpr uint32_t kVtor = 0xE000ED08, kDhcsr = 0xE000EDF0, kPcsr = 0xE000101C;
     const bool live = status.state == State::Running &&
                       (status.liveReads || status.core == probe::RunControl::State::Halted);
     for (auto *panel : {m_variables, m_watch})
@@ -800,28 +858,39 @@ void MainWindow::updateValues(const probe::LiveSampler::Status &status)
     // In a bootloader, the RAM of the kernel's tasks may hold anything.
     const bool elsewhere = !m_running.isEmpty() && m_running != m_elfPath;
     m_tasks->setLive(live && !elsewhere);
+    m_registers->setLive(live);
     if (!live) {
         m_fault.clear();
+        m_smallReads.clear();
         return;
     }
     auto &watcher = m_sampler.watcher();
     if (const auto snapshot = watcher.take()) {
         for (auto *panel : {m_variables, m_watch})
             panel->showValues(*snapshot);
+        m_registers->showValues(*snapshot);
         const auto faults = probe::readFaults(*snapshot);
         m_fault = faults && probe::inFaultHandler(*faults) ? QString::fromStdString(probe::describeFault(*faults)) : QString();
         // Not every reset breaks the connection. Reading the flag has cleared it, so pass it on.
         uint8_t debug[4];
         if (snapshot->read(kDhcsr, 4, debug) == probe::Snapshot::Result::Ok && (debug[3] & 2))
             request([](probe::RunControl &c) { c.noteRestart(); });
-        uint8_t vtor[4];
-        if (status.core != probe::RunControl::State::Halted && snapshot->read(kVtor, 4, vtor) == probe::Snapshot::Result::Ok)
-            followVectors(uint32_t(vtor[0] | vtor[1] << 8 | vtor[2] << 16) | uint32_t(vtor[3]) << 24);
+        const auto word = [&](uint32_t address) -> std::optional<uint32_t> {
+            uint8_t b[4];
+            if (snapshot->read(address, 4, b) != probe::Snapshot::Result::Ok)
+                return std::nullopt;
+            return uint32_t(b[0] | b[1] << 8 | b[2] << 16) | uint32_t(b[3]) << 24;
+        };
+        if (const auto vtor = word(kVtor); vtor && status.core != probe::RunControl::State::Halted)
+            checkVectors(*vtor, word(kPcsr).value_or(0));
         if (m_rtos && m_tasksAsked) {
             m_rtos->update(*snapshot);
             m_tasks->show(*m_rtos);
+            if (m_taskHistory.variables().empty() && m_counted.update(*m_rtos, double(m_countTimer.elapsed()) / 1000))
+                m_tasks->setLoad(m_counted.load());
         }
     }
+    updateRegisters();
     // Tasks are found by way of others, over a few rounds.
     const bool showTasks = m_rtos && m_tasks->isVisible() && !elsewhere;
     const bool searching = showTasks && m_rtos->started() && !m_rtos->complete();
@@ -830,10 +899,11 @@ void MainWindow::updateValues(const probe::LiveSampler::Status &status)
     std::vector<uint32_t> words;
     for (auto *panel : {m_variables, m_watch})
         panel->addWords(words);
+    m_registers->addWords(words);
     probe::addFaultWords(words);
     words.push_back(kDhcsr);
     if (!m_others.empty())
-        words.push_back(kVtor);
+        words.insert(words.end(), {kVtor, kPcsr});
     // Tasks take many more words, so ask for them less often.
     m_tasksAsked = showTasks && (searching || !m_tasksTimer.isValid() || m_tasksTimer.elapsed() >= kTasksEveryMs);
     if (m_tasksAsked) {
@@ -922,7 +992,7 @@ bool MainWindow::exportCsv(const QString &path, double from, double to, QString 
     return ok;
 }
 
-void MainWindow::start()
+void MainWindow::start(bool pinReset)
 {
     if (m_elfPath.isEmpty()) {
         statusBar()->showMessage(tr("Open the firmware's ELF first."), 5000);
@@ -934,6 +1004,9 @@ void MainWindow::start()
     probe::LiveSampler::Config config;
     config.endpoint.kind = probe::Endpoint::Kind(m_kind->currentData().toInt());
     config.endpoint.swdHz = m_clock->currentData().toUInt();
+    config.endpoint.pinReset = pinReset;
+    m_stuckAt.clear();
+    m_registerWritten.reset();
     if (config.endpoint.kind == probe::Endpoint::Kind::GdbServer) {
         const QString address = m_address->text().trimmed();
         const qsizetype colon = address.lastIndexOf(QLatin1Char(':'));
@@ -949,12 +1022,16 @@ void MainWindow::start()
     config.codeAddress = m_program.codeAddress;
     config.code = m_program.code;
     config.entry = firstEntry();
+    config.catchResets = m_catchResets->isChecked();
     for (const auto &o : m_others)
         config.others.push_back({o->program.codeAddress, o->program.code});
     m_history.clear();
     m_taskHistory.clear();
     m_streamHistory.clear();
+    m_plot->setResets({});
     m_plot->setPaused(false);
+    m_counted.clear();
+    m_countTimer.start();
     m_rate = 0;
     m_rateFrom = 0;
     m_attachTried = false;
@@ -1132,6 +1209,8 @@ QString MainWindow::haltText(const probe::LiveSampler::Status &status)
         const QString &reason = m_debugger->gdb().stopReason(), &detail = m_debugger->gdb().stopDetail();
         if (m_debugger->gdb().faulted())
             return faultText();
+        if (status.haltReason == Reason::Reset)
+            return tr("the target was reset, stopped at %1").arg(m_place);
         if (!detail.isEmpty())
             return tr("%1, at %2").arg(detail, m_place);
         if (reason == QLatin1String("breakpoint-hit") || (status.haltReason == Reason::Breakpoint && !m_debugger->gdb().stopBreakpoint() &&
@@ -1145,6 +1224,7 @@ QString MainWindow::haltText(const probe::LiveSampler::Status &status)
     case Reason::Breakpoint: return tr("breakpoint at %1").arg(m_place);
     case Reason::Watchpoint: return tr("watchpoint, at %1").arg(m_place);
     case Reason::Fault: return faultText();
+    case Reason::Reset: return tr("the target was reset, stopped at %1").arg(m_place);
     default: return m_fault.isEmpty() ? tr("halted at %1").arg(m_place) : tr("halted at %1, in a fault handler: %2").arg(m_place, m_fault);
     }
 }
@@ -1164,7 +1244,8 @@ void MainWindow::stop()
 void MainWindow::tick()
 {
     const auto status = m_sampler.status(); // before poll(), so nothing sent by then is missed
-    for (const auto &batch : m_sampler.poll()) {
+    for (auto &batch : m_sampler.poll()) {
+        blankOthers(batch);
         m_history.append(*batch.variables, batch.rows);
         m_taskHistory.append(*batch.variables, batch.rows);
     }
@@ -1189,6 +1270,8 @@ void MainWindow::tick()
     }
     if (status.state == State::Stopped || status.state == State::Failed) {
         m_timer.stop();
+        if (status.stuck)
+            busStuck();
         m_ownGdb.reset();
         m_debugger->gdb().disconnected();
     }
@@ -1316,7 +1399,133 @@ void MainWindow::setChip(const Chip &chip)
     all[m_elfPath] = value;
     settings.setValue(QStringLiteral("chips"), all);
     settings.setValue(QStringLiteral("lastChip"), value);
+    loadRegisters();
 }
+
+void MainWindow::loadRegisters()
+{
+    if (m_registersDock->isHidden() || m_registersLoading.valid())
+        return;
+    const auto c = chip();
+    if (!c) {
+        m_registersOf.reset();
+        m_registers->setNote(tr("Which chip is this? Its registers are described in the same CMSIS pack that programming the flash uses."), true);
+        return;
+    }
+    if (m_registersOf == c)
+        return;
+    m_registersOf = c;
+    m_registers->setNote(tr("Reading the description of %1…").arg(c->name), false);
+    m_registersLoading = std::async(std::launch::async, [chip = *c] { return std::make_shared<const RegisterMap>(readRegisterMap(registerDescription(chip))); });
+    m_registersTimer.start();
+}
+
+QStringList MainWindow::riskyRegisters() const
+{
+    if (!m_registersOf)
+        return {};
+    QStringList all = QSettings().value(QStringLiteral("hangingRegisters/") + m_registersOf->name).toStringList();
+    // Found by trying: without a clock, these never answer.
+    if (m_registersOf->name.startsWith(QLatin1String("MCXN")))
+        all << QStringLiteral("RTC0") << QStringLiteral("RTC_SUBSYSTEM0");
+    return all;
+}
+
+void MainWindow::busStuck()
+{
+    std::vector<uint32_t> suspects;
+    if (m_registerWritten && m_registerTimer.elapsed() < 5000)
+        suspects = {*m_registerWritten};
+    if (suspects.empty()) {
+        suspects = m_registers->untried();
+        if (!m_smallReads.empty())
+            if (const auto &read = *m_smallReads.front().first; read.values.size() < read.all.size()) // they are read one by one
+                suspects.push_back(read.all[read.values.size()].first);
+    }
+    QStringList names;
+    for (const uint32_t address : suspects)
+        names << m_registers->model()->peripheralsAt(address);
+    names.removeDuplicates();
+    if (names.isEmpty() || !m_registersOf)
+        return;
+    m_stuckAt = names.join(tr(" or "));
+    const QString key = QStringLiteral("hangingRegisters/") + m_registersOf->name;
+    QSettings settings;
+    QStringList all = settings.value(key).toStringList() + names;
+    all.removeDuplicates();
+    settings.setValue(key, all);
+    m_registers->model()->setRisky(riskyRegisters());
+}
+
+void MainWindow::updateRegisters()
+{
+    constexpr int kEveryMs = 500;
+    while (!m_smallReads.empty() && m_smallReads.front().second.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        const auto [read, done] = std::move(m_smallReads.front());
+        m_smallReads.pop_front();
+        for (size_t i = 0; i < read->values.size(); i++)
+            m_registers->model()->setValue(read->all[i].first, read->values[i]);
+    }
+    if (!m_smallReads.empty() || (m_smallTimer.isValid() && m_smallTimer.elapsed() < kEveryMs))
+        return;
+    m_smallTimer.start();
+    if (auto all = m_registers->small(); !all.empty())
+        readRegisters(std::move(all));
+}
+
+void MainWindow::readRegisters(std::vector<std::pair<uint32_t, uint32_t>> all)
+{
+    const auto read = std::make_shared<SmallRead>();
+    read->all = std::move(all);
+    try {
+        m_smallReads.emplace_back(read, m_sampler.post([read](probe::Memory &m, probe::RunControl &) {
+            read->values.clear();
+            for (const auto &[address, size] : read->all) {
+                try {
+                    read->values.push_back(m.readUnit(address, size));
+                } catch (const probe::BusStuck &) {
+                    throw;
+                } catch (const std::exception &) { // such as if its clock is off
+                    m.clearErrors();
+                    read->values.push_back(std::nullopt);
+                }
+            }
+        }));
+    } catch (const std::exception &e) {
+        statusBar()->showMessage(QString::fromLocal8Bit(e.what()), 8000);
+    }
+}
+
+void MainWindow::writeRegister(const RegisterEdit &edit)
+{
+    m_registerWritten = edit.to.address;
+    m_registerTimer.start();
+    try {
+        m_requests.push_back(m_sampler.post([edit](probe::Memory &m, probe::RunControl &) {
+            uint32_t value = edit.value;
+            try {
+                if (edit.field)
+                    value = withField(edit.to, *edit.field, edit.to.readable ? m.readUnit(edit.to.address, edit.to.size) : 0, value);
+                probe::Bytes bytes;
+                for (uint32_t i = 0; i < edit.to.size; i++)
+                    bytes.push_back(uint8_t(value >> (8 * i)));
+                m.writeBytes(edit.to.address, bytes);
+            } catch (const probe::BusStuck &) {
+                throw;
+            } catch (const std::exception &) {
+                m.clearErrors();
+                throw std::runtime_error(tr("%1 cannot be written. Its clock may be off").arg(edit.to.name).toLocal8Bit().toStdString());
+            }
+        }));
+    } catch (const std::exception &e) {
+        statusBar()->showMessage(QString::fromLocal8Bit(e.what()), 8000);
+    }
+    m_sampler.watcher().clear(); // that round may have read the old value
+    m_valueTimer.invalidate();
+    m_smallTimer.invalidate();
+}
+
+void MainWindow::setCatchResets(bool on) { m_catchResets->setChecked(on); }
 
 void MainWindow::setStopAtMain(bool on) { m_stopAtMain->setChecked(on); }
 
@@ -1469,7 +1678,10 @@ void MainWindow::showStatus(const probe::LiveSampler::Status &status)
     m_toggleBreak->setEnabled(session != GdbSession::State::Off);
     m_reset->setEnabled(running && !gdb && !connecting);
     m_resetHalt->setEnabled(running && !gdb && !connecting);
-    m_resetButton->setEnabled(running && !gdb && !connecting && !m_programming);
+    const bool pin = !gdb && !connecting && status.state != State::Connecting && !m_elfPath.isEmpty() &&
+                     m_kind->currentData().toInt() != int(probe::Endpoint::Kind::GdbServer);
+    m_pinReset->setEnabled(pin);
+    m_resetButton->setEnabled(((running && !gdb && !connecting) || pin) && !m_programming);
     m_serve->setEnabled(!connecting && !m_debugger->gdb().attached());
     const auto holds = [](const History &h) { return !h.empty() && !h.variables().empty(); };
     const bool hasData = holds(m_history) || holds(m_streamHistory);
@@ -1479,7 +1691,12 @@ void MainWindow::showStatus(const probe::LiveSampler::Status &status)
     switch (status.state) {
     case State::Stopped: m_state->setText(tr("Not connected")); break;
     case State::Connecting: m_state->setText(tr("Connecting…")); break;
-    case State::Failed: m_state->setText(tr("Stopped: %1").arg(QString::fromStdString(status.error))); break;
+    case State::Failed:
+        if (status.stuck)
+            m_state->setText(tr("⚠ The chip's bus is stuck%1. To free it, choose Reset through the pin in the Reset menu").arg(m_stuckAt.isEmpty() ? QString() : tr(", after an access to %1").arg(m_stuckAt)));
+        else
+            m_state->setText(tr("Stopped: %1").arg(QString::fromStdString(status.error)));
+        break;
     case State::Running:
         m_state->setText(tr("%1  ·  %L2 samples/s  ·  %3")
                              .arg(QString::fromStdString(status.connection)).arg(m_rate, 0, 'f', 0)
@@ -1488,6 +1705,7 @@ void MainWindow::showStatus(const probe::LiveSampler::Status &status)
                          streamText(status));
         if (!halted && !m_others.empty() && !m_running.isEmpty())
             m_state->setText(m_state->text() + QStringLiteral("  ·  ") + tr("in %1").arg(nameOf(m_running)));
+        m_plot->setResets(status.restartTimes);
         if (halted)
             m_state->setText(QStringLiteral("%1  ·  %2").arg(QString::fromStdString(status.connection), haltText(status)));
         else if (!status.liveReads)
@@ -1517,8 +1735,8 @@ void MainWindow::showStatus(const probe::LiveSampler::Status &status)
     if (running && !m_programming && !m_running.isEmpty() && m_running != shownProgram())
         warnings << tr("⚠ The core is in %1, so the values of %2 may be left over or overwritten").arg(nameOf(m_running), nameOf(shownProgram()));
     if (status.restarts && !m_programming)
-        warnings << (status.restarts == 1 ? tr("⚠ The target was reset at %1 s, but not from here").arg(status.restartTime, 0, 'f', 1)
-                                          : tr("⚠ The target was reset %L1 times, but not from here. Last at %2 s").arg(status.restarts).arg(status.restartTime, 0, 'f', 1));
+        warnings << (status.restarts == 1 ? tr("⚠ The target was reset at %1 s, but not from here").arg(status.restartTimes.back(), 0, 'f', 1)
+                                          : tr("⚠ The target was reset %L1 times, but not from here. Last at %2 s").arg(status.restarts).arg(status.restartTimes.back(), 0, 'f', 1));
     if (status.streamOverrun)
         warnings << tr("⚠ RTT buffer full: the firmware is probably dropping data");
     if (running && !halted && status.core == probe::RunControl::State::LockedUp)

@@ -27,6 +27,7 @@ public:
         uint32_t codeAddress = 0;
         std::vector<uint32_t> code;
         uint32_t entry = 0; // see RunControl::setEntry()
+        bool catchResets = false; // see RunControl, if the connection can
         struct Code {
             uint32_t address = 0;
             std::vector<uint32_t> words;
@@ -39,11 +40,12 @@ public:
     struct Status {
         State state = State::Stopped;
         std::string error, connection;
+        bool stuck = false; // failed, and only the reset pin will help: see BusStuck
         RunControl::State core = RunControl::State::Running;
         RunControl::Reason haltReason = RunControl::Reason::None;
         uint32_t pc = 0;       // while halted
         unsigned restarts = 0; // resets that did not come from here
-        double restartTime = 0; // of the last one, on the time line of the samples
+        std::vector<double> restartTimes; // of the latest, on the time line of the samples
         bool liveReads = true; // false: nothing can be sampled over this connection
         double coreHz = 0;            // 0: no usable cycle counter, so times come from the host
         bool programMismatch = false; // target memory differs from Config::code

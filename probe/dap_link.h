@@ -17,6 +17,8 @@ public:
 
     // One command, one response. Checks that the response echoes the command ID.
     virtual Bytes command(std::span<const uint8_t> request) = 0;
+    // Pulls the target's reset pin low, or lets go of it.
+    virtual void holdReset(bool) { throw std::runtime_error("this probe has no reset pin"); }
     // Several commands, with as many in flight as the probe can hold. Returns the
     // responses in order.
     virtual std::vector<Bytes> commands(std::span<const Bytes> requests)

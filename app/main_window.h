@@ -1,5 +1,7 @@
 #pragma once
 #include "app/packs.h"
+#include "app/register_panel.h"
+#include "app/task_load.h"
 #include "probe/stages.h"
 #include "app/history.h"
 #include "app/breakpoint_panel.h"
@@ -46,11 +48,12 @@ public:
     QString shownProgram() const { return m_shown ? m_shown->path : m_elfPath; }
     // The program whose code the core is in, as far as that is known.
     QString runningProgram() const { return m_running; }
+    void setCatchResets(bool on); // halt when something else resets the target
     void setProgramAll(bool on); // whether program() writes the others too
     // Ticks a variable by its path, such as "motor.gains.kp". Returns false if it
     // cannot be plotted.
     bool setPlotted(const QString &name, bool on);
-    void start();
+    void start(bool pinReset = false);
     void stop();
 
     // What start() connects to. The address is for a GDB server, as HOST:PORT.
@@ -83,6 +86,8 @@ public:
     probe::LiveSampler::Status status() const { return m_sampler.status(); }
     VariablePanel *variables() const { return m_variables; }
     VariablePanel *watch() const { return m_watch; }
+    RegisterPanel *registers() const { return m_registers; }
+    probe::LiveSampler &sampler() { return m_sampler; }
     TaskPanel *tasks() const { return m_tasks; }
     // Adds a variable, or a part of one, to the watch list or takes it off again.
     bool setWatched(const QString &path, bool on);
@@ -181,6 +186,20 @@ private:
     QStringList mismatches(const probe::LiveSampler::Status &status) const;
     QString askElf(const QString &title);
     std::optional<uint32_t> m_vtor;
+    // Samples of a variable mean nothing while a program runs that does not have it.
+    static const probe::Variable kVectors;
+    void blankOthers(probe::LiveSampler::Batch &batch);
+    struct Blanking {
+        probe::VariableList variables;
+        std::vector<std::vector<QString>> owners; // of each variable
+        uint32_t vtor = 1;
+        std::vector<char> blank; // while it is that
+    };
+    Blanking m_blanking;
+    // A program need not set VTOR. Then the program counter tells, though not for each sample.
+    void checkVectors(uint32_t vtor, uint32_t pc);
+    int m_vtorDoubts = 0;
+    bool m_vtorWrong = false;
     bool m_checkPlaces = true; // see which program is there of those in each other's place
     std::vector<QString> programsWith(uint32_t address) const;
     QString m_running; // empty: not known
@@ -222,7 +241,29 @@ private:
     TaskPanel *m_tasks;
     QDockWidget *m_tasksDock;
     std::optional<probe::RtosTask> m_wantedTask; // to be shown once GDB is there
-    QElapsedTimer m_tasksTimer, m_loadTimer;
+    CountedLoad m_counted;
+    void loadRegisters(); // of the chip, if they are to be shown
+    void updateRegisters(); // reads those that are not whole words
+    void readRegisters(std::vector<std::pair<uint32_t, uint32_t>> all);
+    void writeRegister(const RegisterEdit &edit);
+    QStringList riskyRegisters() const; // peripherals of this chip
+    void busStuck(); // finds out which register it was
+    std::optional<uint32_t> m_registerWritten; // since m_registerTimer
+    QElapsedTimer m_registerTimer;
+    QString m_stuckAt;
+    QAction *m_pinReset;
+    RegisterPanel *m_registers;
+    QDockWidget *m_registersDock;
+    std::optional<Chip> m_registersOf; // whose are shown, or being read
+    std::future<std::shared_ptr<const RegisterMap>> m_registersLoading;
+    QTimer m_registersTimer; // while that goes on
+    struct SmallRead {
+        std::vector<std::pair<uint32_t, uint32_t>> all; // address and size
+        std::vector<std::optional<uint32_t>> values;
+    };
+    std::deque<std::pair<std::shared_ptr<SmallRead>, std::future<void>>> m_smallReads;
+    QElapsedTimer m_smallTimer;
+    QElapsedTimer m_tasksTimer, m_loadTimer, m_countTimer;
     std::set<uint32_t> m_ran;             // tasks that ran at all, for the timeline
     std::map<uint32_t, probe::RtosTask> m_seen; // as last known, even if they are gone
     QString m_fault; // what is wrong while the core is in a fault handler, or else empty
@@ -233,7 +274,7 @@ private:
     QAction *m_sourceAction, *m_stepOver, *m_stepInto, *m_stepOut, *m_toggleBreak;
     class QToolButton *m_resetButton;
     QAction *m_programAction, *m_chipAction, *m_stopAtMain;
-    QAction *m_halt, *m_step, *m_reset, *m_resetHalt, *m_serve, *m_addressAction, *m_clockAction, *m_clockLabel;
+    QAction *m_halt, *m_step, *m_reset, *m_resetHalt, *m_catchResets, *m_serve, *m_addressAction, *m_clockAction, *m_clockLabel;
     QComboBox *m_kind;
     QLineEdit *m_address;
     QComboBox *m_clock, *m_span, *m_stream;

@@ -178,6 +178,12 @@ Bytes CmsisDap::command(std::span<const uint8_t> request)
     return receive(request[0]);
 }
 
+void CmsisDap::holdReset(bool on)
+{
+    const uint8_t pins[] = {0x10, uint8_t(on ? 0 : 0x80), 0x80, 0, 0, 0, 0}; // only nRESET
+    command(pins);
+}
+
 std::vector<Bytes> CmsisDap::commands(std::span<const Bytes> requests)
 {
     std::vector<Bytes> replies;

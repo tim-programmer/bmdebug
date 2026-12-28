@@ -13,6 +13,7 @@ namespace {
 
 using Clock = std::chrono::steady_clock;
 constexpr uint32_t CYCCNT = 0xE0001004, DWT_CTRL = 0xE0001000, DEMCR = 0xE000EDFC, CPUID = 0xE000ED00;
+constexpr size_t kMaxRestartTimes = 200;
 constexpr size_t kMaxQueued = 4'000'000; // doubles, so 32 MB
 
 struct Mark {
@@ -150,46 +151,72 @@ void LiveSampler::run(const Config &config)
 {
     try {
         std::unique_ptr<Connection> connection;
-        for (int attempt = 1; !connection; attempt++) {
-            try {
-                connection = connect(config.endpoint);
-            } catch (const std::exception &) {
-                if (attempt == 5) // it can be in the middle of a reset
-                    throw;
-                std::this_thread::sleep_for(std::chrono::milliseconds(5));
-            }
-        }
-        Memory &mem = connection->memory();
-        const bool live = connection->liveReads();
-        connection->core().setEntry(config.entry);
-
-        if (!live)
-            connection->core().halt();
-        const auto differs = [&](uint32_t address, const std::vector<uint32_t> &code) {
-            try {
-                for (size_t i = 0; i < code.size(); i++)
-                    if (mem.read32(address + uint32_t(4 * i)) != code[i])
-                        return true;
-            } catch (const std::exception &) { // some flash cannot be read while it is erased
-                mem.clearErrors();
-                return true;
-            }
-            return false;
-        };
-        const bool mismatch = differs(config.codeAddress, config.code);
+        bool live = false, mismatch = false;
         std::vector<bool> others;
-        for (const auto &o : config.others)
-            others.push_back(differs(o.address, o.words));
-
-        if (!live)
-            connection->core().resume();
-
         double hz = 0;
-        try {
-            if (live)
-                hz = measureClock(mem);
-        } catch (const std::exception &) {
-            mem.read32(CPUID); // throws if the connection itself is gone
+        Endpoint endpoint = config.endpoint;
+        const auto prepare = [&] {
+            connection.reset();
+            Endpoint e = endpoint;
+            endpoint.pinReset = false; // once
+            connection = connect(e);
+            Memory &mem = connection->memory();
+            live = connection->liveReads();
+            connection->core().setEntry(config.entry);
+
+            if (!live)
+                connection->core().halt();
+            const auto differs = [&](uint32_t address, const std::vector<uint32_t> &code) {
+                try {
+                    for (size_t i = 0; i < code.size(); i++)
+                        if (mem.read32(address + uint32_t(4 * i)) != code[i])
+                            return true;
+                } catch (const std::exception &) { // some flash cannot be read while it is erased
+                    mem.clearErrors();
+                    return true;
+                }
+                return false;
+            };
+            mismatch = differs(config.codeAddress, config.code);
+            others.clear();
+            for (const auto &o : config.others)
+                others.push_back(differs(o.address, o.words));
+
+            if (!live)
+                connection->core().resume();
+
+            hz = 0;
+            try {
+                if (live)
+                    hz = measureClock(mem);
+            } catch (const std::exception &) {
+                // It takes a while, and a reset may come in between. Then sampling measures again.
+                const auto end = Clock::now() + std::chrono::milliseconds(200);
+                while (!connection->core().recover()) {
+                    if (Clock::now() > end)
+                        throw;
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                }
+            }
+            if (config.catchResets)
+                connection->core().catchResets(true);
+        };
+        // The target can be resetting itself again and again, and out of reach at times.
+        const auto giveUp = Clock::now() + std::chrono::seconds(1);
+        for (bool first = true;; first = false) {
+            try {
+                prepare();
+                break;
+            } catch (const Unavailable &) {
+                const std::lock_guard lock(m_mutex);
+                if (first || m_stop || Clock::now() > giveUp)
+                    throw;
+            } catch (const std::exception &) {
+                const std::lock_guard lock(m_mutex);
+                if (m_stop || Clock::now() > giveUp)
+                    throw;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
         }
         {
             const std::lock_guard lock(m_mutex);
@@ -203,6 +230,10 @@ void LiveSampler::run(const Config &config)
         sample(*connection);
         finish(State::Stopped, {});
     } catch (const std::exception &e) {
+        {
+            const std::lock_guard lock(m_mutex);
+            m_status.stuck = dynamic_cast<const BusStuck *>(&e);
+        }
         finish(State::Failed, e.what());
     }
 }
@@ -239,6 +270,7 @@ struct LiveSampler::TimeLine {
     uint32_t cycles = 0;
     double seen = -10;
     double checkedHost = -1, checkedNow = 0; // see drifted()
+    std::optional<double> broke = {}; // when the connection last failed
     bool interrupted = false; // the core was halted, so the next sample does not follow on
 
     double host() const { return std::chrono::duration<double>(Clock::now() - start).count(); }
@@ -290,8 +322,9 @@ void LiveSampler::queue(std::vector<Batch> &batches, const VariableList &vars, c
 void LiveSampler::sample(Connection &connection)
 {
     TimeLine time{status().coreHz};
-    double lastError = -10;
+    double lastError = -10, lastRestart = 0; // connecting may have seen one
     int errors = 0;
+    unsigned restarts = connection.core().restarts();
     for (;;) {
         try {
             sampleUntilError(connection, time);
@@ -300,9 +333,9 @@ void LiveSampler::sample(Connection &connection)
             // Most likely the target was reset, and some boot ROMs shut the debugger out for a
             // while. If it can be reached but the same goes wrong again, that is not the reason.
             const double now = time.host();
+            time.broke = time.seen >= 0 ? time.now : now;
             errors = now - lastError > 1 ? 1 : errors + 1;
             lastError = now;
-            const unsigned before = connection.core().restarts();
             bool back = false;
             for (;;) {
                 {
@@ -314,7 +347,10 @@ void LiveSampler::sample(Connection &connection)
                     break;
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
             }
-            if (!back || (errors > 3 && connection.core().restarts() == before))
+            // One reset can cause several errors.
+            if (std::exchange(restarts, connection.core().restarts()) != connection.core().restarts())
+                lastRestart = time.host();
+            if (!back || (errors > 3 && time.host() - lastRestart > 2))
                 throw;
             m_watcher.clear();
             time.interrupted = true;
@@ -381,12 +417,16 @@ void LiveSampler::sampleUntilError(Connection &connection, TimeLine &time)
         }
 
         const auto state = core.state();
+        const auto broke = std::exchange(time.broke, std::nullopt);
         if (restarts != core.restarts()) {
             restarts = core.restarts();
             standstill = true;
             const std::lock_guard lock(m_mutex);
             m_status.restarts = restarts;
-            m_status.restartTime = time.host();
+            auto &times = m_status.restartTimes;
+            if (times.size() >= kMaxRestartTimes)
+                times.erase(times.begin());
+            times.push_back(broke.value_or(time.host()));
         }
         if (state == RunControl::State::Halted) {
             if (!halted || asked) { // it may have moved
@@ -400,6 +440,10 @@ void LiveSampler::sampleUntilError(Connection &connection, TimeLine &time)
             halted = true;
             m_watcher.finish(mem);
             continue;
+        }
+        { // before anything that takes long, as the GDB server goes by this
+            const std::lock_guard lock(m_mutex);
+            m_status.core = state;
         }
         if (std::exchange(halted, false)) {
             // The cycle counter stood still, so rejoin the time line by the host's clock.
@@ -425,7 +469,6 @@ void LiveSampler::sampleUntilError(Connection &connection, TimeLine &time)
         VariableList vars;
         {
             const std::lock_guard lock(m_mutex);
-            m_status.core = state;
             vars = m_variables;
             if (source != m_stream) {
                 source = m_stream;

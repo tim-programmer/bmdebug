@@ -18,7 +18,9 @@ __attribute__((noinline, noreturn)) static void start_application(void)
 {
     g_state = LEAVING;
     const uint32_t *vectors = (const uint32_t *)APP;
+#ifndef KEEP_VTOR /* some do not care */
     VTOR = APP;
+#endif
     __asm volatile("msr msp, %0\n dsb\n isb\n bx %1" : : "r"(vectors[0]), "r"(vectors[1]));
     __builtin_unreachable();
 }

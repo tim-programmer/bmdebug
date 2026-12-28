@@ -26,7 +26,23 @@ typedef struct tskTaskControlBlock {
     uint32_t uxBasePriority;
     volatile uint32_t ulNotifiedValue[1];
     volatile uint8_t ucNotifyState[1];
+    uint32_t uxTCBNumber, uxTaskNumber; // with configUSE_TRACE_FACILITY
+    uint32_t ulRunTimeCounter;          // with configGENERATE_RUN_TIME_STATS
 } TCB_t;
+
+typedef struct QueueDefinition {
+    char *pcHead, *pcWriteTo;
+    union {
+        struct { char *pcTail, *pcReadFrom; } xQueue;
+        struct { TCB_t *xMutexHolder; uint32_t uxRecursiveCallCount; } xSemaphore;
+    } u;
+    List_t xTasksWaitingToSend, xTasksWaitingToReceive;
+    volatile uint32_t uxMessagesWaiting;
+    uint32_t uxLength, uxItemSize;
+    uint32_t uxQueueNumber;
+    uint8_t ucQueueType;
+} xQUEUE;
+typedef struct QueueDefinition *QueueHandle_t;
 
 TCB_t *volatile pxCurrentTCB = (TCB_t *)4;
 static List_t pxReadyTasksLists[3] = {{1}}, xDelayedTaskList1 = {1}, xDelayedTaskList2 = {1}, xSuspendedTaskList = {1};
@@ -37,6 +53,8 @@ static volatile int xSchedulerRunning = 1;
 // What a program would allocate.
 TCB_t tcb[4] = {{(StackType_t *)4}};
 StackType_t stack[4][64] = {{1}};
+xQUEUE queue = {(char *)4};
+QueueHandle_t handle = &queue;
 
 __attribute__((used)) uint32_t use(int i)
 {
@@ -48,5 +66,6 @@ __attribute__((used)) uint32_t use(int i)
     xSuspendedTaskList.uxNumberOfItems++;
     uxCurrentNumberOfTasks++;
     xSchedulerRunning++;
+    handle->uxMessagesWaiting++;
     return pxCurrentTCB->uxPriority + tcb[i].uxPriority + stack[i][i];
 }

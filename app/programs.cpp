@@ -13,6 +13,8 @@
 #include <QSignalBlocker>
 #include <QStatusBar>
 #include <algorithm>
+#include <cmath>
+#include <limits>
 
 using State = probe::LiveSampler::State;
 
@@ -21,6 +23,8 @@ namespace {
 bool inRam(uint32_t address) { return address >= 0x20000000 && address < 0x40000000; }
 
 } // namespace
+
+const probe::Variable MainWindow::kVectors{"(vector table)", 0xE000ED08};
 
 std::unique_ptr<MainWindow::Other> MainWindow::loadOther(const QString &path)
 {
@@ -113,6 +117,9 @@ void MainWindow::programsChanged()
     m_running.clear();
     m_followedPc = m_placePc = 1;
     m_vtor.reset();
+    m_vtorDoubts = 0;
+    m_vtorWrong = false;
+    m_blanking = {};
     m_inTarget.clear();
     m_identify.reset();
     m_identified = {};
@@ -129,7 +136,7 @@ void MainWindow::programsChanged()
     m_programBox->setVisible(!m_others.empty());
     m_programAll->setVisible(!m_others.empty());
     tellGdb();
-    showStatus(m_sampler.status());
+    applySelection(); // samples VTOR only if there are several
 }
 
 void MainWindow::fillProgramMenu()
@@ -230,6 +237,7 @@ void MainWindow::followCore(const probe::LiveSampler::Status &status)
             m_identified.get();
             for (const auto &c : job->candidates)
                 m_inTarget[c.path] = c.there;
+            m_blanking = {};
             tellGdb();
             m_followedPc = 1; // look again, now that this is known
             m_vtor.reset();
@@ -289,6 +297,63 @@ void MainWindow::followVectors(uint32_t vtor)
     m_vtor = vtor;
     const auto found = programsWith(vtor);
     setRunning(found.size() == 1 ? found[0] : QString());
+}
+
+void MainWindow::checkVectors(uint32_t vtor, uint32_t pc)
+{
+    // One program can use functions of another, so a few samples do not count.
+    constexpr int kSure = 8;
+    if (m_others.empty())
+        return;
+    const auto at = pc == 0 || pc == 0xFFFFFFFF ? std::vector<QString>() : programsWith(pc);
+    if (at.size() == 1) {
+        const auto by = programsWith(vtor);
+        const bool agree = by.size() != 1 || by[0] == at[0];
+        m_vtorDoubts = agree ? 0 : std::min(m_vtorDoubts + 1, kSure);
+        const bool wrong = m_vtorDoubts == kSure || (m_vtorWrong && by.size() != 1);
+        if (std::exchange(m_vtorWrong, wrong) != wrong) {
+            m_vtor.reset();
+            m_blanking = {};
+        }
+    }
+    if (!m_vtorWrong)
+        followVectors(vtor);
+    else if (at.size() == 1)
+        setRunning(at[0]);
+}
+
+void MainWindow::blankOthers(probe::LiveSampler::Batch &batch)
+{
+    const auto &all = *batch.variables;
+    if (m_others.empty() || all.empty() || !(all.back() == kVectors))
+        return;
+    auto &b = m_blanking;
+    if (b.variables != batch.variables) {
+        b = {batch.variables, {}, 1, {}};
+        for (const auto &v : all) {
+            b.owners.emplace_back();
+            for (const QString &p : programs())
+                if (programOf(p).find(v.name) == v)
+                    b.owners.back().push_back(p);
+        }
+    }
+    const size_t width = all.size() + 1;
+    for (size_t row = 0; row + width <= batch.rows.size(); row += width) {
+        const double value = batch.rows[row + width - 1];
+        if (!std::isfinite(value))
+            continue;
+        if (const auto vtor = uint32_t(value); vtor != b.vtor || b.blank.empty()) {
+            b.vtor = vtor;
+            const auto from = m_vtorWrong ? std::vector<QString>() : programsWith(vtor);
+            b.blank.clear();
+            for (const auto &owners : b.owners) // if it is not known what runs, show everything
+                b.blank.push_back(!from.empty() && !owners.empty() &&
+                                  std::none_of(owners.begin(), owners.end(), [&](const QString &p) { return std::find(from.begin(), from.end(), p) != from.end(); }));
+        }
+        for (size_t v = 0; v < all.size(); v++)
+            if (b.blank[v])
+                batch.rows[row + 1 + v] = std::numeric_limits<double>::quiet_NaN();
+    }
 }
 
 void MainWindow::setRunning(const QString &path)

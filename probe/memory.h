@@ -3,11 +3,18 @@
 #include <cstdint>
 #include <functional>
 #include <span>
+#include <stdexcept>
 #include <vector>
 
 namespace probe {
 
 using Bytes = std::vector<uint8_t>;
+
+// An access that never ends. It blocks every later one, until the target's reset pin is used.
+class BusStuck : public std::runtime_error {
+public:
+    using std::runtime_error::runtime_error;
+};
 
 class Memory {
 public:
@@ -47,7 +54,18 @@ public:
 
     // Any address and length. Reads may fetch whole words around what was asked for.
     virtual Bytes readBytes(uint32_t addr, uint32_t size) = 0;
+    // Aligned runs of 1, 2 or 4 bytes are written in one access of that size.
     virtual void writeBytes(uint32_t addr, std::span<const uint8_t> data) = 0;
+    // Exactly 1, 2 or 4 aligned bytes in one access, as registers may need. Through a GDB
+    // server, that is up to the server.
+    virtual uint32_t readUnit(uint32_t addr, uint32_t size)
+    {
+        uint32_t value = 0;
+        const Bytes bytes = readBytes(addr, size);
+        for (size_t i = 0; i < bytes.size(); i++)
+            value |= uint32_t(bytes[i]) << (8 * i);
+        return value;
+    }
 
     virtual uint32_t read32(uint32_t addr)
     {

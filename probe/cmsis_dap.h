@@ -21,6 +21,7 @@ public:
     size_t packetCount() const override;
 
     Bytes command(std::span<const uint8_t> request) override;
+    void holdReset(bool on) override;
     std::vector<Bytes> commands(std::span<const Bytes> requests) override;
     void stream(std::span<const uint8_t> request, size_t depth,
                 const std::function<bool(std::span<const uint8_t>)> &onResponse,

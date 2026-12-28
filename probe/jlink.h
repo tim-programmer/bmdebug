@@ -15,6 +15,7 @@ public:
 
     static bool available(); // whether it was built in
     const std::string &name() const override;
+    void holdReset(bool on) override;
 
 protected:
     Bytes shift(const Bytes &drive, const Bytes &out, size_t bits) override;

@@ -36,9 +36,12 @@ void checkTransfer(std::span<const uint8_t> r, size_t transfers, size_t words)
         throw std::runtime_error("malformed DAP_Transfer response");
     if (r[2] != 1) {
         const uint8_t ack = r[2] & 7;
-        throw std::runtime_error("SWD transfer " + std::to_string(r[1]) + " of " + std::to_string(transfers) +
-                                 " failed: " + (r[2] & 8 ? "protocol error" : ack == 2 ? "WAIT"
-                                                : ack == 4 ? "FAULT" : "no answer from target"));
+        const bool wait = !(r[2] & 8) && ack == 2;
+        const std::string text = "SWD transfer " + std::to_string(r[1]) + " of " + std::to_string(transfers) + " failed: " +
+                                 (r[2] & 8 ? "protocol error" : wait ? "WAIT" : ack == 4 ? "FAULT" : "no answer from target");
+        if (wait)
+            throw BusStuck(text);
+        throw std::runtime_error(text);
     }
     if (r[1] != transfers || r.size() < 3 + 4 * words)
         throw std::runtime_error("short DAP_Transfer response");
@@ -102,6 +105,24 @@ Bytes MemAp::readBytes(uint32_t addr, uint32_t size)
     const auto words = batch({&op, 1});
     const auto *p = reinterpret_cast<const uint8_t *>(words.data()) + skip;
     return Bytes(p, p + size);
+}
+
+uint32_t MemAp::readUnit(uint32_t addr, uint32_t size)
+{
+    if (size == 4)
+        return read32(addr);
+    writeReg(AP_CSW, (kCsw & ~7u) | (size - 1));
+    uint32_t word = 0;
+    try {
+        writeReg(AP_TAR, addr);
+        word = readReg(AP_DRW);
+    } catch (...) {
+        clearErrors();
+        writeReg(AP_CSW, kCsw);
+        throw;
+    }
+    writeReg(AP_CSW, kCsw);
+    return word >> (8 * (addr & 3)) & (size == 1 ? 0xFF : 0xFFFF);
 }
 
 void MemAp::writeBytes(uint32_t addr, std::span<const uint8_t> data)

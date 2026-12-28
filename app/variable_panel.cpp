@@ -1,4 +1,5 @@
 #include "app/variable_panel.h"
+#include "app/value_delegate.h"
 #include "app/variable_model.h"
 
 #include <QApplication>
@@ -13,59 +14,6 @@
 #include <QVBoxLayout>
 #include <algorithm>
 
-namespace {
-
-// Offers the names of an enum, and leaves an open editor alone when the value changes.
-class ValueDelegate : public QStyledItemDelegate {
-public:
-    using QStyledItemDelegate::QStyledItemDelegate;
-
-    QWidget *createEditor(QWidget *parent, const QStyleOptionViewItem &option, const QModelIndex &index) const override
-    {
-        const QStringList names = index.data(VariableModel::ChoicesRole).toStringList();
-        if (names.isEmpty())
-            return QStyledItemDelegate::createEditor(parent, option, index);
-        auto *box = new QComboBox(parent);
-        box->setEditable(true); // numbers are fine as well
-        box->setInsertPolicy(QComboBox::NoInsert);
-        box->addItems(names);
-        connect(box, &QComboBox::activated, this, [this, box] {
-            auto *self = const_cast<ValueDelegate *>(this);
-            emit self->commitData(box);
-            emit self->closeEditor(box);
-        });
-        return box;
-    }
-
-    void setEditorData(QWidget *editor, const QModelIndex &index) const override
-    {
-        if (editor->property("filled").toBool())
-            return;
-        editor->setProperty("filled", true);
-        if (auto *box = qobject_cast<QComboBox *>(editor)) {
-            const QString text = index.data(Qt::EditRole).toString();
-            box->setCurrentIndex(box->findText(text.section(QStringLiteral(" ("), 0, 0)));
-            box->setEditText(text);
-            box->lineEdit()->selectAll();
-            return;
-        }
-        QStyledItemDelegate::setEditorData(editor, index);
-    }
-
-    void setModelData(QWidget *editor, QAbstractItemModel *model, const QModelIndex &index) const override
-    {
-        const auto *box = qobject_cast<QComboBox *>(editor);
-        const auto *line = qobject_cast<QLineEdit *>(editor);
-        const QString text = box ? box->currentText() : line ? line->text() : QString();
-        // Leaving the editor without a change must not write anything.
-        if (box || (line && line->isModified()))
-            if (text != index.data(Qt::EditRole).toString())
-                model->setData(index, text, Qt::EditRole);
-    }
-};
-
-} // namespace
-
 VariablePanel::VariablePanel(Kind kind, QWidget *parent) : QWidget(parent), m_kind(kind)
 {
     m_model = new VariableModel(this);
@@ -77,7 +25,7 @@ VariablePanel::VariablePanel(Kind kind, QWidget *parent) : QWidget(parent), m_ki
     m_tree = new QTreeView;
     m_tree->setModel(m_filter);
     m_tree->setUniformRowHeights(true);
-    m_tree->setItemDelegateForColumn(VariableModel::Value, new ValueDelegate(this));
+    m_tree->setItemDelegateForColumn(VariableModel::Value, new ValueDelegate(this, VariableModel::ChoicesRole));
     m_tree->setEditTriggers(QAbstractItemView::DoubleClicked | QAbstractItemView::EditKeyPressed);
     m_tree->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(m_tree, &QTreeView::customContextMenuRequested, this, &VariablePanel::showMenu);

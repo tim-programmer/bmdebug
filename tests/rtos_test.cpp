@@ -69,7 +69,7 @@ static void testWindow(const QString &elf, const QString &shots, bool minimal)
     CHECK(cell(w, "stopped", TaskModel::State).data().toString() == "suspended");
     WAIT(w.tasks()->hints()->text().contains("HIGH_ADDRESS") == minimal && w.tasks()->hints()->isHidden() == !minimal);
     if (!minimal)
-        WAIT(cell(w, "deep", TaskModel::StackPeak).data().toString() == "524 of 1,024");
+        WAIT(cell(w, "deep", TaskModel::StackPeak).data().toString() == "528 of 1,024");
 
     // The timeline works with nothing plotted.
     auto *plot = w.findChild<PlotWidget *>();
@@ -88,6 +88,7 @@ static void testWindow(const QString &elf, const QString &shots, bool minimal)
     std::printf("      rows: %s\n", qPrintable(rowNames().join(", ")));
 
     // The load against what FreeRTOS counts, over the same time.
+    double countedWorker = 0, countedQuick = 0;
     if (!minimal) {
         CHECK(w.setPlotted("g_worker_cycles", true) && w.setPlotted("g_quick_cycles", true));
         QTest::qWait(500);
@@ -104,6 +105,7 @@ static void testWindow(const QString &elf, const QString &shots, bool minimal)
         for (size_t c = 0; c < 2; c++) {
             const QString name = c ? "quick" : "worker";
             const double counted = (h.value(c, to) - h.value(c, from)) / (t1 - t0) / w.status().coreHz;
+            (c ? countedQuick : countedWorker) = counted;
             double sampled = 0;
             for (const auto &r : plot->tasks())
                 if (r.name == name && load.contains(r.id))
@@ -155,7 +157,16 @@ static void testWindow(const QString &elf, const QString &shots, bool minimal)
     w.tasks()->setTimeline(false);
     CHECK(w.taskHistory().variables().empty());
     QTest::qWait(500);
-    CHECK(cell(w, "worker", TaskModel::Load).data().toString().isEmpty() && !w.tasks()->summary()->text().contains("busy"));
+    CHECK(w.tasks()->table()->isColumnHidden(TaskModel::Number) == minimal);
+    if (minimal) {
+        CHECK(cell(w, "worker", TaskModel::Load).data().toString().isEmpty() && !w.tasks()->summary()->text().contains("busy"));
+    } else { // then the kernel's own counters tell
+        QTest::qWait(3000);
+        const double worker = cell(w, "worker", TaskModel::Load).data(TaskModel::SortRole).toDouble(), quick = cell(w, "quick", TaskModel::Load).data(TaskModel::SortRole).toDouble();
+        std::printf("      by the counters: worker %.2f%%, quick %.2f%%, %s\n", 100 * worker, 100 * quick, qPrintable(w.tasks()->summary()->text()));
+        CHECK(countedWorker > 0 && std::abs(worker - countedWorker) < 0.01 && std::abs(quick - countedQuick) < 0.01);
+        CHECK(w.tasks()->summary()->text().contains("% busy"));
+    }
     const Run with = sample();
     // How often the table changes, by a number that always does.
     int changes = 0;
@@ -271,8 +282,9 @@ static void testStacks(const QString &elf, const QString &shots, bool minimal)
 
     // And back: the core is where it was, steps, and goes on.
     gdb.showCore();
-    WAIT(gdb.shownTask().isEmpty() && gdb.frames().size() == before.size());
-    CHECK(gdb.frames()[0].address == before[0].address && gdb.frames().back().address == before.back().address);
+    // The frames follow a moment after the name of the task is gone.
+    WAIT(gdb.shownTask().isEmpty() && gdb.frames().size() == before.size() && gdb.frames()[0].address == before[0].address
+         && gdb.frames().back().address == before.back().address);
     ask("deep");
     WAIT(gdb.shownTask() == "deep");
     gdb.stepInstruction();
@@ -377,11 +389,11 @@ try {
     std::printf("  tick %u\n", rtos->ticks());
 
     CHECK(rtos->started());
-    CHECK(partial < 40);
+    CHECK(partial < 60); // one of the tasks only lives for a few of these rounds
     CHECK(tasks["receiver"].waitingFor == "data in queue g_commands");
     CHECK(tasks["sender"].waitingFor == "space in queue g_queues.full");
     CHECK(tasks["mailbox"].waitingFor == "data in queue s_mailbox");
-    CHECK(tasks["signalled"].waitingFor == "semaphore g_signal");
+    CHECK(tasks["signalled"].waitingFor == (minimal ? "semaphore g_signal" : "binary semaphore g_signal"));
     CHECK(tasks["wanter"].waitingFor == "mutex g_lock, held by holder");
     CHECK(tasks["events"].waitingFor == "event group g_events");
     CHECK(tasks["notified"].waitingFor == "notification");
@@ -395,10 +407,11 @@ try {
     CHECK(tasks["deep"].stackSize == 1024);
     if (minimal) {
         CHECK(!tasks["busy"].stackSize && !tasks["deep"].stackPeak);
-        CHECK(rtos->hints().size() == 2);
+        CHECK(rtos->hints().size() == 3 && !tasks["busy"].number && !tasks["busy"].runTime);
     } else {
         CHECK(tasks["busy"].stackSize == 512);
         CHECK(rtos->hints().empty());
+        CHECK(tasks["busy"].number == 1u && tasks["worker"].number == 2u && tasks["brief"].number.value_or(99) > 17u);
         const uint32_t unused = memory.read32(program.find("g_deep_free")->address);
         std::printf("      FreeRTOS says %u bytes of deep were never used\n", unused);
         CHECK(tasks["deep"].stackPeak == 1024 - unused);

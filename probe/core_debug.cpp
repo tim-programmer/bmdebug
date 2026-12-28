@@ -4,6 +4,7 @@
 #include <chrono>
 #include <stdexcept>
 #include <thread>
+#include <utility>
 
 namespace probe {
 namespace {
@@ -40,7 +41,7 @@ void CoreDebug::noteRestart()
     if (!m_prepared)
         return;
     // Some resets clear what was set up, and some do not.
-    const uint32_t demcr = m_mem.read32(DEMCR), wanted = kTrace | (m_catching ? kCatchFaults : 0);
+    const uint32_t demcr = m_mem.read32(DEMCR), wanted = kTrace | (m_catching ? kCatchFaults : 0) | (m_catchingResets ? kCatchReset : 0);
     bool intact = (demcr & wanted) == wanted && (m_mem.read32(FP_CTRL) & 1);
     for (size_t i = 0; i < m_breakpoints.size() && intact; i++)
         intact = m_breakpoints[i] == kFree || m_mem.read32(FP_COMP0 + uint32_t(4 * i)) != 0;
@@ -65,8 +66,10 @@ bool CoreDebug::recover()
 CoreDebug::State CoreDebug::state()
 {
     const uint32_t s = m_mem.read32(DHCSR);
-    if (s & kWasReset)
+    if (s & kWasReset) {
         noteRestart();
+        m_atReset = m_catchingResets && (s & kHalted);
+    }
     return s & kHalted ? State::Halted : s & kLockup ? State::LockedUp : s & kSleep ? State::Sleeping : State::Running;
 }
 
@@ -74,7 +77,7 @@ CoreDebug::Reason CoreDebug::reason(uint32_t *address)
 {
     const uint32_t why = m_mem.read32(DFSR);
     if (why & 8)
-        return Reason::Fault;
+        return m_atReset ? Reason::Reset : Reason::Fault;
     if (why & 4) {
         // Reading a comparator's match flag clears it, so note it for later calls.
         for (size_t i = 0; i < m_watchpoints.size(); i++)
@@ -85,7 +88,7 @@ CoreDebug::Reason CoreDebug::reason(uint32_t *address)
         return Reason::Watchpoint;
     }
     if (why & 2)
-        return Reason::Breakpoint;
+        return m_guard && (readRegister(15) & ~1u) == m_guard ? Reason::Reset : Reason::Breakpoint;
     return !(why & 1) ? Reason::None : m_stepped ? Reason::Step : Reason::Request;
 }
 
@@ -152,6 +155,7 @@ void CoreDebug::step()
     if (state() != State::Halted)
         throw std::runtime_error("the core is running");
     const bool skipped = skipBkpt();
+    m_atReset = false;
     m_mem.write32(DFSR, 0x1F);
     m_hit = 0;
     if (skipped) { // that was the step
@@ -174,11 +178,11 @@ void CoreDebug::resume()
     // Otherwise a breakpoint right here would halt the core again at once.
     const uint32_t pc = readRegister(15) & ~1u;
     if (std::find(m_breakpoints.begin(), m_breakpoints.end(), pc) != m_breakpoints.end()) {
-        clearBreakpoint(pc);
+        remove(pc);
         step();
         setBreakpoint(pc);
     }
-    m_stepped = false;
+    m_stepped = m_atReset = false;
     m_mem.write32(DFSR, 0x1F);
     m_hit = 0;
     control(0);
@@ -202,6 +206,8 @@ void CoreDebug::reset(bool stop)
 {
     m_resets++;
     prepare();
+    m_atReset = false;
+    guardReset(stop && m_catchingResets);
     const bool guard = stop && m_entry && (m_v8 || m_entry < 0x20000000) && std::find(m_breakpoints.begin(), m_breakpoints.end(), m_entry) == m_breakpoints.end() &&
                        std::find(m_breakpoints.begin(), m_breakpoints.end(), kFree) != m_breakpoints.end();
     if (guard)
@@ -235,15 +241,16 @@ void CoreDebug::reset(bool stop)
         }
     }
     m_mem.write32(DEMCR, (m_mem.read32(DEMCR) & ~(kCatchReset | kCatchFaults)) | kTrace |
-                             (m_catching ? kCatchFaults : 0));
+                             (m_catching ? kCatchFaults : 0) | (m_catchingResets ? kCatchReset : 0));
     m_stepped = false;
     // Some resets clear the comparators too, so write them again.
     restore();
     m_mem.read32(DHCSR); // clears the flag, as this reset was ours
     if (guard) {
-        clearBreakpoint(m_entry);
+        remove(m_entry);
         m_mem.write32(DFSR, 2); // it was not one of the user's
     }
+    guardReset(m_catchingResets);
 }
 
 uint32_t CoreDebug::readRegister(uint8_t number)
@@ -316,6 +323,12 @@ void CoreDebug::setBreakpoint(uint32_t address)
 
 void CoreDebug::clearBreakpoint(uint32_t address)
 {
+    if (!m_guard || (address & ~1u) != m_guard) // that one is still needed
+        remove(address);
+}
+
+void CoreDebug::remove(uint32_t address)
+{
     const auto slot = std::find(m_breakpoints.begin(), m_breakpoints.end(), address & ~1u);
     if (slot == m_breakpoints.end())
         return;
@@ -360,7 +373,7 @@ void CoreDebug::clearAll()
 {
     for (const uint32_t b : std::vector(m_breakpoints))
         if (b != kFree)
-            clearBreakpoint(b);
+            remove(b);
     for (const Watch &w : std::vector(m_watchpoints))
         if (w.used)
             clearWatchpoint(w.address, w.size, w.access);
@@ -373,8 +386,33 @@ void CoreDebug::catchFaults(bool on)
     m_mem.write32(DEMCR, on ? demcr | kCatchFaults : demcr & ~kCatchFaults);
 }
 
+// A boot ROM can keep the debugger out right after a reset, and then the core cannot be caught
+// before the program starts.
+void CoreDebug::guardReset(bool on)
+{
+    if (m_guard)
+        remove(std::exchange(m_guard, 0));
+    const auto has = [this](uint32_t b) { return std::find(m_breakpoints.begin(), m_breakpoints.end(), b) != m_breakpoints.end(); };
+    if (!on || !m_entry || (!m_v8 && m_entry >= 0x20000000) || (!has(m_entry) && !has(kFree)))
+        return;
+    setBreakpoint(m_entry);
+    m_guard = m_entry;
+}
+
+bool CoreDebug::catchResets(bool on)
+{
+    prepare();
+    m_catchingResets = on;
+    guardReset(on);
+    const uint32_t demcr = m_mem.read32(DEMCR);
+    m_mem.write32(DEMCR, on ? demcr | kCatchReset : demcr & ~kCatchReset);
+    return true;
+}
+
 void CoreDebug::detach()
 {
+    if (m_catchingResets)
+        catchResets(false);
     clearAll();
     if (m_catching)
         catchFaults(false);

@@ -90,11 +90,15 @@ one, set `gdb` in `~/.config/bmdebug/bmdebug.conf` to its path.
 For a bootloader or two and the application they start (`README.md` says how to open them):
 
 - **Which one is it in?** While halted, that follows from the program counter. While running, the app
-  reads the core's vector table address (VTOR) a few times a second, without halting. This needs
-  each program to set VTOR when it starts, as most do. The status bar shows the result.
+  reads the core's vector table address (VTOR) a few times a second, without halting. Most programs
+  set that when they start. For one that does not, see plots below. The status bar shows the result.
 - **Variables:** the list above them chooses whose are shown, and changes by itself when the core halts in
   another program. Programs tend to share their RAM, so values of one that is not running mean
-  little, and a warning says so. **Plots are not marked for that**, and go on reading the same addresses.
+  little, and a warning says so.
+- **Plots** are blank for a variable while a program runs that does not have it, and so are exported CSV files. For
+  this, VTOR is read with every sample, which slows sampling as much as plotting one more variable.
+  If VTOR does not fit where the core is seen to be, the program counter is used instead. That
+  takes a second or two to notice a change, and nothing is left blank then.
 - **Breakpoints** work in all of them at any time. One on a function that several have, such as `main`,
   is set in each, and takes that many of the chip's comparators.
 - **Linked for the same place,** as with two update slots: open both ELFs, and the app compares them with the
@@ -104,8 +108,10 @@ For a bootloader or two and the application they start (`README.md` says how to 
   of about 0.2 s then. Breakpoints are set again if the chip lost them.
 - **Reset and halt** stops in the program at the lowest flash address, which is taken to be the first bootloader.
 - To see the crash itself rather than where it ends up, connect the source debugger, for example by setting any
-  breakpoint. Then the core halts at the fault, before the handler can reset the chip. A reset
-  without a fault, such as by a watchdog, is not caught that way.
+  breakpoint. Then the core halts at the fault, before the handler can reset the chip.
+- **Reset > Halt when the target resets itself** also catches a watchdog or a reset by the program. The core stops
+  at the first instruction afterwards, so RAM still holds what it did, but registers and call stack are
+  gone. This may take one of the chip's breakpoints. It does not work through another GDB server.
 - Tested on the MCXN947 only, with one bootloader. Its boot ROM keeps the debugger out for 6 ms after a reset.
 
 ## Source paths
@@ -131,6 +137,26 @@ build server, the ELF has paths that do not exist here. There are two ways to fi
 - Windows paths work with `\` and `/`, and with other capitals than the files here.
 - It changes nothing in the ELF, and takes effect at once. Breakpoints move along.
 - Your own GDB, through **Serve GDB**, needs its own `set substitute-path`.
+
+## Peripheral registers
+
+*Registers* in the toolbar opens a tree of the chip's peripherals, registers and fields. The descriptions
+are in the same CMSIS pack that flash programming uses, so the first time it asks which chip this is.
+
+- **Values** are live, but only for what is open and in view. A register that just changed is bold.
+  Registers of 8 and 16 bits are read and written at that size.
+- **Changing:** double-click a value. Fields with named values offer a list. The rest of the register is
+  kept, except for flags that are cleared, set or toggled by writing to them: those are left alone. That goes by
+  the description, which does not always mark such flags. For CTIMER on the MCXN947, for instance, it does not.
+- **Not read by itself:** registers that reading may change, such as the data register of a UART. Few
+  descriptions say so, so it also goes by the name. Right-click for *Read it once* or *Keep reading it*.
+- **Cannot be read** usually means that the peripheral has no clock.
+
+**A stuck bus.** Some peripherals never answer without a clock, and then nothing else on the chip can be reached
+either. On the MCXN947 that is the RTC, so it is read only on request. About 145 other peripherals were tried,
+one register each, and none did this; those that protect or program the chip were left out. If another one does this, the status bar names it, and it is left alone from then on. If
+it could have been one of several, they all are. Only the reset pin helps: *Reset > Reset through the pin*. This
+starts what is in flash, so a program that was only in RAM has to be loaded again. For a J-Link this is untested.
 
 ## Breakpoints
 

@@ -11,7 +11,7 @@ public:
     virtual ~RunControl() = default;
 
     enum class State { Running, Sleeping, Halted, LockedUp };
-    enum class Reason { None, Request, Step, Breakpoint, Watchpoint, Fault };
+    enum class Reason { None, Request, Step, Breakpoint, Watchpoint, Fault, Reset };
     enum class Access : uint8_t { Read = 1, Write = 2, Any = 3 };
 
     virtual State state() = 0;
@@ -55,6 +55,10 @@ public:
     virtual void clearWatchpoint(uint32_t address, uint32_t size, Access access) = 0;
     // Halts on faults before the handler runs, if the connection can.
     virtual void catchFaults(bool on) = 0;
+
+    // Halts whenever something other than reset() resets the core, before the program runs. That
+    // may take a breakpoint, see setEntry(). Returns false if the connection cannot do it.
+    virtual bool catchResets(bool on) { return !on; }
 
     // Removes everything set here, and lets the core run if it is halted.
     virtual void detach() = 0;

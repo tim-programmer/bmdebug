@@ -35,7 +35,7 @@ target_link_libraries(sampler PRIVATE probe)
 
 find_package(Qt6 REQUIRED COMPONENTS Widgets Test)
 qt_standard_project_setup()
-add_library(gui STATIC app/history.cpp app/plot_widget.cpp app/variable_model.cpp app/variable_panel.cpp app/task_panel.cpp app/task_load.cpp app/path_map.cpp app/path_dialog.cpp app/packs.cpp app/programs.cpp app/zip_file.cpp app/chip_dialog.cpp app/breakpoint_panel.cpp app/spectrum.cpp app/csv.cpp
+add_library(gui STATIC app/history.cpp app/plot_widget.cpp app/variable_model.cpp app/variable_panel.cpp app/task_panel.cpp app/task_load.cpp app/path_map.cpp app/path_dialog.cpp app/packs.cpp app/registers.cpp app/register_panel.cpp app/programs.cpp app/zip_file.cpp app/chip_dialog.cpp app/breakpoint_panel.cpp app/spectrum.cpp app/csv.cpp
             app/spectrum_widget.cpp app/main_window.cpp app/mi.cpp app/gdb_session.cpp app/source_view.cpp
             app/debugger.cpp)
 target_include_directories(gui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
@@ -86,6 +86,9 @@ target_link_libraries(fault_test PRIVATE gui Qt6::Test)
 # Programming. Needs the board and its CMSIS pack, and overwrites the start of its flash.
 add_executable(flash_test tests/flash_test.cpp)
 target_link_libraries(flash_test PRIVATE gui Qt6::Test)
+# The chip's registers. Needs the board running the PoC program, and its CMSIS pack.
+add_executable(register_test tests/register_test.cpp)
+target_link_libraries(register_test PRIVATE gui Qt6::Test)
 # A bootloader and an application together, with crashes. Needs the board and its CMSIS pack,
 # and overwrites the start of its flash with poc/boot.
 add_executable(stages_test tests/stages_test.cpp)

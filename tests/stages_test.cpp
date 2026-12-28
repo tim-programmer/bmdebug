@@ -2,6 +2,7 @@
 // stages_test FOLDER_WITH_ELFS SCREENSHOT_DIR. Overwrites the start of the board's flash!
 #include "app/debugger.h"
 #include "app/main_window.h"
+#include "app/plot_widget.h"
 #include "app/variable_model.h"
 #include "app/variable_panel.h"
 
@@ -62,7 +63,7 @@ int main(int argc, char **argv)
     const auto programmed = [&] {
         w.program();
         CHECK(QTest::qWaitFor([&] { return !w.programming(); }, 30000));
-        std::printf("      %s\n", qPrintable(w.statusBar()->currentMessage()));
+        std::printf("      %s\n", qPrintable(w.statusBar()->currentMessage() + w.programError()));
         return w.programError().isEmpty();
     };
     const auto poke = [&](const char *elf, const char *name, const char *value) { // as in the variable tree
@@ -84,6 +85,10 @@ int main(int argc, char **argv)
     w.setProgramAll(true);
     CHECK(w.setPlotted("g_counter", true));
     CHECK(programmed());
+    if (w.status().restarts) { // what was there before kept resetting
+        w.stop();
+        w.start();
+    }
     WAIT(w.runningProgram() == appElf || w.runningProgram() == bootElf);
     if (w.runningProgram() == bootElf) { // it remembers an earlier crash
         CHECK(poke("boot.elf", "g_leave", "1"));
@@ -103,6 +108,32 @@ int main(int argc, char **argv)
     CHECK(status().contains("was reset at") && status().contains("values of app.elf may be"));
     const auto from = w.history().end();
     WAIT(w.history().end() > from + 1000);
+    // The plot shows when that was, and nothing of the bootloader under the application's name.
+    {
+        const History &h = w.history();
+        const auto resets = w.status().restartTimes;
+        CHECK(resets.size() == 1 && w.findChild<PlotWidget *>()->resets() == resets);
+        uint64_t before = 0, after = 0, ownFrom = 0;
+        double last = 0;
+        for (uint64_t i = h.begin(); i < h.end(); i++) {
+            const bool shown = std::isfinite(h.value(0, i));
+            if (h.time(i) <= resets[0])
+                before += shown, last = h.time(i);
+            else
+                after += shown;
+            ownFrom += h.time(i) > resets[0];
+        }
+        std::printf("      %d samples before the reset at %.4f s, the last at %.4f s; %d of %d after it\n", int(before), resets[0], last, int(after), int(ownFrom));
+        CHECK(before > 100 && ownFrom > 1000 && after == 0 && resets[0] - last < 0.01);
+        w.grab().save(shots + "/reset-mark.png");
+        // A variable of the bootloader shows now, and is blank in the application.
+        w.showProgram(bootElf);
+        CHECK(w.setPlotted("g_leave", true));
+        QTest::qWait(300);
+        CHECK(h.value(1, h.end() - 1) == 0 && std::isnan(h.value(0, h.end() - 1)));
+        CHECK(w.setPlotted("g_leave", false));
+        w.showProgram(appElf);
+    }
 
     std::puts("-- halting there shows the bootloader's source, although the application is open");
     w.showSource(true);
@@ -183,8 +214,60 @@ int main(int argc, char **argv)
     show("in the bootloader");
     gdb.removeBreakpoint(gdb.breakpoints()[0].number);
 
+    std::puts("-- halting at any reset, in the bootloader's first instruction");
+    const auto stopsAtReset = [&] {
+        CHECK(poke("boot.elf", "g_leave", "1"));
+        w.toggleHalt();
+        WAIT(w.runningProgram() == appElf);
+        const unsigned before = w.status().restarts;
+        CHECK(poke("app.elf", "g_crash", "1"));
+        if (gdb.state() == Session::Running) { // it stops at the fault first
+            WAIT(halted() && gdb.faulted());
+            w.toggleHalt();
+        }
+        WAIT(w.status().core == Core::Halted && w.status().haltReason == RunControl::Reason::Reset && w.status().restarts == before + 1);
+        WAIT(status().contains("was reset, stopped at Reset_Handler"));
+        WAIT(halted() && gdb.frames()[0].function == "Reset_Handler" && w.shownProgram() == bootElf);
+        show("caught");
+    };
+    w.setCatchResets(true);
+    stopsAtReset();
+    // It goes on from there, into the bootloader's loop.
+    w.toggleHalt();
+    QTest::qWait(300);
+    CHECK(w.status().core != Core::Halted);
+    w.toggleHalt();
+    WAIT(halted() && gdb.frames()[0].function == "wait_for_update");
+    CHECK(w.status().haltReason == RunControl::Reason::Request);
+    // A reset from here still runs through.
+    gdb.reset(false);
+    QTest::qWait(700);
+    CHECK(w.status().core != Core::Halted);
+    w.toggleHalt();
+    WAIT(halted());
+    // From the start of a connection, too.
+    w.stop();
+    w.start();
+    WAIT(w.runningProgram() == bootElf);
+    w.toggleHalt();
+    WAIT(halted());
+    stopsAtReset();
+    w.setCatchResets(false);
+    w.toggleHalt();
+    QTest::qWait(300);
+    CHECK(w.status().core != Core::Halted);
+    CHECK(poke("boot.elf", "g_leave", "1"));
+    WAIT(w.runningProgram() == appElf);
+    const unsigned uncaught = w.status().restarts;
+    CHECK(poke("app.elf", "g_crash", "1"));
+    WAIT(w.status().restarts == uncaught + 1 || gdb.faulted());
+    if (gdb.faulted())
+        w.toggleHalt();
+    WAIT(w.runningProgram() == bootElf && w.status().restarts == uncaught + 1);
+    w.toggleHalt();
+    WAIT(halted() && gdb.frames()[0].function == "wait_for_update");
+
     std::puts("-- added while it is halted there: the names appear, and it stays halted");
-    CHECK(w.status().restarts == 2);
     w.removeProgram(bootElf);
     WAIT(status().contains("not in app.elf"));
     show("without its ELF");
@@ -261,6 +344,26 @@ int main(int argc, char **argv)
     CHECK(w.openElf(appElf));
     CHECK(programmed());
     WAIT(w.runningProgram() == appElf || w.runningProgram() == bootElf);
+    w.stop();
+
+    std::puts("-- a bootloader that leaves the vector table as it is, so that the program counter has to tell");
+    CHECK(w.openElf(appElf) && w.programs().size() > 1);
+    for (const QString &other : w.programs().mid(1))
+        w.removeProgram(other);
+    CHECK(w.addProgram(folder + "/boot-plain.elf"));
+    CHECK(w.setPlotted("g_counter", true));
+    w.setChip(*board);
+    w.setProgramAll(true);
+    CHECK(programmed());
+    WAIT(w.runningProgram() == folder + "/boot-plain.elf" || w.runningProgram() == appElf);
+    WAIT(w.runningProgram() == appElf);
+    QTest::qWait(500);
+    CHECK(w.runningProgram() == appElf && std::isfinite(w.history().value(0, w.history().end() - 1)));
+    show("without VTOR");
+    w.stop();
+    CHECK(w.openElf(appElf));
+    w.removeProgram(folder + "/boot-plain.elf");
+    CHECK(w.addProgram(bootElf) && programmed());
     w.stop();
     window.reset();
     std::printf("%d failures\n", failures);

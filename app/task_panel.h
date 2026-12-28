@@ -14,7 +14,7 @@ class QTreeView;
 class TaskModel : public QAbstractTableModel {
     Q_OBJECT
 public:
-    enum Column { Name, State, Priority, Load, WaitingFor, TicksLeft, StackNow, StackPeak, Columns };
+    enum Column { Name, State, Priority, Load, WaitingFor, TicksLeft, StackNow, StackPeak, Number, Columns };
     enum Role { SortRole = Qt::UserRole + 1, FillRole }; // FillRole: length of the bar, 0 to 1
 
     using QAbstractTableModel::QAbstractTableModel;

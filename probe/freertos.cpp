@@ -16,7 +16,8 @@ constexpr uint32_t kForever = 0xFFFFFFFF, kFill = 0xA5A5A5A5;
 constexpr size_t kMaxTasks = 256, kMaxHandles = 512;
 constexpr uint32_t kStackWords = 96;    // read per round to check how much was ever used
 constexpr uint32_t kProbes = 7;         // words tried at once in searching for that
-constexpr unsigned kMissing = 2;        // rounds until a task that makes no sense is dropped
+constexpr unsigned kMissing = 2;        // rounds until a task that makes no sense is no longer shown
+constexpr unsigned kForgotten = 5;      // and until it is forgotten: a new one often gets the same memory
 
 // Peripherals must be left alone, whatever a stray pointer says.
 bool isMemory(uint32_t a)
@@ -63,6 +64,8 @@ public:
         m_base = field(tcb, "uxBasePriority");
         m_stackEnd = field(tcb, "pxEndOfStack");
         m_notify = field(tcb, "ucNotifyState");
+        m_number = field(tcb, "uxTCBNumber");        // with configUSE_TRACE_FACILITY
+        m_runTime = field(tcb, "ulRunTimeCounter"); // with configGENERATE_RUN_TIME_STATS
 
         m_priorities = ready.count;
         for (uint32_t i = 0; i < ready.count; i++)
@@ -94,7 +97,11 @@ public:
                        length = field(q->second, "uxLength"), item = field(q->second, "uxItemSize"), u = field(q->second, "u");
             if (send && receive && head && waiting && length && item) {
                 m_queue = {send->offset, receive->offset, head->offset, waiting->offset, length->offset, item->offset,
-                           std::nullopt, type(q->second).size};
+                           std::nullopt, std::nullopt, std::nullopt, type(q->second).size};
+                if (const auto kind = field(q->second, "ucQueueType")) // these two as well
+                    m_queue->type = kind->offset;
+                if (const auto number = field(q->second, "uxQueueNumber"))
+                    m_queue->number = number->offset;
                 if (u)
                     if (const auto semaphore = field(u->type, "xSemaphore"))
                         if (const auto holder = field(semaphore->type, "xMutexHolder"))
@@ -146,6 +153,9 @@ public:
                 words.push_back(tcb + m_base->offset);
             if (m_stackEnd)
                 words.push_back(tcb + m_stackEnd->offset);
+            for (const auto &extra : {m_number, m_runTime})
+                if (extra)
+                    words.push_back(tcb + extra->offset);
             if (m_notify)
                 range(tcb + m_notify->offset, type(m_notify->type).size, words);
             for (const auto &[from, count] : task.scan)
@@ -203,7 +213,7 @@ public:
             auto &[tcb, task] = *it;
             const auto top = word(s, tcb + m_top);
             if (!top) { // only just discovered, or it cannot be read
-                it = ++task.missing >= kMissing ? m_known.erase(it) : std::next(it);
+                it = gone(task) ? m_known.erase(it) : std::next(it);
                 continue;
             }
             if (describe(s, tcb, task, current.contains(tcb), *top)) {
@@ -211,7 +221,7 @@ public:
                 task.shown = true;
                 link(word(s, tcb + m_state + m_next));
                 link(word(s, tcb + m_state + m_previous));
-            } else if (++task.missing >= kMissing) {
+            } else if (gone(task)) {
                 it = m_known.erase(it);
                 continue;
             }
@@ -237,6 +247,8 @@ public:
             m_hints.push_back("configCHECK_FOR_STACK_OVERFLOW 2 shows the most stack each task ever used");
         if (unknown(&RtosTask::stackSize))
             m_hints.push_back("configRECORD_STACK_HIGH_ADDRESS 1 shows the size of every stack");
+        if (!m_number)
+            m_hints.push_back("configUSE_TRACE_FACILITY 1 numbers the tasks and tells the kinds of semaphore apart");
     }
 
 private:
@@ -269,7 +281,7 @@ private:
     };
     struct Queue {
         uint32_t send, receive, head, waiting, length, item;
-        std::optional<uint32_t> holder;
+        std::optional<uint32_t> holder, type, number;
         uint32_t size;
     };
 
@@ -320,6 +332,13 @@ private:
                 findHandles(m_program.child(n, i), depth + 1);
     }
 
+    static bool gone(Task &task)
+    {
+        task.missing++;
+        task.shown = task.shown && task.missing < kMissing;
+        return task.missing >= kForgotten;
+    }
+
     // Returns false if this does not look like a task, or it is just moving between lists.
     bool describe(const Snapshot &s, uint32_t tcb, Task &task, bool current, uint32_t top)
     {
@@ -336,6 +355,14 @@ private:
             return false;
 
         RtosTask &t = task.info;
+        const auto number = m_number ? word(s, tcb + m_number->offset) : std::nullopt;
+        if (number != t.number) { // another task, in the memory of one that is gone
+            t = {};
+            task.stack = 0;
+            task.scan.clear();
+        }
+        t.number = number;
+        t.runTime = m_runTime ? word(s, tcb + m_runTime->offset) : std::nullopt;
         t.id = tcb;
         char name[65] = {};
         s.read(tcb + m_name, m_nameSize, reinterpret_cast<uint8_t *>(name));
@@ -534,14 +561,23 @@ private:
                 if (!waiting || !length || !item || !head || !*length || *waiting > *length + 1 ||
                     !ending(q + m_queue->send) || !ending(q + m_queue->receive))
                     continue;
-                if (*item) {
+                uint8_t kind = 0;
+                if (m_queue->type && s.read(q + *m_queue->type, 1, &kind) != Snapshot::Result::Ok)
+                    continue;
+                static const char *const semaphores[] = {"semaphore", "mutex", "counting semaphore", "binary semaphore", "recursive mutex"};
+                if (kind == 5) { // queueQUEUE_TYPE_SET
+                    object.text = called(q, "queue set");
+                } else if (*item) {
                     object.text = called(q, sending ? "space in queue" : "data in queue");
                 } else if (*head) {
-                    object.text = called(q, "semaphore");
+                    object.text = called(q, kind < 5 ? semaphores[kind] : "semaphore");
                 } else {
-                    object.text = called(q, "mutex");
+                    object.text = called(q, kind == 4 ? "recursive mutex" : "mutex");
                     object.holder = m_queue->holder ? q + *m_queue->holder : 0;
                 }
+                // The program can number its queues for tracing, which helps with one that has no name.
+                if (const auto n = m_queue->number ? word(s, q + *m_queue->number) : std::nullopt; n && *n && object.name.empty())
+                    object.text += " (number " + std::to_string(*n) + ")";
                 return;
             }
         if (m_group && ending(list)) {
@@ -557,7 +593,7 @@ private:
     uint32_t m_top = 0, m_state = 0, m_event = 0, m_priority = 0, m_stack = 0, m_name = 0, m_nameSize = 0; // in a task
     uint32_t m_next = 0, m_previous = 0, m_owner = 0, m_container = 0, m_wake = 0, m_itemSize = 0;        // in a list item
     uint32_t m_end = 0, m_listSize = 0;                                                                   // in a list
-    std::optional<TypeInfo::Member> m_base, m_stackEnd, m_notify;
+    std::optional<TypeInfo::Member> m_base, m_stackEnd, m_notify, m_number, m_runTime;
     uint32_t m_priorities = 0, m_count = 0, m_tick = 0, m_running = 0, m_delayedNow = 0;
     std::vector<uint32_t> m_current, m_idle; // addresses of the pointers
     std::map<uint32_t, Kind> m_lists;
