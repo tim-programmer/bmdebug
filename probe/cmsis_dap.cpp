@@ -1,8 +1,8 @@
 #include "probe/cmsis_dap.h"
+#include "probe/usb_probe.h"
 
 #include <algorithm>
 #include <exception>
-#include <libusb.h>
 #include <stdexcept>
 
 namespace probe {
@@ -10,61 +10,9 @@ namespace {
 
 constexpr unsigned kTimeoutMs = 1000;
 
-void check(int rc, const char *what)
-{
-    if (rc < 0)
-        throw std::runtime_error(std::string(what) + ": " + libusb_strerror(rc));
-}
-
-std::string stringDescriptor(libusb_device_handle *h, uint8_t index)
-{
-    unsigned char text[256];
-    int n = index ? libusb_get_string_descriptor_ascii(h, index, text, sizeof text) : 0;
-    return n > 0 ? std::string(reinterpret_cast<char *>(text), static_cast<size_t>(n)) : "";
-}
-
-struct Interface {
-    int number;
-    uint8_t out, in;
-};
-
-// CMSIS-DAP v2: a vendor-class interface with "CMSIS-DAP" in its name, whose first two
-// endpoints are bulk OUT and bulk IN. An optional third one carries SWO.
-bool findInterface(libusb_device *dev, libusb_device_handle *h, Interface &found)
-{
-    libusb_config_descriptor *config;
-    if (libusb_get_active_config_descriptor(dev, &config) < 0)
-        return false;
-    bool ok = false;
-    for (int i = 0; i < config->bNumInterfaces && !ok; i++) {
-        if (config->interface[i].num_altsetting < 1)
-            continue;
-        const auto &alt = config->interface[i].altsetting[0];
-        if (alt.bInterfaceClass != LIBUSB_CLASS_VENDOR_SPEC || alt.bNumEndpoints < 2)
-            continue;
-        const auto &out = alt.endpoint[0], &in = alt.endpoint[1];
-        const auto bulk = [](const auto &e) {
-            return (e.bmAttributes & LIBUSB_TRANSFER_TYPE_MASK) == LIBUSB_TRANSFER_TYPE_BULK;
-        };
-        if (!bulk(out) || !bulk(in) || (out.bEndpointAddress & LIBUSB_ENDPOINT_IN) ||
-            !(in.bEndpointAddress & LIBUSB_ENDPOINT_IN))
-            continue;
-        if (stringDescriptor(h, alt.iInterface).find("CMSIS-DAP") == std::string::npos)
-            continue;
-        found = {alt.bInterfaceNumber, out.bEndpointAddress, in.bEndpointAddress};
-        ok = true;
-    }
-    libusb_free_config_descriptor(config);
-    return ok;
-}
-
 } // namespace
 
-struct CmsisDap::Impl {
-    libusb_context *ctx = nullptr;
-    libusb_device_handle *handle = nullptr;
-    Interface itf{-1, 0, 0};
-    std::string name, serial;
+struct CmsisDap::Impl : UsbProbe {
     size_t packetSize = 64, packetCount = 1;
     bool stale = false; // replies may be left that nobody waited for
 
@@ -74,77 +22,22 @@ struct CmsisDap::Impl {
         Bytes reply(std::max<size_t>(packetSize, 512));
         int n;
         for (size_t i = 0; stale && i < 2 * packetCount + 2; i++)
-            stale = libusb_bulk_transfer(handle, itf.in, reply.data(), static_cast<int>(reply.size()), &n, 20) == 0;
+            stale = libusb_bulk_transfer(handle, in, reply.data(), static_cast<int>(reply.size()), &n, 20) == 0;
         stale = false;
     }
-
-    ~Impl()
-    {
-        if (handle) {
-            if (itf.number >= 0)
-                libusb_release_interface(handle, itf.number);
-            libusb_close(handle);
-        }
-        if (ctx)
-            libusb_exit(ctx);
-    }
-
-    void open(const std::string &wanted);
 };
-
-void CmsisDap::Impl::open(const std::string &wanted)
-{
-    check(libusb_init(&ctx), "libusb_init");
-    libusb_device **list;
-    const ssize_t count = libusb_get_device_list(ctx, &list);
-    check(static_cast<int>(count), "listing USB devices");
-
-    int matches = 0;
-    bool denied = false;
-    for (ssize_t i = 0; i < count; i++) {
-        libusb_device_descriptor desc;
-        if (libusb_get_device_descriptor(list[i], &desc) < 0 ||
-            desc.bDeviceClass == LIBUSB_CLASS_HUB)
-            continue;
-        libusb_device_handle *h;
-        const int rc = libusb_open(list[i], &h);
-        if (rc < 0) {
-            denied |= rc == LIBUSB_ERROR_ACCESS;
-            continue;
-        }
-        Interface candidate;
-        const std::string sn = stringDescriptor(h, desc.iSerialNumber);
-        if (sn.find(wanted) != std::string::npos && findInterface(list[i], h, candidate) &&
-            ++matches == 1) {
-            handle = h;
-            itf = candidate;
-            serial = sn;
-            name = stringDescriptor(h, desc.iProduct);
-        } else {
-            libusb_close(h);
-        }
-    }
-    libusb_free_device_list(list, 1);
-
-    const int number = itf.number;
-    itf.number = -1; // not claimed yet
-    if (matches == 0)
-        throw std::runtime_error(std::string("no CMSIS-DAP v2 probe found") +
-                                 (denied ? " (some USB devices could not be opened: check udev rules)" : ""));
-    if (matches > 1)
-        throw std::runtime_error("more than one CMSIS-DAP probe matches; give a serial number");
-    check(libusb_claim_interface(handle, number), "claiming the probe (is another debugger using it?)");
-    itf.number = number;
-}
 
 CmsisDap::CmsisDap(const std::string &serial) : d(std::make_unique<Impl>())
 {
-    d->open(serial);
+    // Version 2 has "CMSIS-DAP" in the name of its interface.
+    d->open({"CMSIS-DAP v2 probe", [](const auto &) { return true; },
+             [&](const std::string &its) { return its.find(serial) != std::string::npos; },
+             [](const auto &, const std::string &name) { return name.find("CMSIS-DAP") != std::string::npos; }});
 
     // Drop replies left over from a program that was killed mid-command.
     Bytes junk(4096);
     int got;
-    while (libusb_bulk_transfer(d->handle, d->itf.in, junk.data(), static_cast<int>(junk.size()),
+    while (libusb_bulk_transfer(d->handle, d->in, junk.data(), static_cast<int>(junk.size()),
                                 &got, 20) == 0) { }
 
     const uint8_t sizeQuery[] = {0x00, 0xFF}, countQuery[] = {0x00, 0xFE};
@@ -169,7 +62,7 @@ void CmsisDap::send(std::span<const uint8_t> request)
     if (d->stale)
         d->dropStale();
     int n;
-    check(libusb_bulk_transfer(d->handle, d->itf.out, const_cast<uint8_t *>(request.data()),
+    checkUsb(libusb_bulk_transfer(d->handle, d->out, const_cast<uint8_t *>(request.data()),
                                static_cast<int>(request.size()), &n, kTimeoutMs), "USB write");
 }
 
@@ -178,7 +71,7 @@ Bytes CmsisDap::receive(uint8_t id)
     int n;
     Bytes reply(std::max<size_t>(d->packetSize, 512));
     d->stale = true; // unless this goes well
-    check(libusb_bulk_transfer(d->handle, d->itf.in, reply.data(), static_cast<int>(reply.size()),
+    checkUsb(libusb_bulk_transfer(d->handle, d->in, reply.data(), static_cast<int>(reply.size()),
                                &n, kTimeoutMs), "USB read");
     reply.resize(static_cast<size_t>(n));
     if (reply.size() < 2 || reply[0] != id)
@@ -234,7 +127,7 @@ struct Stream {
 
     void submit(libusb_transfer *t)
     {
-        check(libusb_submit_transfer(t), "submitting USB transfer");
+        checkUsb(libusb_submit_transfer(t), "submitting USB transfer");
         active++;
     }
 
@@ -321,9 +214,9 @@ void CmsisDap::stream(std::span<const uint8_t> request, size_t depth,
                 throw std::bad_alloc();
             list->push_back(t);
         }
-        libusb_fill_bulk_transfer(s.in[i], d->handle, d->itf.in, rx[i].data(), static_cast<int>(rxSize),
+        libusb_fill_bulk_transfer(s.in[i], d->handle, d->in, rx[i].data(), static_cast<int>(rxSize),
                                   Stream::callback, &s, kTimeoutMs);
-        libusb_fill_bulk_transfer(s.out[i], d->handle, d->itf.out, tx.data(), static_cast<int>(tx.size()),
+        libusb_fill_bulk_transfer(s.out[i], d->handle, d->out, tx.data(), static_cast<int>(tx.size()),
                                   Stream::callback, &s, kTimeoutMs);
     }
     if (d->stale)

@@ -1,120 +1,131 @@
 #include "probe/jlink.h"
+#include "probe/usb_probe.h"
 
 #include <algorithm>
-#include <cstdlib>
-
-#ifdef HAVE_JAYLINK
-#include <libjaylink/libjaylink.h>
+#include <chrono>
 
 namespace probe {
 namespace {
 
-void check(int rc, const char *what)
-{
-    if (rc != JAYLINK_OK)
-        throw std::runtime_error(std::string("J-Link: ") + what + ": " + jaylink_strerror(rc));
-}
+constexpr uint16_t kSegger = 0x1366; // USB vendor
+constexpr unsigned kTimeoutMs = 5000; // what the J-Link itself allows for a command
+
+enum Command : uint8_t {
+    SetSpeed = 0x05,
+    GetState = 0x07,
+    GetSpeeds = 0xC0,
+    SelectInterface = 0xC7,
+    ShiftBits = 0xCF, // EMU_CMD_HW_JTAG3, which is for SWD too
+    ResetLow = 0xDC,
+    ResetHigh = 0xDD,
+    GetCaps = 0xE8,
+};
+constexpr unsigned kCanGetSpeeds = 9, kCanSelectInterface = 17; // bits of GetCaps
+constexpr uint8_t kSwd = 1, kWhichInterfaces = 0xFF;
+
+uint32_t get32(const Bytes &b) { return b[0] | uint32_t(b[1]) << 8 | uint32_t(b[2]) << 16 | uint32_t(b[3]) << 24; }
+
+std::string withoutZeros(const std::string &serial) { return serial.substr(std::min(serial.find_first_not_of('0'), serial.size())); }
 
 } // namespace
 
 struct JLink::Impl {
-    jaylink_context *context = nullptr;
-    jaylink_device_handle *handle = nullptr;
-    std::string name;
+    UsbProbe usb;
+    uint32_t maxKhz = 50000;
+    bool stale = true; // replies may be left that nobody waited for
 
-    ~Impl()
+    void send(const Bytes &command)
     {
-        if (handle)
-            jaylink_close(handle);
-        if (context)
-            jaylink_exit(context);
+        // Or each command would get the answer to an earlier one from then on.
+        Bytes junk(size_t(usb.packet) * 64);
+        for (int i = 0, n; stale && i < 100; i++)
+            stale = libusb_bulk_transfer(usb.handle, usb.in, junk.data(), int(junk.size()), &n, 20) == 0;
+        stale = true; // unless this goes well
+        int n = 0;
+        checkUsb(libusb_bulk_transfer(usb.handle, usb.out, const_cast<uint8_t *>(command.data()), int(command.size()), &n, kTimeoutMs), "USB write to the J-Link");
+        if (size_t(n) != command.size())
+            throw std::runtime_error("the J-Link did not take a whole command");
+        stale = false;
+    }
+
+    // Sends a command and reads its reply, which can come in several pieces. An empty packet may
+    // follow one that fills its last packet, and then only shows up at the next read.
+    Bytes ask(const Bytes &command, size_t size)
+    {
+        send(command);
+        stale = true; // unless this goes well
+        const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(kTimeoutMs);
+        const auto packet = size_t(usb.packet);
+        Bytes reply(size + packet);
+        size_t got = 0;
+        while (got < size) {
+            int n = 0;
+            // Whole packets, or libusb has nowhere to put the rest of one.
+            const size_t room = (size - got + packet - 1) / packet * packet;
+            checkUsb(libusb_bulk_transfer(usb.handle, usb.in, reply.data() + got, int(room), &n, kTimeoutMs), "USB read from the J-Link");
+            got += size_t(n);
+            if (n == 0 && std::chrono::steady_clock::now() > end)
+                throw std::runtime_error("the J-Link does not answer");
+        }
+        if (got != size)
+            throw std::runtime_error("unexpected reply from the J-Link");
+        stale = false;
+        reply.resize(size);
+        return reply;
     }
 };
 
 JLink::JLink(const std::string &serial) : d(std::make_unique<Impl>())
 {
-    check(jaylink_init(&d->context), "starting libjaylink");
-    check(jaylink_discovery_scan(d->context, JAYLINK_HIF_USB), "looking for probes");
-    jaylink_device **devices;
-    size_t count = 0;
-    check(jaylink_get_devices(d->context, &devices, &count), "listing probes");
-    jaylink_device *chosen = nullptr;
-    int matches = 0;
-    uint32_t number = 0;
-    for (size_t i = 0; i < count; i++) {
-        uint32_t sn = 0;
-        const bool known = jaylink_device_get_serial_number(devices[i], &sn) == JAYLINK_OK;
-        if (serial.empty() || (known && sn == std::strtoul(serial.c_str(), nullptr, 10))) {
-            if (++matches == 1) {
-                chosen = jaylink_ref_device(devices[i]);
-                number = sn;
-            }
-        }
-    }
-    jaylink_free_devices(devices, true);
-    if (matches != 1) {
-        if (chosen)
-            jaylink_unref_device(chosen);
-        throw std::runtime_error(matches ? "more than one J-Link found; give a serial number" : "no J-Link found");
-    }
-    const int rc = jaylink_open(chosen, &d->handle);
-    jaylink_unref_device(chosen);
-    check(rc, "opening it (is another program using it, or are udev rules missing?)");
-    d->name = "J-Link " + std::to_string(number);
+    d->usb.open({"J-Link", [](const auto &device) { return device.idVendor == kSegger; },
+                 [&](const std::string &its) { return serial.empty() || withoutZeros(its) == withoutZeros(serial); },
+                 [](const auto &interface, const std::string &) { return interface.bInterfaceSubClass == 0xFF && interface.bInterfaceProtocol == 0xFF; }});
+    if (d->usb.name.empty())
+        d->usb.name = "J-Link";
+    if (const auto number = withoutZeros(d->usb.serial); !number.empty())
+        d->usb.name += " " + number;
 
-    uint8_t caps[JAYLINK_DEV_EXT_CAPS_SIZE] = {};
-    check(jaylink_get_caps(d->handle, caps), "reading its capabilities");
-    if (jaylink_has_cap(caps, JAYLINK_DEV_CAP_GET_EXT_CAPS))
-        check(jaylink_get_extended_caps(d->handle, caps), "reading its capabilities");
-    uint32_t interfaces = 0;
-    if (jaylink_has_cap(caps, JAYLINK_DEV_CAP_SELECT_TIF))
-        check(jaylink_get_available_interfaces(d->handle, &interfaces), "reading its interfaces");
-    if (!(interfaces & 1u << JAYLINK_TIF_SWD))
+    const uint32_t can = get32(d->ask({GetCaps}, 4));
+    if (!(can >> kCanSelectInterface & 1) || !(get32(d->ask({SelectInterface, kWhichInterfaces}, 4)) >> kSwd & 1))
         throw std::runtime_error("this J-Link does not support SWD");
-    check(jaylink_select_interface(d->handle, JAYLINK_TIF_SWD, nullptr), "selecting SWD");
-
-    jaylink_hardware_status status;
-    if (jaylink_get_hardware_status(d->handle, &status) == JAYLINK_OK && status.target_voltage < 1000)
+    d->ask({SelectInterface, kSwd}, 4); // answers with the one before
+    if (can >> kCanGetSpeeds & 1) {
+        const Bytes speeds = d->ask({GetSpeeds}, 6);
+        if (const unsigned divider = speeds[4] | unsigned(speeds[5]) << 8)
+            if (const uint32_t khz = get32(speeds) / divider / 1000)
+                d->maxKhz = std::min(d->maxKhz, khz);
+    }
+    const Bytes state = d->ask({GetState}, 8);
+    if ((state[0] | state[1] << 8) < 1000) // mV
         throw std::runtime_error("the J-Link sees no target voltage: check the cable and that the board has power");
 }
 
 JLink::~JLink() = default;
 
-bool JLink::available() { return true; }
-const std::string &JLink::name() const { return d->name; }
+const std::string &JLink::name() const { return d->usb.name; }
 
 Bytes JLink::shift(const Bytes &drive, const Bytes &out, size_t bits)
 {
-    Bytes in(out.size());
-    check(jaylink_swd_io(d->handle, drive.data(), out.data(), in.data(), uint16_t(bits)), "SWD transfer");
+    const size_t bytes = (bits + 7) / 8;
+    if (bits == 0 || bits > 0xFFFF || drive.size() != bytes || out.size() != bytes)
+        throw std::logic_error("wrong number of bits for a J-Link");
+    Bytes command{ShiftBits, 0, uint8_t(bits), uint8_t(bits >> 8)};
+    command.reserve(4 + 2 * bytes);
+    command.insert(command.end(), drive.begin(), drive.end());
+    command.insert(command.end(), out.begin(), out.end());
+    Bytes in = d->ask(command, bytes + 1);
+    if (in.back() != 0)
+        throw std::runtime_error("the J-Link reports error " + std::to_string(in.back()) + " for an SWD transfer");
+    in.pop_back();
     return in;
 }
 
 void JLink::setSpeed(uint32_t hz)
 {
-    check(jaylink_set_speed(d->handle, uint16_t(std::clamp<uint32_t>(hz / 1000, 5, 50000))), "setting the clock");
+    const uint32_t khz = std::clamp<uint32_t>(hz / 1000, 5, std::max(d->maxKhz, 5u));
+    d->send({SetSpeed, uint8_t(khz), uint8_t(khz >> 8)});
 }
 
-void JLink::holdReset(bool on)
-{
-    check(on ? jaylink_clear_reset(d->handle) : jaylink_set_reset(d->handle), "moving the reset pin");
-}
+void JLink::holdReset(bool on) { d->send({on ? ResetLow : ResetHigh}); }
 
 } // namespace probe
-
-#else
-
-namespace probe {
-
-struct JLink::Impl { };
-JLink::JLink(const std::string &) { throw std::runtime_error("this build has no J-Link support (libjaylink was missing)"); }
-JLink::~JLink() = default;
-bool JLink::available() { return false; }
-const std::string &JLink::name() const { throw std::logic_error("no J-Link"); }
-Bytes JLink::shift(const Bytes &, const Bytes &, size_t) { return {}; }
-void JLink::setSpeed(uint32_t) { }
-void JLink::holdReset(bool) { }
-
-} // namespace probe
-
-#endif

@@ -1,6 +1,7 @@
 // Runs the same checks over any kind of connection, against the board running the PoC
-// program. Usage: link_test POC_ELF probe|raw|jlink|loop|reset|HOST:PORT...
+// program. Usage: link_test POC_ELF probe|raw|jlink|fake|loop|reset|HOST:PORT...
 //   raw   the bit-level SWD engine that J-Links use, with a CMSIS-DAP probe shifting the bits
+//   fake  our J-Link code, to an imitation of one, with a CMSIS-DAP probe shifting the bits
 //   reset resets the board, after which the PoC program has to be loaded again
 //   loop  our GDB client, through our GDB server, to a CMSIS-DAP probe
 #include "probe/cmsis_dap.h"
@@ -9,6 +10,7 @@
 #include "probe/mem_ap.h"
 #include "probe/source_lines.h"
 #include "probe/swd_bits.h"
+#include "tests/fake_jlink.h"
 
 #include <chrono>
 #include <cmath>
@@ -46,8 +48,7 @@ public:
     }
     const std::string &name() const override { return m_dap.name(); }
     unsigned refused = 0; // answers other than OK
-
-protected:
+    void holdReset(bool on) override { m_dap.holdReset(on); }
     void setSpeed(uint32_t hz) override { m_dap.setClock(hz); }
     Bytes shift(const Bytes &drive, const Bytes &out, size_t bits) override
     {
@@ -279,7 +280,7 @@ static void check(Connection &c, const Program &p, const SourceLines &lines)
 int main(int argc, char **argv)
 {
     if (argc < 3)
-        return std::puts("usage: link_test POC_ELF probe|raw|jlink|loop|reset|HOST:PORT..."), 2;
+        return std::puts("usage: link_test POC_ELF probe|raw|jlink|fake|loop|reset|HOST:PORT..."), 2;
     const Program program = readProgram(argv[1]);
     const SourceLines lines(argv[1]);
     for (int i = 2; i < argc; i++) {
@@ -290,6 +291,25 @@ int main(int argc, char **argv)
                 const unsigned start = c.m_bits.refused;
                 check(c, program, lines);
                 std::printf("      %u transfers were not accepted at once\n", c.m_bits.refused - start);
+            } else if (what == "fake") {
+                BitsOverDap bits;
+                FakeJLink fake;
+                fake.shift = [&](const Bytes &drive, const Bytes &out, size_t n) { return bits.shift(drive, out, n); };
+                fake.speed = [&](uint32_t khz) { bits.setSpeed(khz * 1000); };
+                fake.reset = [&](bool on) { bits.holdReset(on); };
+                fakeJLinks = {&fake};
+                Endpoint e;
+                e.kind = Endpoint::Kind::JLink;
+                {
+                    const auto c = connect(e);
+                    CHECK(c->name() == "J-Link 12345678");
+                    check(*c, program, lines);
+                }
+                fakeJLinks = {};
+                std::printf("      %zu transfers of up to %zu bits\n", fake.transfers, fake.largest);
+                for (const auto &complaint : fake.complaints)
+                    std::printf("      %s\n", complaint.c_str());
+                CHECK(fake.complaints.empty() && fake.opened == 0);
             } else if (what == "loop") {
                 LiveSampler sampler;
                 sampler.setVariables({*program.find("g_counter")});

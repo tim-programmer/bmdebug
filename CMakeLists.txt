@@ -19,16 +19,9 @@ find_package(Threads REQUIRED)
 add_library(probe STATIC probe/cmsis_dap.cpp probe/mem_ap.cpp probe/elf_file.cpp probe/elf_symbols.cpp probe/dwarf_file.cpp
             probe/variables.cpp probe/values.cpp probe/watcher.cpp probe/rtos.cpp probe/freertos.cpp probe/faults.cpp probe/saved_context.cpp probe/flash.cpp probe/definitions.cpp probe/stages.cpp probe/live_sampler.cpp probe/stream.cpp probe/rtt.cpp probe/sysview.cpp
             probe/core_debug.cpp probe/gdb_server.cpp probe/gdb_remote.cpp probe/swd_bits.cpp
-            probe/jlink.cpp probe/connection.cpp probe/core_file.cpp probe/source_lines.cpp)
+            probe/jlink.cpp probe/usb_probe.cpp probe/connection.cpp probe/core_file.cpp probe/source_lines.cpp)
 target_include_directories(probe PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(probe PRIVATE PkgConfig::LIBUSB PkgConfig::LIBDWARF PUBLIC Threads::Threads)
-
-# J-Link support is optional.
-pkg_check_modules(JAYLINK IMPORTED_TARGET libjaylink)
-if(JAYLINK_FOUND)
-    target_compile_definitions(probe PRIVATE HAVE_JAYLINK)
-    target_link_libraries(probe PRIVATE PkgConfig::JAYLINK)
-endif()
 
 add_executable(sampler tools/sampler.cpp)
 target_link_libraries(sampler PRIVATE probe)
@@ -62,12 +55,15 @@ target_link_libraries(paths_test PRIVATE gui Qt6::Test)
 target_compile_definitions(paths_test PRIVATE TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
 add_test(NAME paths COMMAND paths_test ${CMAKE_CURRENT_BINARY_DIR})
 set_tests_properties(paths PROPERTIES SKIP_RETURN_CODE 77 ENVIRONMENT QT_QPA_PLATFORM=offscreen)
+add_executable(jlink_test tests/jlink_test.cpp tests/fake_jlink.cpp)
+target_link_libraries(jlink_test PRIVATE probe PkgConfig::LIBUSB ${CMAKE_DL_LIBS})
+add_test(NAME jlink COMMAND jlink_test)
 # Needs the board running the PoC program, so it is not registered with ctest.
 add_executable(board_test tests/board_test.cpp)
 target_link_libraries(board_test PRIVATE gui Qt6::Test)
 # The same checks over each kind of connection. Also needs the board.
-add_executable(link_test tests/link_test.cpp)
-target_link_libraries(link_test PRIVATE probe)
+add_executable(link_test tests/link_test.cpp tests/fake_jlink.cpp)
+target_link_libraries(link_test PRIVATE probe PkgConfig::LIBUSB ${CMAKE_DL_LIBS})
 # The source debugger. Needs the board, and an ARM GDB.
 add_executable(debug_test tests/debug_test.cpp)
 target_link_libraries(debug_test PRIVATE gui Qt6::Test)

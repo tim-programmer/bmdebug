@@ -18,15 +18,18 @@ Rates are for one variable plus the cycle counter, at 8 MHz SWD for our own prob
 
 ### J-Link
 
-Goes through the open source `libjaylink`, so none of SEGGER's software is needed. If the
-library is missing at build time, the choice is left out. SEGGER's fast sampling mode (HSS)
-is not used. It needs SEGGER's own closed library.
+Our own code, `probe/jlink.cpp`, written from SEGGER's "Reference manual for J-Link USB Protocol" (RM08001, revision 7). It needs
+none of SEGGER's software. Their fast sampling mode (HSS) is not used, as that needs their closed library.
 
-libjaylink only shifts raw SWD bits, so `probe/swd_bits.cpp` builds the transfers itself. That
-part passes all checks on the board, with the MCU-Link shifting the bits. The thin layer on
-top, `probe/jlink.cpp`, has only been run without a J-Link present. With one attached:
+**It has never seen a real J-Link**, for lack of one. An imitation (`tests/fake_jlink.cpp`) that follows the manual takes its place
+in the tests. `build/jlink_test` needs no hardware, and this one lets a CMSIS-DAP probe do what the imitation is told, on the board:
 
-    build/link_test poc/firmware/build/poc.elf jlink
+    build/link_test poc/firmware/build/poc.elf fake
+
+With a real one attached, try the same with `jlink` instead of `fake`. It has to support SWD, so version 6 or later. The J-Link only
+shifts raw SWD bits here, and `probe/swd_bits.cpp` builds the transfers.
+
+On Linux, access to it comes with OpenOCD's udev rules, among others.
 
 ### External GDB servers
 

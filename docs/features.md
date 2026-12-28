@@ -13,14 +13,13 @@ of them was tried out. What the app can do already is in `README.md` and `docs/d
 - **Interrupts and events on the timeline**, through SEGGER SystemView: see `docs/events.md`.
 - **libdwarf instead of elfutils**, for the Windows build. On 87 test programs, in C, C++, Rust, Alloy and Jai, both gave the same, but for
   functions in programs with link-time optimisation: those have names now that elfutils did not find.
+- **Our own J-Link support instead of libjaylink**, which is GPL. Only tried with an imitation J-Link: see `docs/debugging.md`.
 
 ## Next
 
 All asked for on 2026-12-29, in this order:
 
-1. **Our own J-Link support instead of libjaylink**, which is GPL. From SEGGER's manual of the USB protocol (RM08001), on libusb.
-   There is no J-Link to try it with, so only a simulated one.
-2. **A Windows build**, cross-compiled with MinGW GCC.
+1. **A Windows build**, cross-compiled with MinGW GCC.
    - Wine can show the window, but the probe's USB access gets tried on a real Windows computer, which is there.
    - Needs Qt 6, libusb, zlib and libdwarf for Windows. KSyntaxHighlighting is optional.
    - To port: sockets in `probe/gdb_server.cpp` and `probe/gdb_remote.cpp`; how ELF files are opened; `<elf.h>`; how GDB is interrupted

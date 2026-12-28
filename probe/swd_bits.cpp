@@ -7,7 +7,7 @@ namespace {
 
 constexpr uint8_t kAp = 1, kRead = 2; // as in DAP_Transfer
 constexpr uint8_t ABORT = 0x0, CTRL_STAT = 0x4, RDBUFF = 0xC | kRead;
-constexpr size_t kMaxBits = 16000; // some J-Links have no room for much more
+constexpr size_t kMaxBits = 16000; // a J-Link has room for 16384
 
 struct Bits {
     Bytes drive, out;

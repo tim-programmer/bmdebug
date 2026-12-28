@@ -10,9 +10,8 @@
 
 ## Build and run
 
-Needs CMake, a C++20 compiler, Qt 6, libusb, zlib and libdwarf (0.12 or later). J-Link support also needs
-libjaylink, and colours in the source view need KDE's KSyntaxHighlighting. Both are left out
-if missing.
+Needs CMake, a C++20 compiler, Qt 6, libusb, zlib and libdwarf (0.12 or later). Colours in the
+source view also need KDE's KSyntaxHighlighting, and are left out if it is missing.
 
     cmake --preset default && cmake --build --preset default
     poc/.venv/bin/python poc/host/livepoll.py --seconds 1   # loads and starts the program

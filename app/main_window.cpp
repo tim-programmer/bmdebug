@@ -15,7 +15,6 @@
 #include "app/task_panel.h"
 #include "app/variable_panel.h"
 #include "probe/faults.h"
-#include "probe/jlink.h"
 
 #include <QRegularExpression>
 #include <QPointer>
@@ -485,8 +484,7 @@ MainWindow::MainWindow()
     debug->addWidget(new QLabel(tr(" Connect with ")));
     m_kind = new QComboBox;
     m_kind->addItem(tr("CMSIS-DAP probe"), int(probe::Endpoint::Kind::CmsisDap));
-    if (probe::JLink::available())
-        m_kind->addItem(tr("J-Link"), int(probe::Endpoint::Kind::JLink));
+    m_kind->addItem(tr("J-Link"), int(probe::Endpoint::Kind::JLink));
     m_kind->addItem(tr("GDB server"), int(probe::Endpoint::Kind::GdbServer));
     m_kind->setToolTip(tr("Takes effect at the next start. A GDB server is another program, such as OpenOCD,\n"
                           "pyOCD or SEGGER's. Most of them halt the core for a moment on connecting."));
@@ -616,7 +614,7 @@ MainWindow::MainWindow()
     QSettings settings;
     setEndpoint(probe::Endpoint::Kind(settings.value(QStringLiteral("connection"), 0).toInt()),
                 settings.value(QStringLiteral("gdbServer"), QStringLiteral("localhost:3333")).toString());
-    if (m_kind->currentIndex() < 0) // J-Link, in a build without it
+    if (m_kind->currentIndex() < 0) // not one of these
         setEndpoint(probe::Endpoint::Kind::CmsisDap);
     serveGdb(settings.value(QStringLiteral("serveGdb"), false).toBool());
     m_clock->setCurrentIndex(std::max(0, m_clock->findData(settings.value(QStringLiteral("swdHz"), 8'000'000))));

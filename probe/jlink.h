@@ -1,4 +1,5 @@
-// SEGGER J-Link, through the open source libjaylink. SEGGER's own software is not needed.
+// SEGGER J-Link, over USB. Needs none of SEGGER's software. Written from their "Reference manual
+// for J-Link USB Protocol" (RM08001, revision 7).
 #pragma once
 #include "probe/swd_bits.h"
 
@@ -8,12 +9,10 @@ namespace probe {
 
 class JLink final : public SwdBits {
 public:
-    // Opens the J-Link with this serial number (empty: the only one). Throws if there is none,
-    // or if this program was built without libjaylink.
+    // Opens the J-Link with this serial number (empty: the only one). Throws if there is none.
     explicit JLink(const std::string &serial = {});
     ~JLink() override;
 
-    static bool available(); // whether it was built in
     const std::string &name() const override;
     void holdReset(bool on) override;
 
