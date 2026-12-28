@@ -165,6 +165,20 @@ uint32_t CoreDebug::readRegister(uint8_t number)
     return m_mem.read32(DCRDR);
 }
 
+std::vector<uint32_t> CoreDebug::readRegisters(std::span<const uint8_t> numbers)
+{
+    // The core takes a few cycles per register, much less than a transfer does. Should one
+    // not be ready all the same, read it again with more patience.
+    std::vector<Memory::Op> ops;
+    for (const uint8_t n : numbers)
+        ops.insert(ops.end(), {{DCRSR, 1, true, n}, {DHCSR}, {DCRDR}});
+    const auto raw = m_mem.batch(ops);
+    std::vector<uint32_t> values;
+    for (size_t i = 0; i < numbers.size(); i++)
+        values.push_back(raw[2 * i] & kRegReady ? raw[2 * i + 1] : readRegister(numbers[i]));
+    return values;
+}
+
 void CoreDebug::writeRegister(uint8_t number, uint32_t value)
 {
     m_mem.write32(DCRDR, value);

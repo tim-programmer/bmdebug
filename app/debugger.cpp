@@ -1,0 +1,354 @@
+#include "app/debugger.h"
+
+#include <QApplication>
+#include <QClipboard>
+#include <QDateTime>
+#include <QFileInfo>
+#include <QHeaderView>
+#include <QInputDialog>
+#include <QMenu>
+#include <QPointer>
+#include <QSettings>
+#include <QSignalBlocker>
+#include <QToolTip>
+#include <QTimer>
+#include <QTreeWidget>
+#include <utility>
+
+static constexpr int kHandle = Qt::UserRole, kNumber = Qt::UserRole + 1;
+
+static QTreeWidget *makeTree(const QStringList &headers, bool nested)
+{
+    auto *tree = new QTreeWidget;
+    tree->setHeaderLabels(headers);
+    tree->setRootIsDecorated(nested);
+    tree->setUniformRowHeights(true);
+    tree->setAlternatingRowColors(true);
+    return tree;
+}
+
+Debugger::Debugger(QObject *parent) : QObject(parent)
+{
+    m_source = new SourceView;
+    m_stack = makeTree({tr("Function"), tr("Location")}, false);
+    m_locals = makeTree({tr("Name"), tr("Value"), tr("Type")}, true);
+    m_breaks = makeTree({tr("Breakpoint"), tr("Condition"), tr("Hits")}, false);
+    m_breaks->setContextMenuPolicy(Qt::CustomContextMenu);
+
+    connect(m_source, &SourceView::opened, this, &Debugger::setUpEdit);
+    connect(&m_gdb, &GdbSession::framesChanged, this, &Debugger::showFrames);
+    connect(&m_gdb, &GdbSession::localsChanged, this, &Debugger::showLocals);
+    connect(&m_gdb, &GdbSession::breakpointsChanged, this, &Debugger::showBreakpoints);
+    connect(&m_gdb, &GdbSession::sourcesChanged, this, [this] {
+        QStringList present;
+        for (const QString &path : m_gdb.sources())
+            if (QFileInfo::exists(path))
+                present << path;
+        m_source->setSources(present);
+        for (auto *edit : m_source->all()) // opened before GDB was there
+            m_gdb.codeLines(edit->path(), [edit = QPointer(edit)](const QSet<int> &lines) {
+                if (edit)
+                    edit->setCodeLines(lines);
+            });
+    });
+    connect(&m_gdb, &GdbSession::message, this, &Debugger::message);
+    connect(&m_gdb, &GdbSession::stateChanged, this, [this] {
+        // GDB died. Start it again, unless it cannot even do that.
+        if (m_enabled && m_gdb.state() == GdbSession::State::Off && m_started.isValid() && m_started.elapsed() > 2000)
+            QTimer::singleShot(0, this, [this] { m_enabled && m_gdb.state() == GdbSession::State::Off ? startGdb() : void(); });
+    });
+
+    connect(m_stack, &QTreeWidget::currentItemChanged, this, [this](QTreeWidgetItem *item) {
+        if (item && !m_filling)
+            m_gdb.selectFrame(item->data(0, kNumber).toInt());
+    });
+    connect(m_locals, &QTreeWidget::itemExpanded, this, [this](QTreeWidgetItem *item) {
+        m_open << pathOf(item);
+        openItem(item);
+    });
+    connect(m_locals, &QTreeWidget::itemCollapsed, this, [this](QTreeWidgetItem *item) { m_open.remove(pathOf(item)); });
+    connect(m_breaks, &QTreeWidget::itemChanged, this, [this](QTreeWidgetItem *item, int column) {
+        if (column == 0 && !m_filling)
+            m_gdb.setEnabled(item->data(0, kNumber).toInt(), item->checkState(0) == Qt::Checked);
+    });
+    connect(m_breaks, &QTreeWidget::itemActivated, this, [this](QTreeWidgetItem *item) {
+        for (const auto &b : m_gdb.breakpoints())
+            if (b.number == item->data(0, kNumber).toInt())
+                m_source->open(b.file, b.line);
+    });
+    connect(m_breaks, &QWidget::customContextMenuRequested, this, [this](const QPoint &pos) {
+        if (const auto *item = m_breaks->itemAt(pos))
+            breakpointMenu(item->data(0, kNumber).toInt(), m_breaks->viewport()->mapToGlobal(pos));
+    });
+}
+
+void Debugger::setEnabled(bool on)
+{
+    if (on == m_enabled)
+        return;
+    m_enabled = on;
+    if (on)
+        startGdb();
+    else
+        m_gdb.quit();
+}
+
+void Debugger::setElf(const QString &path)
+{
+    if (path != m_elf) {
+        m_elf = path;
+        m_source->closeAll();
+        m_open.clear();
+        m_kept.clear();
+        const auto all = QSettings().value(QStringLiteral("breakpoints")).toMap();
+        for (const QVariant &v : all[m_elf].toList()) {
+            const QVariantList b = v.toList();
+            if (b.size() == 4)
+                m_kept.push_back({0, b[0].toString(), b[1].toInt(), b[2].toString(), b[3].toBool(), 0});
+        }
+    }
+    if (m_enabled)
+        startGdb();
+}
+
+void Debugger::startGdb()
+{
+    if (m_elf.isEmpty())
+        return;
+    const QString configured = QSettings().value(QStringLiteral("gdb")).toString();
+    const QString gdb = configured.isEmpty() ? GdbSession::findGdb() : configured;
+    if (gdb.isEmpty()) {
+        emit message(tr("Source debugging needs arm-none-eabi-gdb or gdb-multiarch, and neither is installed"));
+        return;
+    }
+    m_source->setElfTime(QFileInfo(m_elf).lastModified());
+    m_started.start();
+    m_gdb.start(gdb, m_elf);
+    m_restoring = true; // so that the list is not saved half full
+    for (const auto &b : std::vector(m_kept))
+        m_gdb.addBreakpoint(b.file, b.line, b.condition, b.enabled);
+    // Its answer comes after those for the breakpoints.
+    m_gdb.codeLines({}, [this](const QSet<int> &) {
+        m_restoring = false;
+        showBreakpoints();
+    });
+}
+
+bool Debugger::hasBreakpoints() const
+{
+    for (const auto &b : m_gdb.breakpoints())
+        if (b.enabled)
+            return true;
+    return false;
+}
+
+void Debugger::toggleBreakpoint(const QString &file, int line)
+{
+    if (m_gdb.state() == GdbSession::State::Off)
+        return;
+    for (const auto &b : m_gdb.breakpoints())
+        if (b.file == file && b.line == line) {
+            m_gdb.removeBreakpoint(b.number);
+            return;
+        }
+    m_gdb.addBreakpoint(file, line);
+    emit breakpointAdded();
+}
+
+void Debugger::toggleBreakpointAtCursor()
+{
+    if (const auto *edit = m_source->current())
+        toggleBreakpoint(edit->path(), edit->cursorLine());
+}
+
+void Debugger::setUpEdit(SourceEdit *edit)
+{
+    connect(edit, &SourceEdit::marginClicked, this, [this, edit](int line) { toggleBreakpoint(edit->path(), line); });
+    connect(edit, &SourceEdit::marginMenu, this, [this, edit](int line, const QPoint &pos) {
+        for (const auto &b : m_gdb.breakpoints())
+            if (b.file == edit->path() && b.line == line) {
+                breakpointMenu(b.number, pos);
+                return;
+            }
+    });
+    connect(edit, &SourceEdit::hovered, this, [this, edit](const QString &expression, const QPoint &pos) {
+        m_gdb.evaluate(expression, [edit = QPointer(edit), expression, pos](const QString &value) {
+            if (edit)
+                QToolTip::showText(pos, QStringLiteral("%1 = %2").arg(expression, value.left(500)), edit);
+        });
+    });
+    connect(edit, &SourceEdit::wordMenu, this, [this, edit](const QString &expression, const QPoint &pos) {
+        QMenu menu(edit);
+        if (!expression.isEmpty())
+            emit expressionMenu(&menu, expression);
+        const auto *copy = menu.addAction(tr("Copy"), edit, &QPlainTextEdit::copy);
+        const_cast<QAction *>(copy)->setEnabled(edit->textCursor().hasSelection());
+        menu.exec(pos);
+    });
+    m_gdb.codeLines(edit->path(), [edit = QPointer(edit)](const QSet<int> &lines) {
+        if (edit)
+            edit->setCodeLines(lines);
+    });
+    updateMarks();
+}
+
+void Debugger::breakpointMenu(int number, const QPoint &globalPos)
+{
+    const auto &all = m_gdb.breakpoints();
+    const auto it = std::find_if(all.begin(), all.end(), [&](const auto &b) { return b.number == number; });
+    if (it == all.end())
+        return;
+    const bool enabled = it->enabled;
+    QMenu menu;
+    menu.addAction(tr("Condition…"), this, [this, number] { askCondition(number); });
+    menu.addAction(enabled ? tr("Disable") : tr("Enable"), this, [=, this] { m_gdb.setEnabled(number, !enabled); });
+    menu.addAction(tr("Remove"), this, [this, number] { m_gdb.removeBreakpoint(number); });
+    menu.exec(globalPos);
+}
+
+void Debugger::askCondition(int number)
+{
+    QString old;
+    for (const auto &b : m_gdb.breakpoints())
+        if (b.number == number)
+            old = b.condition;
+    bool ok = false;
+    const QString text = QInputDialog::getText(m_source, tr("Breakpoint condition"),
+        tr("Stop only if this is true, for example  i == 3 && motor.speed > 100\n"
+           "The core halts briefly every time it gets there, to check."), QLineEdit::Normal, old, &ok);
+    if (ok)
+        m_gdb.setCondition(number, text.trimmed());
+}
+
+void Debugger::showFrames()
+{
+    const QSignalBlocker block(m_stack);
+    m_filling = true;
+    m_stack->clear();
+    const auto &frames = m_gdb.frames();
+    for (const auto &f : frames) {
+        const QString address = QStringLiteral("0x%1").arg(f.address, 8, 16, QLatin1Char('0'));
+        auto *item = new QTreeWidgetItem(m_stack, {f.function.isEmpty() ? address : f.function,
+            f.file.isEmpty() ? address : QStringLiteral("%1:%2").arg(QFileInfo(f.file).fileName()).arg(f.line)});
+        item->setData(0, kNumber, f.level);
+        item->setToolTip(1, QStringLiteral("%1 %2").arg(address, f.file));
+        if (f.level == m_gdb.currentFrame())
+            m_stack->setCurrentItem(item);
+    }
+    m_stack->resizeColumnToContents(0);
+    m_filling = false;
+    if (frames.empty()) {
+        m_source->setCurrentPlace({}, 0, true);
+        return;
+    }
+    const auto &f = frames[size_t(m_gdb.currentFrame())];
+    const QString function = f.function;
+    if (function != m_function) // nothing to compare with
+        m_values.clear();
+    m_function = function;
+    m_source->setCurrentPlace(f.file, f.line, m_gdb.currentFrame() == 0);
+}
+
+QString Debugger::pathOf(const QTreeWidgetItem *item)
+{
+    QString path;
+    for (; item; item = item->parent())
+        path = item->text(0) + QLatin1Char('/') + path;
+    return path;
+}
+
+void Debugger::fill(QTreeWidgetItem *parent, const std::vector<GdbSession::Value> &values)
+{
+    for (const auto &v : values) {
+        auto *item = new QTreeWidgetItem(parent, {v.name, v.value, v.type});
+        item->setToolTip(1, v.value);
+        item->setData(0, kHandle, v.handle);
+        const QString path = pathOf(item);
+        if (!v.value.isEmpty()) {
+            if (const auto old = m_previous.constFind(path); old != m_previous.constEnd() && *old != v.value) {
+                QFont bold = m_locals->font();
+                bold.setBold(true);
+                item->setFont(1, bold);
+            }
+            m_values[path] = v.value;
+        }
+        if (v.expandable) {
+            item->setChildIndicatorPolicy(QTreeWidgetItem::ShowIndicator);
+            if (m_open.contains(path)) {
+                item->setExpanded(true);
+                openItem(item);
+            }
+        }
+    }
+}
+
+void Debugger::openItem(QTreeWidgetItem *item)
+{
+    const QString handle = item->data(0, kHandle).toString();
+    if (handle.isEmpty() || item->childCount() > 0)
+        return;
+    item->setData(0, kHandle, QString()); // ask once
+    // The session drops the answer if the core moves on first, and only then are items deleted.
+    m_gdb.children(handle, [this, item](const std::vector<GdbSession::Value> &values) {
+        const QSignalBlocker block(m_locals);
+        fill(item, values);
+    });
+}
+
+void Debugger::showLocals()
+{
+    const QSignalBlocker block(m_locals);
+    m_locals->clear();
+    if (m_gdb.state() != GdbSession::State::Halted)
+        return; // but keep the values, to compare with after a step
+    m_previous = std::exchange(m_values, {});
+    fill(m_locals->invisibleRootItem(), m_gdb.locals());
+    m_locals->resizeColumnToContents(0);
+}
+
+void Debugger::showBreakpoints()
+{
+    if (m_restoring)
+        return;
+    m_filling = true;
+    m_breaks->clear();
+    for (const auto &b : m_gdb.breakpoints()) {
+        auto *item = new QTreeWidgetItem(m_breaks, {QStringLiteral("%1:%2").arg(QFileInfo(b.file).fileName()).arg(b.line),
+                                                    b.condition, QString::number(b.hits)});
+        item->setData(0, kNumber, b.number);
+        item->setCheckState(0, b.enabled ? Qt::Checked : Qt::Unchecked);
+        item->setToolTip(0, b.file);
+    }
+    m_breaks->resizeColumnToContents(0);
+    m_filling = false;
+    updateMarks();
+    if (m_gdb.state() != GdbSession::State::Off) {
+        m_kept = m_gdb.breakpoints();
+        save();
+    }
+}
+
+void Debugger::updateMarks()
+{
+    for (auto *edit : m_source->all()) {
+        QHash<int, SourceEdit::Mark> marks;
+        for (const auto &b : m_gdb.breakpoints())
+            if (b.file == edit->path())
+                marks[b.line] = !b.enabled ? SourceEdit::Mark::Off
+                              : b.condition.isEmpty() ? SourceEdit::Mark::On : SourceEdit::Mark::Conditional;
+        edit->setMarks(marks);
+    }
+}
+
+void Debugger::save() const
+{
+    QSettings settings;
+    auto all = settings.value(QStringLiteral("breakpoints")).toMap();
+    QVariantList list;
+    for (const auto &b : m_kept)
+        list << QVariant(QVariantList{b.file, b.line, b.condition, b.enabled});
+    if (all.value(m_elf).toList() == list)
+        return;
+    list.isEmpty() ? void(all.remove(m_elf)) : void(all[m_elf] = list);
+    settings.setValue(QStringLiteral("breakpoints"), all);
+}

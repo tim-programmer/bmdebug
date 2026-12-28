@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <arpa/inet.h>
 #include <charconv>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <functional>
@@ -95,6 +96,7 @@ public:
     void run(const std::atomic<bool> &stop);
 
 private:
+    void loop(const std::atomic<bool> &stop);
     enum class Input { Packet, Break, Nothing, Closed };
     Input receive(std::string &packet, int timeoutMs);
     void send(const std::string &payload);
@@ -113,6 +115,7 @@ private:
     int m_fd;
     std::string m_buffer;
     bool m_ack = true, m_running = false, m_fresh = false, m_done = false;
+    std::chrono::steady_clock::time_point m_interrupted; // when it was not running
     std::vector<Reg> m_regs;
 };
 
@@ -189,11 +192,20 @@ std::string Session::readRegisters(size_t first, size_t count)
     std::string out;
     core([&](Memory &, RunControl &c) {
         needHalt(c);
+        std::vector<uint8_t> numbers;
         for (size_t i = first; i < first + count; i++) {
             const Reg &r = m_regs.at(i);
-            uint32_t v[2] = {c.readRegister(r.number) >> r.shift, 0};
+            numbers.push_back(r.number);
             if (r.bits == 64)
-                v[1] = c.readRegister(uint8_t(r.number + 1));
+                numbers.push_back(uint8_t(r.number + 1));
+        }
+        const auto values = c.readRegisters(numbers);
+        const uint32_t *value = values.data();
+        for (size_t i = first; i < first + count; i++) {
+            const Reg &r = m_regs[i];
+            uint32_t v[2] = {*value++ >> r.shift, 0};
+            if (r.bits == 64)
+                v[1] = *value++;
             out += hex({reinterpret_cast<const uint8_t *>(v), size_t(r.bits / 8)});
         }
     });
@@ -257,6 +269,13 @@ std::string Session::monitor(const std::string &command)
 
 void Session::go(bool step)
 {
+    // While GDB checks a breakpoint's condition, the core halts and runs in quick succession.
+    // An interrupt that came in between the two counts for the next run.
+    const auto asked = std::exchange(m_interrupted, {});
+    if (std::chrono::steady_clock::now() - asked < std::chrono::milliseconds(500)) {
+        send("T02thread:1;");
+        return;
+    }
     core([&](Memory &, RunControl &c) { step ? c.step() : c.resume(); });
     m_running = m_fresh = true; // a step has already ended, and is reported like any other halt
 }
@@ -354,6 +373,26 @@ std::string Session::handle(std::string_view p)
 
 void Session::run(const std::atomic<bool> &stop)
 {
+    // GDB 17.2 crashes if the connection closes while the core runs, so tell it that the
+    // program has ended.
+    const auto goodbye = [this] {
+        try {
+            if (std::exchange(m_running, false))
+                send("W00");
+        } catch (const std::exception &) { // gone already
+        }
+    };
+    try {
+        loop(stop);
+    } catch (const std::exception &) {
+        goodbye();
+        throw;
+    }
+    goodbye();
+}
+
+void Session::loop(const std::atomic<bool> &stop)
+{
     // GDB expects a halted target from the start.
     core([&](Memory &, RunControl &c) {
         c.halt();
@@ -366,12 +405,15 @@ void Session::run(const std::atomic<bool> &stop)
         if (input == Input::Closed)
             break;
         if (m_sampler.status().state != LiveSampler::State::Running) {
-            if (m_running || input == Input::Packet)
-                send("W00"); // the connection was stopped in the window
-            return;
+            m_running |= input == Input::Packet; // it waits for an answer
+            return; // the connection was stopped in the window
         }
-        if (input == Input::Break && m_running)
-            core([](Memory &, RunControl &c) { c.halt(); });
+        if (input == Input::Break) {
+            if (m_running)
+                core([](Memory &, RunControl &c) { c.halt(); });
+            else
+                m_interrupted = std::chrono::steady_clock::now();
+        }
         if (input == Input::Packet) {
             std::string reply;
             try {

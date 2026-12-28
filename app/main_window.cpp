@@ -1,5 +1,6 @@
 #include "app/main_window.h"
 #include "app/csv.h"
+#include "app/debugger.h"
 #include "app/plot_widget.h"
 #include "app/spectrum_widget.h"
 #include "app/variable_model.h"
@@ -25,11 +26,12 @@
 #include <QToolBar>
 #include <QToolButton>
 #include <QTreeView>
+#include <QTreeWidget>
 #include <QVBoxLayout>
 #include <algorithm>
 
 using State = probe::LiveSampler::State;
-static constexpr int kLayout = 2; // raise this when toolbars or docks are added, or old settings misplace them
+static constexpr int kLayout = 3; // raise this when toolbars or docks are added, or old settings misplace them
 
 static QString spanText(double s)
 {
@@ -103,6 +105,42 @@ MainWindow::MainWindow()
     spectrumDock->hide();
     connect(m_plot, &PlotWidget::viewMoved, this, [this] { m_spectrum->refresh(m_plot->viewEnd(), true); });
 
+    // Source debugger.
+    m_debugger = new Debugger(this);
+    const auto addDock = [&](const QString &title, const char *name, QWidget *widget, Qt::DockWidgetArea area) {
+        auto *d = new QDockWidget(title);
+        d->setObjectName(QLatin1String(name));
+        d->setWidget(widget);
+        addDockWidget(area, d);
+        d->hide();
+        m_sourceDocks.push_back(d);
+        return d;
+    };
+    auto *sourceDock = addDock(tr("Source"), "source", m_debugger->source(), Qt::RightDockWidgetArea);
+    auto *stackDock = addDock(tr("Call stack"), "stack", m_debugger->stack(), Qt::RightDockWidgetArea);
+    auto *localsDock = addDock(tr("Local variables"), "locals", m_debugger->locals(), Qt::RightDockWidgetArea);
+    auto *breaksDock = addDock(tr("Breakpoints"), "breakpoints", m_debugger->breakpointList(), Qt::RightDockWidgetArea);
+    splitDockWidget(stackDock, localsDock, Qt::Horizontal);
+    tabifyDockWidget(stackDock, breaksDock);
+    stackDock->raise();
+    resizeDocks({sourceDock, stackDock}, {420, 180}, Qt::Vertical);
+    resizeDocks({sourceDock}, {560}, Qt::Horizontal);
+    connect(m_debugger, &Debugger::message, this, [this](const QString &text) { statusBar()->showMessage(text, 8000); });
+    connect(m_debugger, &Debugger::breakpointAdded, this, [this] {
+        if (m_sampler.status().state == State::Running && !m_debugger->gdb().attached())
+            attachDebugger(m_sampler.status().core != probe::RunControl::State::Halted);
+    });
+    connect(&m_debugger->gdb(), &GdbSession::stateChanged, this, [this] { showStatus(m_sampler.status()); });
+    connect(m_debugger, &Debugger::expressionMenu, this, [this](QMenu *menu, const QString &expression) {
+        const auto variable = m_program.find(expression.toStdString());
+        if (!variable)
+            return;
+        const bool on = std::find(m_selected.begin(), m_selected.end(), *variable) == m_selected.end();
+        menu->addAction((on ? tr("Plot %1") : tr("Stop plotting %1")).arg(expression), this,
+                        [this, v = *variable, on] { select(v, on); });
+        menu->addSeparator();
+    });
+
     // Toolbar.
     auto *bar = addToolBar(tr("Main"));
     bar->setObjectName(QStringLiteral("main"));
@@ -149,6 +187,12 @@ MainWindow::MainWindow()
     spectrum->setShortcut(Qt::Key_F7);
     spectrum->setToolTip(tr("Show the frequency spectrum of a plotted variable (F7)"));
     bar->addAction(spectrum);
+    m_sourceAction = bar->addAction(QIcon::fromTheme(QStringLiteral("format-text-code"), QIcon::fromTheme(QStringLiteral("text-x-csrc"))),
+                                    tr("Source"));
+    m_sourceAction->setCheckable(true);
+    m_sourceAction->setShortcut(Qt::Key_F4);
+    m_sourceAction->setToolTip(tr("Show source, call stack, local variables and breakpoints (F4)"));
+    connect(m_sourceAction, &QAction::toggled, this, &MainWindow::showSource);
     bar->addSeparator();
 
     bar->addWidget(new QLabel(tr(" Show ")));
@@ -195,18 +239,38 @@ MainWindow::MainWindow()
     m_halt->setToolTip(tr("Halt the core or let it continue (F8). Plots pause while it is halted."));
     connect(m_halt, &QAction::triggered, this, &MainWindow::toggleHalt);
     m_step = debug->addAction(QIcon::fromTheme(QStringLiteral("debug-step-instruction"),
-                                               style()->standardIcon(QStyle::SP_ArrowRight)), tr("Step instruction"));
-    m_step->setShortcut(Qt::Key_F10);
-    m_step->setToolTip(tr("Execute one machine instruction (F10). Use GDB to step through source lines."));
-    connect(m_step, &QAction::triggered, this, [this] { request([](probe::RunControl &c) { c.step(); }); });
+                                               style()->standardIcon(QStyle::SP_ArrowRight)), tr("Instruction"));
+    m_step->setShortcut(Qt::CTRL | Qt::Key_F10);
+    m_step->setToolTip(tr("Execute one machine instruction (Ctrl+F10)"));
+    connect(m_step, &QAction::triggered, this, [this] {
+        if (m_debugger->gdb().attached())
+            m_debugger->gdb().stepInstruction();
+        else
+            request([](probe::RunControl &c) { c.step(); });
+    });
+    const auto addStep = [&](const char *icon, const QString &text, const QKeySequence &key, const QString &tip, void (GdbSession::*f)()) {
+        auto *a = new QAction(QIcon::fromTheme(QLatin1String(icon)), text, this);
+        a->setShortcut(key);
+        a->setToolTip(QStringLiteral("%1 (%2)").arg(tip, key.toString(QKeySequence::NativeText)));
+        debug->insertAction(m_step, a);
+        connect(a, &QAction::triggered, this, [this, f] { (m_debugger->gdb().*f)(); });
+        return a;
+    };
+    m_stepOver = addStep("debug-step-over", tr("Over"), Qt::Key_F10, tr("Go to the next line, running calls in between"), &GdbSession::stepOver);
+    m_stepInto = addStep("debug-step-into", tr("Into"), Qt::Key_F11, tr("Go to the next line, stepping into calls"), &GdbSession::stepInto);
+    m_stepOut = addStep("debug-step-out", tr("Out"), Qt::SHIFT | Qt::Key_F11, tr("Run until the function returns"), &GdbSession::stepOut);
+    m_toggleBreak = new QAction(this);
+    m_toggleBreak->setShortcut(Qt::Key_F9);
+    addAction(m_toggleBreak);
+    connect(m_toggleBreak, &QAction::triggered, m_debugger, &Debugger::toggleBreakpointAtCursor);
     auto *resetButton = new QToolButton;
     resetButton->setText(tr("Reset"));
     resetButton->setIcon(QIcon::fromTheme(QStringLiteral("view-refresh"), style()->standardIcon(QStyle::SP_BrowserReload)));
     resetButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     resetButton->setPopupMode(QToolButton::InstantPopup);
     auto *resetMenu = new QMenu(resetButton);
-    m_reset = resetMenu->addAction(tr("Reset and run"), this, [this] { request([](probe::RunControl &c) { c.reset(false); }); });
-    m_resetHalt = resetMenu->addAction(tr("Reset and halt"), this, [this] { request([](probe::RunControl &c) { c.reset(true); }); });
+    m_reset = resetMenu->addAction(tr("Reset and run"), this, [this] { resetTarget(false); });
+    m_resetHalt = resetMenu->addAction(tr("Reset and halt"), this, [this] { resetTarget(true); });
     resetButton->setMenu(resetMenu);
     debug->addWidget(resetButton);
     debug->addSeparator();
@@ -249,6 +313,11 @@ MainWindow::MainWindow()
     restoreGeometry(settings.value(QStringLiteral("geometry")).toByteArray());
     restoreState(settings.value(QStringLiteral("windowState")).toByteArray(), kLayout);
 
+    for (const auto *d : m_sourceDocks)
+        if (!d->isHidden()) {
+            m_sourceAction->setChecked(true);
+            break;
+        }
     m_timer.setInterval(33);
     connect(&m_timer, &QTimer::timeout, this, &MainWindow::tick);
     showStatus(m_sampler.status());
@@ -256,6 +325,7 @@ MainWindow::MainWindow()
 
 MainWindow::~MainWindow()
 {
+    stop();
     QSettings settings;
     settings.setValue(QStringLiteral("geometry"), saveGeometry());
     settings.setValue(QStringLiteral("windowState"), saveState(kLayout));
@@ -298,6 +368,7 @@ bool MainWindow::openElf(const QString &path, bool quiet)
     m_selected.clear();
     m_slots.clear();
 
+    m_debugger->setElf(m_elfPath);
     m_model->setProgram(&m_program);
     m_tree->resizeColumnToContents(0);
     m_tree->setColumnWidth(0, std::clamp(m_tree->columnWidth(0), 160, 320));
@@ -534,6 +605,7 @@ void MainWindow::start()
     m_plot->setPaused(false);
     m_rate = 0;
     m_rateFrom = 0;
+    m_attachTried = false;
     m_sampler.start(std::move(config));
     m_timer.start();
     tick();
@@ -579,8 +651,63 @@ void MainWindow::request(std::function<void(probe::RunControl &)> f)
     m_requests.push_back(m_sampler.post([f = std::move(f)](probe::Memory &, probe::RunControl &core) { f(core); }));
 }
 
+void MainWindow::showSource(bool on)
+{
+    if (!on && m_debugger->gdb().attached()) { // GDB is in charge, so do not pull it away
+        statusBar()->showMessage(tr("Press Stop first: the source debugger is connected."), 5000);
+        const QSignalBlocker block(m_sourceAction);
+        m_sourceAction->setChecked(true);
+        return;
+    }
+    {
+        const QSignalBlocker block(m_sourceAction);
+        m_sourceAction->setChecked(on);
+    }
+    for (auto *d : m_sourceDocks)
+        d->setVisible(on);
+    m_debugger->setEnabled(on);
+    m_attachTried = false;
+    showStatus(m_sampler.status());
+}
+
+bool MainWindow::attachDebugger(bool thenContinue)
+{
+    m_attachTried = true;
+    if (m_debugger->gdb().state() != GdbSession::State::Offline || m_sampler.status().state != State::Running)
+        return false;
+    if (m_gdb && m_gdb->connected()) {
+        statusBar()->showMessage(tr("Another GDB is connected through Serve GDB. Disconnect it first."), 8000);
+        return false;
+    }
+    serveGdb(false); // two of them would get in each other's way
+    try {
+        m_ownGdb = std::make_unique<probe::GdbServer>(m_sampler, 0);
+    } catch (const std::exception &e) {
+        statusBar()->showMessage(QString::fromLocal8Bit(e.what()), 8000);
+        return false;
+    }
+    m_debugger->gdb().connectTarget(m_ownGdb->port(), thenContinue);
+    return true;
+}
+
+void MainWindow::resetTarget(bool halt)
+{
+    if (m_debugger->gdb().attached())
+        m_debugger->gdb().reset(halt);
+    else
+        request([halt](probe::RunControl &c) { c.reset(halt); });
+}
+
 void MainWindow::toggleHalt()
 {
+    auto &gdb = m_debugger->gdb();
+    if (gdb.state() == GdbSession::State::Halted)
+        return gdb.resume();
+    if (gdb.state() == GdbSession::State::Running)
+        return gdb.interrupt();
+    const bool halted = m_sampler.status().core == probe::RunControl::State::Halted;
+    if (!halted && gdb.state() == GdbSession::State::Offline && attachDebugger(false))
+        return;
     if (m_sampler.status().core == probe::RunControl::State::Halted)
         request([](probe::RunControl &c) { c.resume(); });
     else
@@ -597,6 +724,12 @@ QString MainWindow::haltText(const probe::LiveSampler::Status &status)
             m_place = QStringLiteral("%1 (%2:%3)").arg(at.function.empty() ? m_place : QString::fromStdString(at.function),
                                                        QFileInfo(QString::fromStdString(at.file)).fileName()).arg(at.line);
     }
+    if (m_debugger->gdb().state() == GdbSession::State::Halted) { // it knows why it stopped the core
+        const QString &reason = m_debugger->gdb().stopReason();
+        return (reason == QLatin1String("breakpoint-hit") ? tr("breakpoint at %1")
+                : reason.contains(QLatin1String("watchpoint")) ? tr("watchpoint, at %1")
+                : status.haltReason == Reason::Fault ? tr("fault at %1") : tr("halted at %1")).arg(m_place);
+    }
     switch (status.haltReason) {
     case Reason::Breakpoint: return tr("breakpoint at %1").arg(m_place);
     case Reason::Watchpoint: return tr("watchpoint, at %1").arg(m_place);
@@ -607,6 +740,9 @@ QString MainWindow::haltText(const probe::LiveSampler::Status &status)
 
 void MainWindow::stop()
 {
+    // Ending the server removes the breakpoints from the chip and lets the core run.
+    m_ownGdb.reset();
+    m_debugger->gdb().disconnected();
     m_sampler.stop();
     tick(); // collect the last samples
 }
@@ -635,8 +771,16 @@ void MainWindow::tick()
         m_rate = double(m_history.end() - m_rateFrom) * 1000 / double(m_rateTimer.restart());
         m_rateFrom = m_history.end();
     }
-    if (status.state == State::Stopped || status.state == State::Failed)
+    if (status.state == State::Stopped || status.state == State::Failed) {
         m_timer.stop();
+        m_ownGdb.reset();
+        m_debugger->gdb().disconnected();
+    }
+    // The source debugger connects by itself only if there is something for it to show or do.
+    const bool halted = status.core == probe::RunControl::State::Halted;
+    if (status.state == State::Running && !m_attachTried && !(m_gdb && m_gdb->connected()) &&
+        m_debugger->gdb().state() == GdbSession::State::Offline && (halted || m_debugger->hasBreakpoints()))
+        attachDebugger(!halted);
     if (!m_plot->paused())
         m_plot->update();
     m_spectrum->refresh(m_plot->viewEnd(), !m_timer.isActive());
@@ -661,10 +805,16 @@ void MainWindow::showStatus(const probe::LiveSampler::Status &status)
     m_halt->setText(halted ? tr("Continue") : tr("Halt"));
     m_halt->setIcon(halted ? QIcon::fromTheme(QStringLiteral("debug-run"), style()->standardIcon(QStyle::SP_MediaSeekForward))
                            : QIcon::fromTheme(QStringLiteral("debug-pause"), style()->standardIcon(QStyle::SP_MediaPause)));
-    m_halt->setEnabled(running && !(halted && gdb));
-    m_step->setEnabled(halted && !gdb);
-    m_reset->setEnabled(running && !gdb);
-    m_resetHalt->setEnabled(running && !gdb);
+    const auto session = m_debugger->gdb().state();
+    const bool connecting = session == GdbSession::State::Connecting, source = session == GdbSession::State::Halted;
+    m_halt->setEnabled(running && !(halted && gdb) && !connecting);
+    m_step->setEnabled(halted && !gdb && !connecting && session != GdbSession::State::Running);
+    for (auto *a : {m_stepOver, m_stepInto, m_stepOut})
+        a->setEnabled(running && source);
+    m_toggleBreak->setEnabled(session != GdbSession::State::Off);
+    m_reset->setEnabled(running && !gdb && !connecting);
+    m_resetHalt->setEnabled(running && !gdb && !connecting);
+    m_serve->setEnabled(!connecting && !m_debugger->gdb().attached());
     const auto holds = [](const History &h) { return !h.empty() && !h.variables().empty(); };
     const bool hasData = holds(m_history) || holds(m_streamHistory);
     m_exportView->setEnabled(hasData);

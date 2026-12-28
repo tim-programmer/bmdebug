@@ -390,7 +390,7 @@ int main(int argc, char **argv)
     std::printf("      %s\n", qPrintable(statusText(w)));
     CHECK(statusText(w).contains("halted at"));
     const uint32_t pc = w.status().pc;
-    QTest::keyClick(&w, Qt::Key_F10);
+    QTest::keyClick(&w, Qt::Key_F10, Qt::ControlModifier);
     CHECK(QTest::qWaitFor([&] { return w.status().pc != pc; }, 1000));
     w.plot()->setSpan(2);
     w.grab().save(shots + "/halted.png");

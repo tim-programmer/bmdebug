@@ -1,6 +1,8 @@
 // Halting, stepping, breakpoints and registers, however the target is connected.
 #pragma once
 #include <cstdint>
+#include <span>
+#include <vector>
 
 namespace probe {
 
@@ -26,6 +28,14 @@ public:
     // Numbered as in the core's DCRSR: 0-15, 16 xPSR, 17 MSP, 18 PSP, 20 CONTROL to
     // PRIMASK, 33 FPSCR, 64-95 S0-S31. The core must be halted.
     virtual uint32_t readRegister(uint8_t number) = 0;
+    // Several at once, which can be much quicker.
+    virtual std::vector<uint32_t> readRegisters(std::span<const uint8_t> numbers)
+    {
+        std::vector<uint32_t> values;
+        for (const uint8_t n : numbers)
+            values.push_back(readRegister(n));
+        return values;
+    }
     virtual void writeRegister(uint8_t number, uint32_t value) = 0;
     virtual bool hasFpu() = 0;
 

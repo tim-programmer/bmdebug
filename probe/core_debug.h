@@ -21,6 +21,7 @@ public:
     void step() override; // interrupts are held off meanwhile
     void reset(bool stop) override;
     uint32_t readRegister(uint8_t number) override;
+    std::vector<uint32_t> readRegisters(std::span<const uint8_t> numbers) override;
     void writeRegister(uint8_t number, uint32_t value) override;
     bool hasFpu() override;
     // These use hardware comparators, so they work in flash too, but there are only a few.

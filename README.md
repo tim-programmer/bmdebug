@@ -11,7 +11,8 @@
 ## Build and run
 
 Needs CMake, a C++20 compiler, Qt 6, libusb and elfutils (libdw). J-Link support also needs
-libjaylink, and is left out without it.
+libjaylink, and colours in the source view need KDE's KSyntaxHighlighting. Both are left out
+if missing.
 
     cmake -S . -B build -G Ninja && cmake --build build
     poc/.venv/bin/python poc/host/livepoll.py --seconds 1   # loads and starts the program
@@ -36,8 +37,10 @@ than 32 elements until you open them.
 ### Debugging
 
 The second toolbar chooses the connection (CMSIS-DAP probe, J-Link, or somebody else's GDB
-server) and has Halt/Continue (F8), Step instruction (F10) and Reset. **Serve GDB** lets GDB
-debug through the app's connection while the plots go on: `target remote :3334`. Details,
+server) and has Halt/Continue (F8), stepping and Reset. **Source** (F4) opens the source view
+with breakpoints, call stack and local variables, which needs an ARM GDB. **Serve GDB** lets
+your own GDB debug through the app's connection while the plots go on:
+`target remote :3334`. Details,
 limits and what was tested: `docs/debugging.md`.
 
 ### Spectrum (F7)
@@ -79,6 +82,10 @@ several probes.
 
 The second one drives the window against the board, which must be running the PoC
 program. `OTHER.elf` is any different firmware, to test the wrong-program warning.
+
+`debug_test` drives the source debugger in the window:
+
+    QT_QPA_PLATFORM=offscreen build/debug_test poc/firmware/build/poc.elf /tmp
 
 `link_test` runs the same memory and run control checks over any kind of connection:
 

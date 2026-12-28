@@ -41,9 +41,40 @@ Start the server yourself and give its address, such as `localhost:3333`.
   `-gdb-max-connections 2`, or connect GDB to the app with **Serve GDB**.
 - OpenOCD returns zeros for unreadable addresses unless `gdb_report_data_abort enable` is set.
 
+## Source debugging
+
+**Source** (F4) shows the source, call stack, local variables and breakpoints. It needs
+`arm-none-eabi-gdb` or `gdb-multiarch`, which the app runs in the background. To use another
+one, set `gdb` in `~/.config/bmdebug/bmdebug.conf` to its path.
+
+| | |
+|---|---|
+| Set or remove a breakpoint | click left of the line number, or F9 |
+| Condition, disable | right-click the breakpoint |
+| Continue, halt | F8 |
+| Step over, into, out | F10, F11, Shift+F11 |
+| Step one instruction | Ctrl+F10 |
+| See a value | hover over it while halted, or select an expression and hover |
+| Plot a global | right-click it in the source |
+
+- Showing the source does not touch the core. GDB connects when you press Halt or set a
+  breakpoint, and at Start if breakpoints are set. That halts the core briefly.
+- Setting or changing a breakpoint while the core runs halts it for a moment too: up to 45 ms
+  in the tests here. Do not do that while it drives something that cannot take a pause.
+- A condition is checked by halting the core each time, about 60 times a second at most. On
+  code that runs more often than that, it slows the program down a lot.
+- Lines with dark numbers have code. Optimised code jumps around between lines, and shows some
+  variables as `<optimized out>` or with values that do not change. Build with `-Og` to avoid it.
+- Stepping out of an interrupt handler into a loop on a single line, such as `for (;;) { }`,
+  does not end by itself. Press Halt.
+- Values that changed since the last stop in the same function are bold.
+- Breakpoints are remembered for each ELF. The source view cannot edit files.
+- While it is connected, **Serve GDB** is off, as only one GDB can be in charge.
+- To see the conversation with GDB, start the app with `BMDEBUG_LOG_GDB=1`.
+
 ## Run control
 
-**Halt/Continue** (F8), **Step instruction** (F10) and **Reset**. The status bar shows why
+**Halt/Continue** (F8), **Instruction** (Ctrl+F10) and **Reset**. The status bar shows why
 and where the core stopped, with function and line. Sampling pauses while the core is halted,
 and the plot shows a gap.
 

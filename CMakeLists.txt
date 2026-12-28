@@ -36,9 +36,17 @@ target_link_libraries(sampler PRIVATE probe)
 find_package(Qt6 REQUIRED COMPONENTS Widgets Test)
 qt_standard_project_setup()
 add_library(gui STATIC app/history.cpp app/plot_widget.cpp app/variable_model.cpp app/spectrum.cpp app/csv.cpp
-            app/spectrum_widget.cpp app/main_window.cpp)
+            app/spectrum_widget.cpp app/main_window.cpp app/mi.cpp app/gdb_session.cpp app/source_view.cpp
+            app/debugger.cpp)
 target_include_directories(gui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(gui PUBLIC probe Qt6::Widgets)
+
+# Colours in the source view are optional.
+find_package(KF6SyntaxHighlighting QUIET)
+if(KF6SyntaxHighlighting_FOUND)
+    target_compile_definitions(gui PRIVATE HAVE_SYNTAX_HIGHLIGHTING)
+    target_link_libraries(gui PRIVATE KF6::SyntaxHighlighting)
+endif()
 add_executable(bmdebug app/main.cpp)
 target_link_libraries(bmdebug PRIVATE gui)
 
@@ -52,3 +60,6 @@ target_link_libraries(board_test PRIVATE gui Qt6::Test)
 # The same checks over each kind of connection. Also needs the board.
 add_executable(link_test tests/link_test.cpp)
 target_link_libraries(link_test PRIVATE probe)
+# The source debugger. Needs the board, and an ARM GDB.
+add_executable(debug_test tests/debug_test.cpp)
+target_link_libraries(debug_test PRIVATE gui Qt6::Test)

@@ -11,10 +11,12 @@
 #include <future>
 #include <memory>
 
+class Debugger;
 class PlotWidget;
 class SpectrumWidget;
 class QAction;
 class QComboBox;
+class QDockWidget;
 class QLabel;
 class QLineEdit;
 class QTreeView;
@@ -42,6 +44,8 @@ public:
     static constexpr uint16_t kGdbPort = 3334; // one up from OpenOCD and pyOCD
     // Halts, or continues if it is halted.
     void toggleHalt();
+    Debugger *debugger() const { return m_debugger; }
+    void showSource(bool on);
 
     // Follows a stream by name, or none if `name` is empty. `format` is for RTT buffers whose
     // name does not describe their data.
@@ -73,13 +77,18 @@ private:
     void filterChanged(const QString &text);
     void showStatus(const probe::LiveSampler::Status &status);
     void showEndpoint();
+    // Hands run control to the source debugger's GDB, which halts the core for a moment.
+    bool attachDebugger(bool thenContinue);
+    void resetTarget(bool halt);
     void request(std::function<void(probe::RunControl &)> f);
     QString haltText(const probe::LiveSampler::Status &status);
 
     History m_history, m_streamHistory;
     probe::LiveSampler m_sampler;
     std::unique_ptr<probe::GdbServer> m_gdb; // uses the sampler, so it must go first
+    std::unique_ptr<probe::GdbServer> m_ownGdb; // for the source debugger
     std::unique_ptr<probe::SourceLines> m_lines;
+    bool m_attachTried = false;
     std::deque<std::future<void>> m_requests;
     uint32_t m_placePc = 1; // what m_place is for
     QString m_place;
@@ -91,12 +100,15 @@ private:
     std::vector<probe::Variable> m_streamAll; // channels as sent; the history may hold fewer
     std::vector<int> m_streamSlots;
 
+    Debugger *m_debugger;
+    std::vector<QDockWidget *> m_sourceDocks;
     VariableModel *m_model;
     VariableFilter *m_filter;
     QTreeView *m_tree;
     PlotWidget *m_plot;
     SpectrumWidget *m_spectrum;
     QAction *m_run, *m_pause, *m_exportView, *m_exportAll;
+    QAction *m_sourceAction, *m_stepOver, *m_stepInto, *m_stepOut, *m_toggleBreak;
     QAction *m_halt, *m_step, *m_reset, *m_resetHalt, *m_serve, *m_addressAction, *m_clockAction, *m_clockLabel;
     QComboBox *m_kind;
     QLineEdit *m_address;

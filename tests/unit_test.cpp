@@ -1,3 +1,4 @@
+#include "app/mi.h"
 #include "app/csv.h"
 #include "app/history.h"
 #include "app/spectrum.h"
@@ -176,6 +177,23 @@ private slots:
         QVERIFY(!writeCsv(h, 0, 99, closed));
     }
 
+    void machineInterface()
+    {
+        auto r = parseMi("12^done,bkpt={number=\"1\",line=\"81\",locations=[{n=\"1.1\"},{n=\"1.2\"}]},empty={},none=[]");
+        QVERIFY(r.kind == MiRecord::Kind::Result && r.token == 12 && r.name == "done");
+        const auto bkpt = r.data["bkpt"].toMap();
+        QCOMPARE(bkpt["line"].toString(), "81");
+        QCOMPARE(bkpt["locations"].toList()[1].toMap()["n"].toString(), "1.2");
+        QVERIFY(r.data.contains("empty") && r.data["none"].toList().isEmpty());
+        r = parseMi("*stopped,stack=[frame={level=\"0\"},frame={level=\"1\"}],text=\"a \\\"b\\\"\\n\\303\\251 \\\\\"");
+        QVERIFY(r.kind == MiRecord::Kind::Exec && r.token == -1);
+        QCOMPARE(r.data["stack"].toList()[1].toMap()["level"].toString(), "1");
+        QCOMPARE(r.data["text"].toString(), QString::fromUtf8("a \"b\"\n\303\251 \\"));
+        QCOMPARE(parseMi("~\"hi\\n\"").text, "hi\n");
+        for (const char *odd : {"", "(gdb)", "^", "5", "^done,", "^done,a", "^done,a=", "^done,a={", "^done,a=[x", "^done,a=\"x", "=x,a=[b=", "^done,a=[}", "^done,a={]"})
+            parseMi(odd); // must not hang or crash
+        QCOMPARE(miQuote("a\"b\\"), QString("\"a\\\"b\\\\\""));
+    }
     void gdbPackets()
     {
         using namespace probe::rsp;

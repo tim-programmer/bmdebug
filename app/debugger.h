@@ -1,0 +1,63 @@
+// The source-level debugger: source view, call stack, local variables and breakpoints, with
+// GDB behind them. The window provides the connection.
+#pragma once
+#include "app/gdb_session.h"
+#include "app/source_view.h"
+
+#include <QElapsedTimer>
+#include <QHash>
+#include <QSet>
+
+class QTreeWidget;
+class QTreeWidgetItem;
+
+class Debugger : public QObject {
+    Q_OBJECT
+public:
+    explicit Debugger(QObject *parent = nullptr);
+
+    SourceView *source() const { return m_source; }
+    QTreeWidget *stack() const { return m_stack; }
+    QTreeWidget *locals() const { return m_locals; }
+    QTreeWidget *breakpointList() const { return m_breaks; }
+    GdbSession &gdb() { return m_gdb; }
+
+    // Starts GDB when `on`, and ends it otherwise. Breakpoints are kept.
+    void setEnabled(bool on);
+    void setElf(const QString &path);
+    bool hasBreakpoints() const; // enabled ones
+
+    void toggleBreakpoint(const QString &file, int line);
+    void toggleBreakpointAtCursor();
+
+signals:
+    void breakpointAdded(); // the window may have to connect for it to take effect
+    void message(const QString &text);
+    // The user opened the menu on an expression in the source, and it gets extra entries.
+    void expressionMenu(QMenu *menu, const QString &expression);
+
+private:
+    void setUpEdit(SourceEdit *edit);
+    void startGdb();
+    void showFrames();
+    void showLocals();
+    void showBreakpoints();
+    void updateMarks();
+    void askCondition(int number);
+    void breakpointMenu(int number, const QPoint &globalPos);
+    void fill(QTreeWidgetItem *parent, const std::vector<GdbSession::Value> &values);
+    void openItem(QTreeWidgetItem *item);
+    static QString pathOf(const QTreeWidgetItem *item);
+    void save() const;
+
+    GdbSession m_gdb;
+    SourceView *m_source;
+    QTreeWidget *m_stack, *m_locals, *m_breaks;
+    QString m_elf;
+    QElapsedTimer m_started;
+    bool m_enabled = false, m_filling = false, m_restoring = false;
+    std::vector<GdbSession::Breakpoint> m_kept; // survive a restart of GDB
+    QSet<QString> m_open;                // expanded locals, by function and path
+    QHash<QString, QString> m_previous, m_values; // to show what changed
+    QString m_function;
+};

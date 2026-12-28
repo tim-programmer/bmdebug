@@ -192,6 +192,12 @@ static void check(Connection &c, const Program &p, const SourceLines &lines)
     core.writeRegister(67, 0x3F800000);
     CHECK(core.readRegister(67) == 0x3F800000);
     core.writeRegister(67, s3);
+    const uint8_t some[] = {0, 5, 13, 15, 16, 20, 64, 67, 95};
+    const auto together = core.readRegisters(some);
+    bool same = true;
+    for (size_t i = 0; i < std::size(some); i++)
+        same &= together[i] == core.readRegister(some[i]);
+    CHECK(same);
     const uint32_t control = core.readRegister(20);
     core.writeRegister(20, control);
     CHECK(core.readRegister(20) == control);
