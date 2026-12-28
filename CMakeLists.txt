@@ -12,16 +12,16 @@ add_compile_options(-Wall -Wextra -Wpedantic -Wshadow)
 
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(LIBUSB REQUIRED IMPORTED_TARGET libusb-1.0)
-pkg_check_modules(LIBDW REQUIRED IMPORTED_TARGET libdw libelf)
+pkg_check_modules(LIBDWARF REQUIRED IMPORTED_TARGET libdwarf>=0.12)
 find_package(Threads REQUIRED)
 
 # Probe and ELF access. No GUI dependency belongs in here.
-add_library(probe STATIC probe/cmsis_dap.cpp probe/mem_ap.cpp probe/elf_symbols.cpp
+add_library(probe STATIC probe/cmsis_dap.cpp probe/mem_ap.cpp probe/elf_file.cpp probe/elf_symbols.cpp probe/dwarf_file.cpp
             probe/variables.cpp probe/values.cpp probe/watcher.cpp probe/rtos.cpp probe/freertos.cpp probe/faults.cpp probe/saved_context.cpp probe/flash.cpp probe/definitions.cpp probe/stages.cpp probe/live_sampler.cpp probe/stream.cpp probe/rtt.cpp probe/sysview.cpp
             probe/core_debug.cpp probe/gdb_server.cpp probe/gdb_remote.cpp probe/swd_bits.cpp
             probe/jlink.cpp probe/connection.cpp probe/core_file.cpp probe/source_lines.cpp)
 target_include_directories(probe PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(probe PRIVATE PkgConfig::LIBUSB PkgConfig::LIBDW PUBLIC Threads::Threads)
+target_link_libraries(probe PRIVATE PkgConfig::LIBUSB PkgConfig::LIBDWARF PUBLIC Threads::Threads)
 
 # J-Link support is optional.
 pkg_check_modules(JAYLINK IMPORTED_TARGET libjaylink)

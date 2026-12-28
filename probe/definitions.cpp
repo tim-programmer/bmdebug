@@ -1,17 +1,14 @@
 #include "probe/definitions.h"
+#include "probe/dwarf_file.h"
 
 #include <algorithm>
 #include <cstring>
 #include <dwarf.h>
-#include <elfutils/libdw.h>
-#include <fcntl.h>
-#include <gelf.h>
+#include <fstream>
 #include <map>
-#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string_view>
-#include <unistd.h>
 
 namespace probe {
 namespace {
@@ -19,13 +16,13 @@ namespace {
 using Kind = Definition::Kind;
 
 struct Candidate {
-    Dwarf_Die die;
+    Die die;
     Kind kind;
     const std::string *file;
     int line;
     bool declared, here;
     int functionLine; // of a local variable: where its function starts. Otherwise 0
-    Dwarf_Off origin = 0; // of a function that is also inlined: the description that both share
+    uint64_t origin = 0; // of a function that is also inlined: the description that both share
 };
 
 struct Name {
@@ -77,15 +74,9 @@ std::optional<Name> parse(std::string_view s)
     }
 }
 
-bool typeOf(Dwarf_Die *die, Dwarf_Die *type)
-{
-    Dwarf_Attribute attr;
-    return dwarf_formref_die(dwarf_attr_integrate(die, DW_AT_type, &attr), type) != nullptr;
-}
-
 class Finder {
 public:
-    Finder(Dwarf *dwarf, int line, const std::function<bool(const std::string &)> &isHere) : m_dwarf(dwarf), m_line(line), m_isHere(isHere) { }
+    Finder(const DwarfFile &dwarf, int line, const std::function<bool(const std::string &)> &isHere) : m_dwarf(dwarf), m_line(line), m_isHere(isHere) { }
 
     // Everything with that name, in the order of preference.
     std::vector<Candidate> find(const std::string &name)
@@ -93,37 +84,32 @@ public:
         m_name = name;
         m_all.clear();
         m_functionLine = 0;
-        Dwarf_CU *cu = nullptr;
-        Dwarf_Die die;
-        uint8_t unitType;
-        while (dwarf_get_units(m_dwarf, cu, &cu, nullptr, &unitType, &die, nullptr) == 0)
-            if (unitType != DW_UT_skeleton) {
-                Dwarf_Attribute attr;
-                const char *folder = dwarf_formstring(dwarf_attr(&die, DW_AT_comp_dir, &attr));
-                const char *producer = dwarf_formstring(dwarf_attr_integrate(&die, DW_AT_producer, &attr));
+        for (const auto &unit : m_dwarf.units())
+            if (const Die die = unit.type != DW_UT_skeleton ? m_dwarf.root(unit) : Die()) {
+                const char *folder = die.text(DW_AT_comp_dir);
+                const char *producer = die.text(DW_AT_producer);
                 m_folder = folder ? folder : "";
                 m_gcc = producer && std::strncmp(producer, "GNU", 3) == 0;
-                m_unit = die;
-                const char *file = dwarf_diename(&die);
+                m_unit = &unit;
+                m_lines.reset();
+                const char *file = die.name();
                 m_unitHere = file && place(file).here;
-                visit(&die, 0);
+                visit(die, 0);
             }
         // The compiler can have made several copies of a function, or of parts of it, that share a
         // description. If that has the line of a prototype, a copy may know better, and then the
         // copy that starts first is the whole function.
-        std::map<Dwarf_Off, Candidate> best;
+        std::map<uint64_t, Candidate> best;
         for (auto &c : m_all)
             if (c.origin) {
-                Dwarf_Die shared;
-                int line = 0;
-                const auto differs = [&](const Candidate &x) {
-                    return dwarf_offdie(m_dwarf, x.origin, &shared) && dwarf_decl_line(&shared, &line) == 0 && x.line != line;
-                };
+                const Die shared = m_dwarf.byId(c.origin);
+                const int line = shared ? shared.declaredLine() : 0;
+                const auto differs = [&](const Candidate &x) { return line && x.line != line; };
                 const auto [it, added] = best.try_emplace(c.origin, c);
                 if (!added && std::pair(!differs(c), c.line) < std::pair(!differs(it->second), it->second.line))
                     it->second = c;
             }
-        std::erase_if(m_all, [&](Candidate &c) { return c.origin || best.contains(dwarf_dieoffset(&c.die)); });
+        std::erase_if(m_all, [&](Candidate &c) { return c.origin || best.contains(c.die.id()); });
         for (const auto &[origin, c] : best)
             m_all.push_back(c);
         // Of local variables only those count that belong to the function the line is in.
@@ -150,13 +136,13 @@ public:
     }
 
     // The member of what a variable is, or points to.
-    std::optional<Candidate> member(Dwarf_Die *of, const std::string &name)
+    std::optional<Candidate> member(const Die &of, const std::string &name)
     {
-        Dwarf_Die type;
-        if (!typeOf(of, &type) || !strip(&type))
+        Die type = of.ref(DW_AT_type);
+        if (!type || !strip(type))
             return std::nullopt;
-        if (dwarf_hasattr(&type, DW_AT_declaration)) { // another file has the rest
-            const char *full = dwarf_diename(&type);
+        if (type.has(DW_AT_declaration)) { // another file has the rest
+            const char *full = type.name();
             if (!full)
                 return std::nullopt;
             const auto all = find(full);
@@ -164,7 +150,7 @@ public:
             if (it == all.end())
                 return std::nullopt;
             type = it->die;
-            if (!strip(&type))
+            if (!strip(type))
                 return std::nullopt;
         }
         return memberIn(type, name, 0);
@@ -172,63 +158,61 @@ public:
 
 private:
     // Goes through typedefs, pointers and arrays.
-    static bool strip(Dwarf_Die *type)
+    static bool strip(Die &type)
     {
         for (int i = 0; i < 50; i++) {
-            switch (dwarf_tag(type)) {
+            switch (type.tag()) {
             case DW_TAG_structure_type:
             case DW_TAG_class_type:
             case DW_TAG_union_type:
                 return true;
             default: {
-                Dwarf_Die next;
-                if (!typeOf(type, &next))
+                Die next = type.ref(DW_AT_type);
+                if (!next)
                     return false;
-                *type = next;
+                type = std::move(next);
             }
             }
         }
         return false;
     }
 
-    std::optional<Candidate> memberIn(Dwarf_Die type, const std::string &name, int depth)
+    std::optional<Candidate> memberIn(Die type, const std::string &name, int depth)
     {
-        Dwarf_Die die;
-        if (depth > 20 || dwarf_child(&type, &die) != 0)
+        if (depth > 20)
             return std::nullopt;
         std::optional<Candidate> inner;
-        do {
-            const int tag = dwarf_tag(&die);
-            const char *n = dwarf_diename(&die);
+        for (Die die = type.child(); die; die = die.next()) {
+            const int tag = die.tag();
+            const char *n = die.name();
             if (tag == DW_TAG_member || tag == DW_TAG_variable) {
                 if (n && name == n)
                     return candidate(die, Kind::Member, 0);
-                Dwarf_Die to;
-                if (!n && !inner && typeOf(&die, &to)) // anonymous, so its members count as ours
-                    inner = memberIn(to, name, depth + 1);
+                if (!n && !inner) // anonymous, so its members count as ours
+                    if (const Die to = die.ref(DW_AT_type))
+                        inner = memberIn(to, name, depth + 1);
             } else if (tag == DW_TAG_inheritance && !inner) {
-                Dwarf_Die base;
-                if (typeOf(&die, &base) && strip(&base))
+                Die base = die.ref(DW_AT_type);
+                if (base && strip(base))
                     inner = memberIn(base, name, depth + 1);
             } else if (tag == DW_TAG_variant_part) { // Rust
                 inner = inner ? inner : memberIn(die, name, depth + 1);
             } else if (tag == DW_TAG_variant) {
                 inner = inner ? inner : memberIn(die, name, depth + 1);
             }
-        } while (dwarf_siblingof(&die, &die) == 0);
+        }
         return inner;
     }
 
-    std::optional<Candidate> candidate(Dwarf_Die die, Kind kind, int functionLine)
+    std::optional<Candidate> candidate(Die die, Kind kind, int functionLine)
     {
-        const auto at = positionOf(&die);
+        const auto at = positionOf(die);
         if (!at.place)
             return std::nullopt;
-        Candidate c{die, kind, &at.place->name, at.line, dwarf_hasattr(&die, DW_AT_declaration) != 0, at.place->here, functionLine};
-        Dwarf_Attribute attr;
-        Dwarf_Die origin;
-        if (kind == Kind::Function && dwarf_formref_die(dwarf_attr(&die, DW_AT_abstract_origin, &attr), &origin))
-            c.origin = dwarf_dieoffset(&origin);
+        Candidate c{die, kind, &at.place->name, at.line, die.has(DW_AT_declaration), at.place->here, functionLine};
+        if (kind == Kind::Function)
+            if (const Die origin = die.ownRef(DW_AT_abstract_origin))
+                c.origin = origin.id();
         return c;
     }
 
@@ -236,74 +220,60 @@ private:
         std::string name;
         bool here;
     };
-    const Place &place(const char *file)
+    const Place &place(std::string name)
     {
-        std::string name = file;
         if (!name.empty() && name[0] != '/' && name[0] != '\\' && !(name.size() > 1 && name[1] == ':'))
             name = m_folder + "/" + name;
         const auto it = m_places.find(name);
         return it != m_places.end() ? it->second : m_places.emplace(name, Place{name, m_isHere(name)}).first->second;
     }
 
-    // The rows are in the order of their addresses.
-    static Dwarf_Line *firstAt(Dwarf_Lines *lines, size_t count, Dwarf_Addr address)
+    static const DwarfFile::Line *firstAt(const std::vector<DwarfFile::Line> &lines, uint32_t address)
     {
-        size_t low = 0, high = count;
-        while (low < high) {
-            const size_t middle = low + (high - low) / 2;
-            Dwarf_Addr a = 0;
-            dwarf_lineaddr(dwarf_onesrcline(lines, middle), &a);
-            a < address ? low = middle + 1 : high = middle;
-        }
         // The function before may end here, and then its last lines can come first in the list.
         // They are most likely somewhere else, while those of one function are close together.
-        std::vector<std::pair<Dwarf_Line *, int>> here;
+        std::vector<const DwarfFile::Line *> here;
         bool end = false;
-        for (; low < count; low++) {
-            Dwarf_Line *line = dwarf_onesrcline(lines, low);
-            Dwarf_Addr a = 0;
-            bool ends = false;
-            int number = 0;
-            if (dwarf_lineaddr(line, &a) != 0 || a != address || dwarf_lineendsequence(line, &ends) != 0 || dwarf_lineno(line, &number) != 0)
-                break;
-            end = end || ends;
-            if (!ends)
-                here.push_back({line, number});
+        for (auto l = std::lower_bound(lines.begin(), lines.end(), address, [](const auto &x, uint32_t a) { return x.address < a; });
+             l != lines.end() && l->address == address; ++l) {
+            end = end || l->end;
+            if (!l->end)
+                here.push_back(&*l);
         }
         for (size_t i = 0; end && i + 1 < here.size(); i++)
-            if (here[i + 1].second >= here[i].second && here[i + 1].second <= here[i].second + 10)
-                return here[i].first;
-        return here.empty() ? nullptr : here[0].first;
+            if (here[i + 1]->line >= here[i]->line && here[i + 1]->line <= here[i]->line + 10)
+                return here[i];
+        return here.empty() ? nullptr : here[0];
     }
 
     struct Position {
         const Place *place = nullptr;
         int line = 0;
     };
-    Position positionOf(Dwarf_Die *die)
+    Position positionOf(const Die &die)
     {
         Position p;
-        if (const char *file = dwarf_decl_file(die); file && dwarf_decl_line(die, &p.line) == 0 && p.line > 0)
-            p.place = &place(file);
+        p.line = die.declaredLine();
+        if (const auto *file = p.line > 0 ? die.declaredFile() : nullptr)
+            p.place = &place(*file);
         // GCC can give the line of the prototype instead. The code is at the real place.
         // Parameters always have their real place.
-        Dwarf_Addr start;
-        Dwarf_Die child;
-        int number = 0;
-        if (m_gcc && dwarf_tag(die) == DW_TAG_subprogram && !dwarf_hasattr(die, DW_AT_declaration) && dwarf_child(die, &child) == 0 &&
-            dwarf_tag(&child) == DW_TAG_formal_parameter && dwarf_decl_line(&child, &number) == 0 && number > 0 && dwarf_decl_file(&child)) {
-            if (const Place *real = &place(dwarf_decl_file(&child)); real != p.place || number < p.line || number > p.line + 40)
+        if (!m_gcc || die.tag() != DW_TAG_subprogram)
+            return p;
+        const Die child = die.has(DW_AT_declaration) ? Die() : die.child();
+        const bool parameter = child && child.tag() == DW_TAG_formal_parameter;
+        const int number = parameter ? child.declaredLine() : 0;
+        if (const auto *file = number > 0 ? child.declaredFile() : nullptr) {
+            if (const Place *real = &place(*file); real != p.place || number < p.line || number > p.line + 40)
                 p = {real, number};
-        } else if (m_gcc && dwarf_tag(die) == DW_TAG_subprogram && (m_unitHere || named(dwarf_diename(die))) && dwarf_entrypc(die, &start) == 0) {
+        } else if (const auto start = m_unitHere || named(die.name()) ? die.entry() : std::nullopt) {
             // Of several lines with this address, the first is that of the function itself.
-            Dwarf_Lines *lines = nullptr;
-            size_t count = 0;
-            Dwarf_Line *line = dwarf_getsrclines(&m_unit, &lines, &count) == 0 ? firstAt(lines, count, start) : nullptr;
-            const char *file = line ? dwarf_linesrc(line, nullptr, nullptr) : nullptr;
-            if (file && dwarf_lineno(line, &number) == 0 && number > 0)
+            if (!m_lines)
+                m_lines = m_dwarf.lines(m_dwarf.root(*m_unit));
+            if (const auto *l = firstAt(m_lines->lines, *start); l && l->line > 0)
                 // That is the line where the body starts, so keep the other one if it is just above.
-                if (const Place *real = &place(file); real != p.place || number < p.line || number > p.line + 40)
-                    p = {real, number};
+                if (const Place *real = &place(m_lines->file(*l)); real != p.place || l->line < p.line || l->line > p.line + 40)
+                    p = {real, l->line};
         }
         return p;
     }
@@ -314,24 +284,21 @@ private:
         return name && std::strncmp(name, m_name.c_str(), m_name.size()) == 0 && (!name[m_name.size()] || name[m_name.size()] == '<');
     }
 
-    void visit(Dwarf_Die *parent, int functionLine)
+    void visit(const Die &parent, int functionLine)
     {
-        Dwarf_Die die;
-        if (dwarf_child(parent, &die) != 0)
-            return;
-        do {
+        for (Die die = parent.child(); die; die = die.next()) {
             std::optional<Kind> kind;
             bool inside = false;
             int function = functionLine;
-            const int tag = dwarf_tag(&die);
+            const int tag = die.tag();
             switch (tag) {
             case DW_TAG_subprogram: {
                 kind = Kind::Function;
                 inside = true;
                 function = -1; // not a function whose local variables could be meant
-                if (dwarf_hasattr(&die, DW_AT_declaration))
+                if (die.has(DW_AT_declaration))
                     break;
-                if (const auto at = positionOf(&die); at.place && at.place->here && at.line <= m_line) {
+                if (const auto at = positionOf(die); at.place && at.place->here && at.line <= m_line) {
                     function = at.line;
                     m_functionLine = std::max(m_functionLine, at.line);
                 }
@@ -355,42 +322,32 @@ private:
             case DW_TAG_lexical_block: inside = true; break;
             default: break;
             }
-            if (kind && named(dwarf_diename(&die))) {
+            if (kind && named(die.name())) {
                 const bool local = functionLine && (tag == DW_TAG_variable || tag == DW_TAG_formal_parameter);
-                Dwarf_Die at = die;
-                Dwarf_Attribute attr;
-                if (tag == DW_TAG_enumerator && !dwarf_hasattr(&die, DW_AT_decl_line)) { // the enum is what has a line
-                    at = *parent;
-                    if (dwarf_hasattr(parent, DW_AT_specification))
-                        dwarf_formref_die(dwarf_attr(parent, DW_AT_specification, &attr), &at);
+                Die at = die;
+                if (tag == DW_TAG_enumerator && !die.has(DW_AT_decl_line)) { // the enum is what has a line
+                    const Die whole = parent.ownRef(DW_AT_specification);
+                    at = whole ? whole : parent;
                 }
                 if (const auto c = candidate(at, *kind, local ? functionLine : 0); c && (!local || (functionLine > 0 && c->here && c->line <= m_line)))
                     m_all.push_back(*c);
             }
             if (inside)
-                visit(&die, function);
-        } while (dwarf_siblingof(&die, &die) == 0);
+                visit(die, function);
+        }
     }
 
-    Dwarf *m_dwarf;
+    const DwarfFile &m_dwarf;
     int m_line;
     const std::function<bool(const std::string &)> &m_isHere;
     std::map<std::string, Place> m_places;
     std::string m_folder; // of the unit, and more about it
     bool m_gcc = false, m_unitHere = false;
-    Dwarf_Die m_unit{};
+    const DwarfFile::Unit *m_unit = nullptr;
+    std::optional<DwarfFile::Lines> m_lines; // of that unit, once they are needed
     std::string m_name;
     std::vector<Candidate> m_all;
     int m_functionLine = 0; // the start of the function that the line is in
-};
-
-struct File {
-    int fd;
-    ~File()
-    {
-        if (fd >= 0)
-            close(fd);
-    }
 };
 
 } // namespace
@@ -401,16 +358,13 @@ std::vector<Definition> findDefinitions(const std::string &path, const std::stri
     const auto name = parse(expression);
     if (!name)
         return {};
-    elf_version(EV_CURRENT);
-    const File file{open(path.c_str(), O_RDONLY | O_CLOEXEC)};
-    if (file.fd < 0)
+    if (!std::ifstream(path))
         throw std::runtime_error("cannot open " + path);
-    const std::unique_ptr<Elf, int (*)(Elf *)> elf(elf_begin(file.fd, ELF_C_READ_MMAP, nullptr), elf_end);
-    const std::unique_ptr<Dwarf, int (*)(Dwarf *)> dwarf(elf ? dwarf_begin_elf(elf.get(), DWARF_C_READ, nullptr) : nullptr, dwarf_end);
+    const auto dwarf = DwarfFile::open(path);
     if (!dwarf)
         return {};
 
-    Finder finder(dwarf.get(), line, isHere);
+    Finder finder(*dwarf, line, isHere);
     auto found = finder.find(name->base);
     std::string last = name->base;
     if (!name->members.empty()) {
@@ -418,7 +372,7 @@ std::vector<Definition> findDefinitions(const std::string &path, const std::stri
         std::optional<Candidate> at = found.empty() ? std::nullopt : std::optional(found[0]);
         for (const auto &m : name->members)
             if (at)
-                at = finder.member(&at->die, m);
+                at = finder.member(at->die, m);
         // If the type is not known, anything with that name will have to do. It can also be a method.
         found = at ? std::vector{*at} : finder.find(last);
         if (!at)

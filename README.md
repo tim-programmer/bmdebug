@@ -10,7 +10,7 @@
 
 ## Build and run
 
-Needs CMake, a C++20 compiler, Qt 6, libusb, zlib and elfutils (libdw). J-Link support also needs
+Needs CMake, a C++20 compiler, Qt 6, libusb, zlib and libdwarf (0.12 or later). J-Link support also needs
 libjaylink, and colours in the source view need KDE's KSyntaxHighlighting. Both are left out
 if missing.
 

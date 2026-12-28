@@ -1,11 +1,7 @@
 #include "probe/stages.h"
+#include "probe/elf_file.h"
 
 #include <algorithm>
-#include <cstring>
-#include <fcntl.h>
-#include <gelf.h>
-#include <memory>
-#include <unistd.h>
 
 namespace probe {
 namespace {
@@ -42,28 +38,16 @@ std::vector<Piece> piecesOf(const std::string &elf, uint32_t address)
 {
     constexpr uint32_t kPiece = 256, kSpread = 8;
     std::vector<Piece> pieces;
-    elf_version(EV_CURRENT);
-    const int fd = open(elf.c_str(), O_RDONLY | O_CLOEXEC);
-    if (fd < 0)
-        return {};
-    {
-        const std::unique_ptr<Elf, int (*)(Elf *)> e(elf_begin(fd, ELF_C_READ_MMAP, nullptr), elf_end);
-        size_t count = 0;
-        if (e)
-            elf_getphdrnum(e.get(), &count);
-        for (size_t i = 0; i < count; i++) {
-            GElf_Phdr ph;
-            if (!gelf_getphdr(e.get(), int(i), &ph) || ph.p_type != PT_LOAD || (ph.p_flags & PF_W) || ph.p_filesz < 4)
+    try {
+        ElfFile file(elf);
+        for (const auto &ph : file.loads()) {
+            if ((ph.p_flags & PF_W) || ph.p_filesz < 4)
                 continue;
-            const auto start = uint32_t(ph.p_vaddr), size = uint32_t(ph.p_filesz) & ~3u;
+            const uint32_t start = ph.p_vaddr, size = ph.p_filesz & ~3u;
             const auto add = [&](uint32_t at, uint32_t wanted) { // from the start of the segment
                 at &= ~3u;
-                const uint32_t n = std::min(wanted, size - at);
-                Elf_Data *data = n ? elf_getdata_rawchunk(e.get(), int64_t(ph.p_offset + at), n, ELF_T_BYTE) : nullptr;
-                if (!data || data->d_size < n)
-                    return;
-                const auto *p = static_cast<const uint8_t *>(data->d_buf);
-                pieces.push_back({start + at, Bytes(p, p + n)});
+                if (const uint32_t n = std::min(wanted, size - at))
+                    pieces.push_back({start + at, file.list<uint8_t>(uint64_t(ph.p_offset) + at, n)});
             };
             add(0, kPiece);
             if (address >= start && address - start < size)
@@ -71,8 +55,8 @@ std::vector<Piece> piecesOf(const std::string &elf, uint32_t address)
             for (uint32_t k = 1; k < kSpread; k++)
                 add(uint32_t(uint64_t(size) * k / kSpread), kPiece / 4);
         }
+    } catch (const std::exception &) { // what there is has to do
     }
-    close(fd);
     return pieces;
 }
 
