@@ -63,6 +63,12 @@ double measureClock(Memory &mem)
 
 } // namespace
 
+void LiveSampler::programLoaded()
+{
+    const std::lock_guard lock(m_mutex);
+    m_status.programMismatch = false;
+}
+
 void LiveSampler::start(Config config)
 {
     stop();
@@ -144,6 +150,7 @@ void LiveSampler::run(const Config &config)
         const auto connection = connect(config.endpoint);
         Memory &mem = connection->memory();
         const bool live = connection->liveReads();
+        connection->core().setEntry(config.entry);
 
         if (!live)
             connection->core().halt();

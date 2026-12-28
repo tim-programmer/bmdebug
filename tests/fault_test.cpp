@@ -1,5 +1,6 @@
 // All kinds of faults, in the real window against the board:
 // fault_test FAULTS_ELF SCREENSHOT_DIR [gdb|plain]. Loads the program (poc/faults) into RAM itself.
+#include "probe/flash.h"
 #include "app/debugger.h"
 #include "app/main_window.h"
 #include "app/variable_panel.h"
@@ -60,6 +61,7 @@ static void load(const char *path, const Program &p, int fault, const Options &o
                 throw std::runtime_error("not a program for RAM");
             m.writeBytes(s.p_paddr, {reinterpret_cast<const uint8_t *>(elf.constData()) + s.p_offset, s.p_filesz});
         }
+    probe::clearInterrupts(m);
     m.write32(0xE000ED08, segments[0].p_paddr);
     core.writeRegister(16, 0x01000000);
     core.writeRegister(15, header->e_entry & ~1u);

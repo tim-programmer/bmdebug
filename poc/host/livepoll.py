@@ -49,6 +49,14 @@ def load_and_run(target, core, segments, entry):
         core.write_memory_block8(addr, data)
         if bytes(core.read_memory_block8(addr, len(data))) != data:
             sys.exit(f"SRAM verify failed at {addr:#x}")
+    # The program in flash may have run until the core halted, even in an interrupt. Clear all
+    # that, or the new program would never get an interrupt of its own.
+    core.write32(0xE000E010, 0)
+    for i in range(8):
+        core.write32(0xE000E180 + 4 * i, 0xFFFFFFFF)
+        core.write32(0xE000E280 + 4 * i, 0xFFFFFFFF)
+    core.write32(0xE000ED04, 1 << 25 | 1 << 27)
+    core.write32(0xE000ED0C, 0x05FA0002)
     base = segments[0][0]
     core.write32(VTOR, base)
     core.write_core_register("msplim_s", 0)

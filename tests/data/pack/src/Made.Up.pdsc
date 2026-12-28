@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<package schemaVersion="1.7.7"><vendor>Made</vendor><name>Up</name>
+ <devices>
+  <family Dfamily="Up" Dvendor="Made:999">
+   <processor Dcore="Cortex-M4"/>
+   <subFamily DsubFamily="Up1">
+    <memory name="SRAM" start="0x20000000" size="0x8000" access="rwx" default="1"/>
+    <device Dname="UP100">
+     <algorithm name="flash\routines.FLM" start="0x08000000" size="0x20000" RAMstart="0x20000000" RAMsize="0x800" default="1"/>
+     <algorithm name="flash/missing.FLM" start="0x1FFF0000" size="0x100" RAMstart="0x20000000" RAMsize="0x800" default="0"/>
+    </device>
+    <device Dname="UP200">
+     <variant Dvariant="UP200A"/><variant Dvariant="UP200B"/>
+     <algorithm name="flash/routines.FLM" start="0x08000000" size="0x10000"/>
+    </device>
+    <device Dname="UP300"/>
+   </subFamily>
+  </family>
+ </devices>
+</package>

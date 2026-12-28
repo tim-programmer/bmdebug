@@ -1,0 +1,477 @@
+#include "probe/flash.h"
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cstdio>
+#include <cstring>
+#include <elf.h>
+#include <fstream>
+#include <iterator>
+#include <map>
+#include <optional>
+#include <stdexcept>
+#include <thread>
+
+namespace probe {
+namespace {
+
+using Clock = std::chrono::steady_clock;
+constexpr uint32_t VTOR = 0xE000ED08, AIRCR = 0xE000ED0C, ICSR = 0xE000ED04, SYST_CSR = 0xE000E010, NVIC_ICER = 0xE000E180,
+                   NVIC_ICPR = 0xE000E280;
+
+
+std::string hex(uint32_t v)
+{
+    char text[12];
+    std::snprintf(text, sizeof text, "0x%08x", v);
+    return text;
+}
+
+// Bounds-checked access to a 32-bit little-endian ELF.
+class Elf {
+public:
+    explicit Elf(std::span<const uint8_t> data) : m_data(data)
+    {
+        if (data.size() < sizeof(Elf32_Ehdr) || std::memcmp(data.data(), ELFMAG, SELFMAG) != 0 || data[EI_CLASS] != ELFCLASS32 ||
+            data[EI_DATA] != ELFDATA2LSB)
+            throw std::runtime_error("not a 32-bit ARM ELF");
+        header = get<Elf32_Ehdr>(0);
+        if (header.e_machine != EM_ARM)
+            throw std::runtime_error("not a 32-bit ARM ELF");
+    }
+    template <typename T> T get(size_t offset) const
+    {
+        T t;
+        std::memcpy(&t, part(offset, sizeof t).data(), sizeof t);
+        return t;
+    }
+    std::span<const uint8_t> part(size_t offset, size_t size) const
+    {
+        if (offset > m_data.size() || size > m_data.size() - offset)
+            throw std::runtime_error("the ELF is damaged");
+        return m_data.subspan(offset, size);
+    }
+    std::vector<Elf32_Phdr> loads() const
+    {
+        std::vector<Elf32_Phdr> list;
+        for (size_t i = 0; i < header.e_phnum; i++)
+            if (const auto p = get<Elf32_Phdr>(header.e_phoff + i * sizeof(Elf32_Phdr)); p.p_type == PT_LOAD)
+                list.push_back(p);
+        return list;
+    }
+    std::vector<Elf32_Shdr> sections() const
+    {
+        std::vector<Elf32_Shdr> list;
+        for (size_t i = 0; i < header.e_shnum; i++)
+            list.push_back(get<Elf32_Shdr>(header.e_shoff + i * sizeof(Elf32_Shdr)));
+        return list;
+    }
+    std::string text(size_t offset) const
+    {
+        std::string s;
+        for (char c; (c = char(get<uint8_t>(offset))) != 0; offset++)
+            s += c;
+        return s;
+    }
+    std::map<std::string, uint32_t> functions() const
+    {
+        std::map<std::string, uint32_t> found;
+        const auto all = sections();
+        for (const auto &s : all)
+            if (s.sh_type == SHT_SYMTAB && s.sh_link < all.size())
+                for (uint32_t at = 0; at + sizeof(Elf32_Sym) <= s.sh_size; at += sizeof(Elf32_Sym)) {
+                    const auto sym = get<Elf32_Sym>(s.sh_offset + at);
+                    const int type = ELF32_ST_TYPE(sym.st_info);
+                    if (sym.st_name && sym.st_shndx != SHN_UNDEF && (type == STT_FUNC || type == STT_NOTYPE || type == STT_OBJECT))
+                        found.emplace(text(all[s.sh_link].sh_offset + sym.st_name), sym.st_value);
+                }
+        return found;
+    }
+    Elf32_Ehdr header;
+
+private:
+    std::span<const uint8_t> m_data;
+};
+
+// The descriptor of an FLM, up to its list of sectors.
+struct __attribute__((packed)) Device {
+    uint16_t version;
+    char name[128];
+    uint16_t type;
+    uint32_t start, size, pageSize, reserved;
+    uint8_t empty, padding[3];
+    uint32_t programMs, eraseMs;
+};
+static_assert(sizeof(Device) == 160);
+
+// One algorithm in the target's RAM.
+class Routines {
+public:
+    Routines(Memory &m, RunControl &c, const FlashAlgorithm &a) : m_memory(m), m_core(c), m_a(a)
+    {
+        // A bkpt to return to, the code, the stack, and a page of data.
+        const uint32_t code = a.ramStart + 8, stackEnd = (code + uint32_t(a.code.size()) + 1024 + 7) & ~7u;
+        m_code = code;
+        m_stack = stackEnd;
+        m_buffer = stackEnd;
+        if (uint64_t(m_buffer) + a.pageSize > uint64_t(a.ramStart) + a.ramSize)
+            throw std::runtime_error("the flash routines for " + a.name + " do not fit in the RAM set aside for them");
+        Bytes blob = {0x00, 0xBE, 0x00, 0xBE, 0x00, 0xBE, 0x00, 0xBE};
+        blob.insert(blob.end(), a.code.begin(), a.code.end());
+        blob.resize((blob.size() + 3) & ~size_t(3));
+        m_memory.writeBytes(a.ramStart, blob);
+        if (m_memory.readBytes(a.ramStart, uint32_t(blob.size())) != blob)
+            throw std::runtime_error("the RAM at " + hex(a.ramStart) + " does not hold what was written to it");
+    }
+
+    void init(uint32_t why) { call("prepare", m_a.init, {m_a.start, 0, why}, 2000); }
+    void uninit(uint32_t why)
+    {
+        if (m_a.uninit != ~0u)
+            call("finish", m_a.uninit, {why, 0, 0}, 2000);
+    }
+    void erase(uint32_t address) { call("erase", m_a.eraseSector, {address, 0, 0}, 2 * m_a.eraseMs + 1000, address); }
+    void program(uint32_t address, std::span<const uint8_t> page)
+    {
+        m_memory.writeBytes(m_buffer, page);
+        call("write", m_a.programPage, {address, uint32_t(page.size()), m_buffer}, 2 * m_a.programMs + 1000, address);
+    }
+
+private:
+    void call(const char *what, uint32_t function, std::array<uint32_t, 3> arguments, uint32_t timeoutMs, std::optional<uint32_t> where = {})
+    {
+        const std::string failed = std::string("could not ") + what + " the flash" + (where ? " at " + hex(*where) : std::string());
+        for (uint8_t i = 0; i < 3; i++)
+            m_core.writeRegister(i, arguments[i]);
+        if (!m_ready) {
+            m_core.writeRegister(3, 0);
+            m_core.writeRegister(20, 1); // main stack, privileged, no interrupts
+            // Routines leave these as they found them.
+            m_core.writeRegister(9, m_code + m_a.staticBase);
+            m_core.writeRegister(13, m_stack);
+            m_core.writeRegister(16, 0x01000000);
+            m_ready = true;
+        }
+        m_core.writeRegister(14, m_a.ramStart | 1);
+        m_core.writeRegister(15, (m_code + function) & ~1u);
+        m_core.resume();
+        const auto end = Clock::now() + std::chrono::milliseconds(timeoutMs);
+        while (m_core.state() != RunControl::State::Halted)
+            if (Clock::now() > end) {
+                m_core.halt();
+                throw std::runtime_error(failed + ": it takes too long");
+            }
+        const uint32_t pc = m_core.readRegister(15);
+        if (pc < m_a.ramStart || pc >= m_a.ramStart + 8)
+            throw std::runtime_error(failed + ": the routine crashed at " + hex(pc));
+        if (const uint32_t error = m_core.readRegister(0))
+            throw std::runtime_error(failed + ": error " + std::to_string(error) + ". It may be protected");
+    }
+
+    Memory &m_memory;
+    RunControl &m_core;
+    const FlashAlgorithm &m_a;
+    uint32_t m_code, m_stack, m_buffer;
+    bool m_ready = false;
+};
+
+struct Sector {
+    uint32_t address, size;
+    Bytes now, wanted;
+    bool readable = true;
+};
+
+Sector sectorAt(const FlashAlgorithm &a, uint32_t address)
+{
+    const uint32_t offset = address - a.start;
+    const FlashAlgorithm::Sectors *in = &a.sectors.front();
+    for (const auto &s : a.sectors)
+        if (s.offset <= offset)
+            in = &s;
+    return {a.start + in->offset + (offset - in->offset) / in->size * in->size, in->size, {}, {}, true};
+}
+
+void check(ProgramProgress &p)
+{
+    if (p.cancel)
+        throw std::runtime_error("cancelled. The program in flash is not complete");
+}
+
+void begin(ProgramProgress &p, ProgramProgress::Step step, size_t total)
+{
+    p.done = 0;
+    p.total = uint32_t(total);
+    p.step = step;
+}
+
+bool isRam(uint32_t a) { return a >= 0x20000000 && a < 0x40000000; }
+
+} // namespace
+
+FlashAlgorithm readFlashAlgorithm(std::span<const uint8_t> flm)
+{
+    const Elf elf(flm);
+    FlashAlgorithm a;
+    const auto functions = elf.functions();
+    const auto need = [&](const char *name) {
+        const auto it = functions.find(name);
+        if (it == functions.end())
+            throw std::runtime_error(std::string("the flash routines have no ") + name);
+        return it->second & ~1u;
+    };
+    const auto all = elf.sections();
+    if (elf.header.e_shstrndx >= all.size())
+        throw std::runtime_error("the ELF is damaged");
+    const uint32_t names = all[elf.header.e_shstrndx].sh_offset;
+    std::optional<uint32_t> data;
+    uint32_t descriptor = ~0u, end = 0;
+    for (const auto &s : all) {
+        const std::string name = elf.text(names + s.sh_name);
+        if (name == "DevDscr") {
+            descriptor = s.sh_offset;
+            continue;
+        }
+        if (!(s.sh_flags & SHF_ALLOC) || s.sh_size == 0)
+            continue;
+        if (name == "PrgData" && !data)
+            data = s.sh_addr;
+        end = std::max(end, s.sh_addr + s.sh_size);
+        if (end > 1 << 20)
+            throw std::runtime_error("the flash routines are too large");
+        a.code.resize(std::max<size_t>(a.code.size(), end));
+        if (s.sh_type != SHT_NOBITS) {
+            const auto bytes = elf.part(s.sh_offset, s.sh_size);
+            std::copy(bytes.begin(), bytes.end(), a.code.begin() + s.sh_addr);
+        }
+    }
+    if (descriptor == ~0u || a.code.empty())
+        throw std::runtime_error("these are no flash routines");
+    a.staticBase = data.value_or(end);
+    a.init = need("Init");
+    a.uninit = functions.contains("UnInit") ? need("UnInit") : ~0u;
+    a.eraseSector = need("EraseSector");
+    a.programPage = need("ProgramPage");
+
+    const auto d = elf.get<Device>(descriptor);
+    a.name.assign(d.name, strnlen(d.name, sizeof d.name));
+    a.start = d.start;
+    a.size = d.size;
+    a.pageSize = d.pageSize;
+    a.programMs = d.programMs;
+    a.eraseMs = d.eraseMs;
+    a.empty = d.empty;
+    for (size_t at = descriptor + sizeof(Device); a.sectors.size() < 512; at += 8) {
+        const uint32_t size = elf.get<uint32_t>(at), offset = elf.get<uint32_t>(at + 4);
+        if (size == ~0u)
+            break;
+        if (size == 0 || size > 1 << 28 || (a.sectors.empty() ? offset != 0 : offset <= a.sectors.back().offset))
+            throw std::runtime_error("the flash routines have a strange list of sectors");
+        a.sectors.push_back({offset, size});
+    }
+    if (a.sectors.empty() || a.pageSize == 0 || a.pageSize > 1 << 20)
+        throw std::runtime_error("the flash routines do not describe the flash");
+    return a;
+}
+
+ProgramImage readImage(const std::string &path)
+{
+    std::ifstream file(path, std::ios::binary);
+    const Bytes data((std::istreambuf_iterator<char>(file)), {});
+    const Elf elf(data);
+    ProgramImage image;
+    image.entry = elf.header.e_entry & ~1u;
+    // By section where possible: linkers may put the ELF's own headers in a segment.
+    for (const auto &p : elf.loads()) {
+        if (p.p_filesz == 0)
+            continue;
+        uint32_t from = p.p_offset, to = p.p_offset + p.p_filesz;
+        uint32_t first = to, last = from;
+        for (const auto &s : elf.sections())
+            if ((s.sh_flags & SHF_ALLOC) && s.sh_type != SHT_NOBITS && s.sh_size && s.sh_offset >= from && s.sh_offset + s.sh_size <= to) {
+                first = std::min(first, s.sh_offset);
+                last = std::max(last, s.sh_offset + s.sh_size);
+            }
+        if (first < last)
+            from = first, to = last;
+        const auto bytes = elf.part(from, to - from);
+        image.segments.push_back({p.p_paddr + (from - p.p_offset), Bytes(bytes.begin(), bytes.end())});
+    }
+    std::sort(image.segments.begin(), image.segments.end(), [](const auto &a, const auto &b) { return a.address < b.address; });
+    if (image.segments.empty())
+        throw std::runtime_error("there is nothing to load in this ELF");
+    const auto functions = elf.functions();
+    if (const auto it = functions.find("main"); it != functions.end())
+        image.main = it->second & ~1u;
+    return image;
+}
+
+void clearInterrupts(Memory &memory)
+{
+    memory.write32(SYST_CSR, 0);
+    for (uint32_t i = 0; i < 8; i++) {
+        memory.write32(NVIC_ICER + 4 * i, ~0u);
+        memory.write32(NVIC_ICPR + 4 * i, ~0u);
+    }
+    memory.write32(ICSR, 1u << 25 | 1u << 27); // SysTick and PendSV are not pending
+    memory.write32(AIRCR, 0x05FA0002);         // no exception is active; only works while halted
+}
+
+ProgramResult programTarget(Memory &memory, RunControl &core, std::span<const FlashAlgorithm> algorithms, const ProgramImage &image,
+                            AfterProgram after, ProgramProgress &progress)
+{
+    using Step = ProgramProgress::Step;
+    ProgramResult result;
+    // Sort out where everything goes before touching anything.
+    struct Region {
+        const FlashAlgorithm *algorithm;
+        std::map<uint32_t, Sector> sectors;
+    };
+    std::vector<Region> regions;
+    for (const auto &a : algorithms)
+        regions.push_back({&a, {}});
+    std::vector<const Segment *> ram;
+    for (const Segment &s : image.segments) {
+        result.bytes += uint32_t(s.data.size());
+        const uint32_t last = s.address + uint32_t(s.data.size()) - 1;
+        const auto r = std::find_if(regions.begin(), regions.end(), [&](const Region &x) {
+            return s.address >= x.algorithm->start && last - x.algorithm->start < x.algorithm->size && last >= s.address;
+        });
+        if (r == regions.end()) {
+            if (!isRam(s.address) || !isRam(last))
+                throw std::runtime_error("the program has " + std::to_string(s.data.size()) + " bytes at " + hex(s.address) +
+                                         ", where this chip has no flash that could be programmed");
+            ram.push_back(&s);
+            continue;
+        }
+        for (uint64_t at = s.address; at <= last;) {
+            Sector sector = sectorAt(*r->algorithm, uint32_t(at));
+            at = uint64_t(sector.address) + sector.size;
+            r->sectors.emplace(sector.address, std::move(sector));
+        }
+    }
+
+    // Halt before the old program changes clocks and such, as the routines expect a fresh chip.
+    core.halt();
+    const uint32_t vectors = image.segments.front().address;
+    core.setEntry(0);
+    if (ram.size() < image.segments.size()) {
+        try {
+            if (const uint32_t old = memory.read32(vectors + 4); (old & 1) && old != ~0u)
+                core.setEntry(old);
+        } catch (const std::exception &) {
+            memory.clearErrors();
+        }
+    }
+    core.reset(true);
+    core.catchFaults(true);
+
+    size_t total = 0;
+    for (const Region &r : regions)
+        for (const auto &[address, s] : r.sectors)
+            total += s.size;
+    begin(progress, Step::Compare, total);
+    for (Region &r : regions)
+        for (auto &[address, s] : r.sectors) {
+            check(progress);
+            try {
+                s.now = memory.readBytes(address, s.size);
+            } catch (const std::exception &) { // some flash cannot be read while it is erased
+                memory.clearErrors();
+                memory.read32(0xE000ED00); // throws if it is the connection that failed
+                s.now.assign(s.size, r.algorithm->empty);
+                s.readable = false;
+            }
+            s.wanted = s.now;
+            progress.done += s.size;
+        }
+    for (const Segment &segment : image.segments)
+        for (Region &r : regions)
+            for (auto &[address, s] : r.sectors) {
+                const uint64_t from = std::max(segment.address, address),
+                               to = std::min(uint64_t(segment.address) + segment.data.size(), uint64_t(address) + s.size);
+                if (from < to)
+                    std::copy_n(segment.data.begin() + ptrdiff_t(from - segment.address), to - from, s.wanted.begin() + ptrdiff_t(from - address));
+            }
+
+    for (Region &r : regions) {
+        std::vector<Sector *> changed;
+        result.sectors += uint32_t(r.sectors.size());
+        for (auto &[address, s] : r.sectors)
+            if (!s.readable || s.now != s.wanted)
+                changed.push_back(&s);
+        if (changed.empty())
+            continue;
+        result.written += uint32_t(changed.size());
+        size_t bytes = 0;
+        for (const Sector *s : changed)
+            bytes += s->size;
+        const FlashAlgorithm &a = *r.algorithm;
+        Routines flash(memory, core, a);
+        begin(progress, Step::Erase, bytes);
+        flash.init(1);
+        for (const Sector *s : changed) {
+            check(progress);
+            flash.erase(s->address);
+            progress.done += s->size;
+        }
+        flash.uninit(1);
+        begin(progress, Step::Program, bytes);
+        flash.init(2);
+        for (const Sector *s : changed)
+            for (uint32_t at = 0; at < s->size; at += a.pageSize) {
+                check(progress);
+                const auto page = std::span(s->wanted).subspan(at, std::min(a.pageSize, s->size - at));
+                if (std::any_of(page.begin(), page.end(), [&](uint8_t b) { return b != a.empty; }))
+                    flash.program(s->address + at, page);
+                progress.done += uint32_t(page.size());
+            }
+        flash.uninit(2);
+    }
+    core.setEntry(image.entry);
+    if (result.written > 0) // leave nothing behind of the routines
+        core.reset(true);
+    for (const Segment *s : ram)
+        memory.writeBytes(s->address, s->data);
+
+    begin(progress, Step::Verify, result.bytes);
+    for (const Segment &s : image.segments)
+        for (size_t at = 0; at < s.data.size(); at += 8192) {
+            const size_t n = std::min<size_t>(8192, s.data.size() - at);
+            const auto read = memory.readBytes(s.address + uint32_t(at), uint32_t(n));
+            const auto [is, wanted] = std::mismatch(read.begin(), read.end(), s.data.begin() + ptrdiff_t(at));
+            if (is != read.end())
+                throw std::runtime_error("the memory at " + hex(s.address + uint32_t(at) + uint32_t(is - read.begin())) +
+                                         " does not hold what was written to it");
+            progress.done += uint32_t(n);
+        }
+
+    core.catchFaults(false);
+    if (ram.size() == image.segments.size()) { // nothing would start it after a reset
+        clearInterrupts(memory);
+        memory.write32(VTOR, vectors);
+        core.writeRegister(13, memory.read32(vectors));
+        core.writeRegister(20, 0);
+        core.writeRegister(16, 0x01000000);
+        core.writeRegister(15, image.entry);
+    }
+    const uint32_t stop = image.main ? image.main : image.entry;
+    if (after == AfterProgram::Run) {
+        core.resume();
+        return result;
+    }
+    if (core.readRegister(15) == stop)
+        return result;
+    core.setBreakpoint(stop);
+    core.resume();
+    const auto end = Clock::now() + std::chrono::seconds(3);
+    while (core.state() != RunControl::State::Halted && Clock::now() < end)
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    const bool there = core.state() == RunControl::State::Halted;
+    core.clearBreakpoint(stop);
+    if (!there)
+        throw std::runtime_error("the program is loaded and runs, but did not get to main within 3 seconds");
+    return result;
+}
+
+} // namespace probe

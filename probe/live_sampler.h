@@ -26,6 +26,7 @@ public:
         // Compared with target memory once connected; leave `code` empty to skip.
         uint32_t codeAddress = 0;
         std::vector<uint32_t> code;
+        uint32_t entry = 0; // see RunControl::setEntry()
     };
 
     enum class State { Stopped, Connecting, Running, Failed };
@@ -77,6 +78,9 @@ public:
     void call(std::function<void(Memory &, RunControl &)> f) { post(std::move(f)).get(); }
     // The same without waiting.
     std::future<void> post(std::function<void(Memory &, RunControl &)> f);
+
+    // The target now holds this program, so Status::programMismatch no longer applies.
+    void programLoaded();
 
     // Reads words for display in between samples. They are only read while connected.
     Watcher &watcher() { return m_watcher; }

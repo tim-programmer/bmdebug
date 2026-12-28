@@ -21,7 +21,7 @@ Feasibility stage. Milestone steps 1-2 and the MCU-Link baseline are done: see
 A C++ probe library (`probe/`), a command-line sampler (`tools/`) and a first Qt 6
 window with live plots and an FFT view (`app/`) also work: see `README.md`.
 Run control, a source view (driven by a hidden GDB), a built-in GDB server, and connections through a J-Link (untested for lack of
-one) or an external GDB server work too, as do a breakpoints window, explained faults and a table of FreeRTOS tasks: see
+one) or an external GDB server work too, as do a breakpoints window, explained faults, a table of FreeRTOS tasks and programming flash through CMSIS packs: see
 `docs/debugging.md` and `README.md`.
 Block capture works through our own format and SEGGER RTT: see `docs/block-capture.md`. The Pico probe work (the
 rest of step 3, and step 4) is on hold as of 2026-12-28. Items marked PROPOSED came out of planning and are not final: confirm before building on them.
@@ -51,7 +51,7 @@ EndeavourOS (Arch), KDE Plasma on Wayland, 31 GiB RAM. The root disk is 98% full
 
 - The PoC uses pyOCD 0.46.1 from PyPI in `poc/.venv`, target `mcxn947vdf`, with the
   cached MCXN947_DFP 26.09.00 pack. Attach, reset-and-halt and SRAM loading work;
-  flashing is untested here. The core is on 12 MHz after a pyOCD reset-and-halt.
+  flashing with pyOCD is untested here (the app does its own). The core is on 12 MHz after a pyOCD reset-and-halt.
 - pyOCD is also in the AUR as `python-pyocd`. The target comes from a CMSIS pack:
   `pyocd pack update`, `pyocd pack find mcxn947`, `pyocd pack install mcxn947`.
 - If flashing or reset fails, suspect the pack. One user traced a flashing

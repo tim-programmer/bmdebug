@@ -1,0 +1,20 @@
+// Finds chips and their flash routines in CMSIS packs.
+#pragma once
+#include "probe/flash.h"
+
+#include <QString>
+#include <QStringList>
+#include <vector>
+
+struct Chip {
+    QString name, vendor;
+    QString pack; // a .pack file, or the folder of an unpacked one
+    bool operator==(const Chip &) const = default;
+};
+
+// The packs of pyOCD and of Arm's tools, and `extra` files. Of several versions of a pack, only
+// the newest.
+QStringList findPacks(const QStringList &extra = {});
+std::vector<Chip> chipsIn(const QString &pack); // throws
+// Throws if there are none that work.
+std::vector<probe::FlashAlgorithm> flashAlgorithms(const Chip &chip);

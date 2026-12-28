@@ -21,8 +21,11 @@ public:
     virtual void halt() = 0;
     virtual void resume() = 0;
     virtual void step() = 0; // one instruction
-    // With `stop`, halts at the first instruction, which may be in a boot ROM.
+    // With `stop`, halts at the first instruction, which may be in a boot ROM. See setEntry().
     virtual void reset(bool stop) = 0;
+    // The first instruction of the program. Some boot ROMs shut the debugger out, and then
+    // reset() can only stop there if it knows where that is. 0 if unknown.
+    void setEntry(uint32_t address) { m_entry = address & ~1u; }
     unsigned resets() const { return m_resets; } // how often reset() was used
 
     // Numbered as in the core's DCRSR: 0-15, 16 xPSR, 17 MSP, 18 PSP, 20 CONTROL to
@@ -55,6 +58,7 @@ public:
     virtual uint32_t haltFlagAddress() const { return 0; }
 
 protected:
+    uint32_t m_entry = 0;
     unsigned m_resets = 0;
 };
 

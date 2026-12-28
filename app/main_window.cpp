@@ -4,6 +4,7 @@
 #include "app/plot_widget.h"
 #include "app/spectrum_widget.h"
 #include "app/variable_model.h"
+#include "app/chip_dialog.h"
 #include "app/task_load.h"
 #include "app/task_panel.h"
 #include "app/variable_panel.h"
@@ -202,6 +203,26 @@ MainWindow::MainWindow()
     exportButton->setMenu(exportMenu);
     bar->addWidget(exportButton);
     bar->addSeparator();
+    m_programAction = new QAction(this);
+    m_programAction->setShortcut(Qt::CTRL | Qt::Key_P);
+    connect(m_programAction, &QAction::triggered, this, &MainWindow::program);
+    auto *programButton = new QToolButton;
+    programButton->setDefaultAction(m_programAction);
+    programButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    programButton->setPopupMode(QToolButton::MenuButtonPopup);
+    auto *programMenu = new QMenu(programButton);
+    m_stopAtMain = programMenu->addAction(tr("Stop at main afterwards"));
+    m_stopAtMain->setCheckable(true);
+    m_stopAtMain->setChecked(QSettings().value(QStringLiteral("stopAtMain"), false).toBool());
+    connect(m_stopAtMain, &QAction::toggled, this, [](bool on) { QSettings().setValue(QStringLiteral("stopAtMain"), on); });
+    m_chipAction = programMenu->addAction(QString(), this, [this] { askChip(); });
+    connect(programMenu, &QMenu::aboutToShow, this, [this] {
+        const auto c = chip();
+        m_chipAction->setText(c ? tr("Chip: %1…").arg(c->name) : tr("Chip…"));
+    });
+    programButton->setMenu(programMenu);
+    bar->addWidget(programButton);
+    addAction(m_programAction);
     m_run = bar->addAction(QString());
     m_run->setShortcut(Qt::Key_F5);
     connect(m_run, &QAction::triggered, this, [this] {
@@ -311,7 +332,7 @@ MainWindow::MainWindow()
     m_toggleBreak->setShortcut(Qt::Key_F9);
     addAction(m_toggleBreak);
     connect(m_toggleBreak, &QAction::triggered, m_debugger, &Debugger::toggleBreakpointAtCursor);
-    auto *resetButton = new QToolButton;
+    auto *resetButton = m_resetButton = new QToolButton;
     resetButton->setText(tr("Reset"));
     resetButton->setIcon(QIcon::fromTheme(QStringLiteral("view-refresh"), style()->standardIcon(QStyle::SP_BrowserReload)));
     resetButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
@@ -319,6 +340,7 @@ MainWindow::MainWindow()
     auto *resetMenu = new QMenu(resetButton);
     m_reset = resetMenu->addAction(tr("Reset and run"), this, [this] { resetTarget(false); });
     m_resetHalt = resetMenu->addAction(tr("Reset and halt"), this, [this] { resetTarget(true); });
+    m_resetHalt->setObjectName(QStringLiteral("resetHalt"));
     resetButton->setMenu(resetMenu);
     debug->addWidget(resetButton);
     debug->addSeparator();
@@ -427,6 +449,12 @@ bool MainWindow::openElf(const QString &path, bool quiet)
         if (const auto kernel = probe::rtosInSymbols(path.toStdString()); !kernel.empty())
             statusBar()->showMessage(tr("Compile the source files of %1 with -g to see its tasks.").arg(QString::fromStdString(kernel)), 15000);
     m_elfPath = QFileInfo(path).absoluteFilePath();
+    m_elfTime = QFileInfo(path).lastModified();
+    m_entry = 0;
+    try {
+        m_entry = probe::readImage(path.toStdString()).entry;
+    } catch (const std::exception &) { // nothing to load, but there may be variables to see
+    }
     m_lines = std::make_unique<probe::SourceLines>(path.toStdString());
     m_placePc = 1;
     m_selected.clear();
@@ -854,6 +882,7 @@ void MainWindow::start()
     }
     config.codeAddress = m_program.codeAddress;
     config.code = m_program.code;
+    config.entry = m_entry;
     m_history.clear();
     m_taskHistory.clear();
     m_streamHistory.clear();
@@ -1048,6 +1077,8 @@ QString MainWindow::haltText(const probe::LiveSampler::Status &status)
 
 void MainWindow::stop()
 {
+    if (m_programming) // the sampler waits for it to end
+        m_programming->progress.cancel = true;
     // Ending the server removes the breakpoints from the chip and lets the core run.
     m_ownGdb.reset();
     m_debugger->gdb().disconnected();
@@ -1087,9 +1118,10 @@ void MainWindow::tick()
         m_ownGdb.reset();
         m_debugger->gdb().disconnected();
     }
+    checkProgramming();
     // The source debugger connects by itself only if there is something for it to show or do.
     const bool halted = status.core == probe::RunControl::State::Halted;
-    if (status.state == State::Running && !m_attachTried && !(m_gdb && m_gdb->connected()) &&
+    if (status.state == State::Running && !m_programming && !m_attachTried && !(m_gdb && m_gdb->connected()) &&
         m_debugger->gdb().state() == GdbSession::State::Offline && (halted || m_debugger->hasBreakpoints()))
         attachDebugger(!halted);
     if (!m_plot->paused())
@@ -1101,8 +1133,134 @@ void MainWindow::tick()
     showStatus(status);
 }
 
+std::optional<Chip> MainWindow::chip() const
+{
+    const QSettings settings;
+    const auto all = settings.value(QStringLiteral("chips")).toMap();
+    const QStringList c = all.value(m_elfPath, settings.value(QStringLiteral("lastChip"))).toStringList();
+    return c.size() == 3 && QFileInfo::exists(c[2]) ? std::optional(Chip{c[0], c[1], c[2]}) : std::nullopt;
+}
+
+void MainWindow::setChip(const Chip &chip)
+{
+    QSettings settings;
+    const QStringList value{chip.name, chip.vendor, chip.pack};
+    auto all = settings.value(QStringLiteral("chips")).toMap();
+    all[m_elfPath] = value;
+    settings.setValue(QStringLiteral("chips"), all);
+    settings.setValue(QStringLiteral("lastChip"), value);
+}
+
+void MainWindow::setStopAtMain(bool on) { m_stopAtMain->setChecked(on); }
+
+std::optional<Chip> MainWindow::askChip()
+{
+    const auto old = chip();
+    ChipDialog dialog(old ? old->name : QString(), this);
+    if (dialog.exec() != QDialog::Accepted || !dialog.chip())
+        return std::nullopt;
+    setChip(*dialog.chip());
+    return dialog.chip();
+}
+
+void MainWindow::program()
+{
+    if (m_programming) {
+        m_programming->progress.cancel = true;
+        return;
+    }
+    if (m_elfPath.isEmpty()) {
+        statusBar()->showMessage(tr("Open the firmware's ELF first."), 5000);
+        return;
+    }
+    if (probe::Endpoint::Kind(m_kind->currentData().toInt()) == probe::Endpoint::Kind::GdbServer) {
+        statusBar()->showMessage(tr("Programming needs a direct connection to the probe, not through a GDB server."), 8000);
+        return;
+    }
+    if (m_gdb && m_gdb->connected()) {
+        statusBar()->showMessage(tr("Another GDB is connected through Serve GDB. Disconnect it first."), 8000);
+        return;
+    }
+    // It may have been built again since.
+    if (QFileInfo(m_elfPath).lastModified() != m_elfTime && !openElf(m_elfPath))
+        return;
+    m_programError.clear();
+    auto p = std::make_shared<Programming>();
+    try {
+        p->image = probe::readImage(m_elfPath.toStdString());
+        const auto inRam = [](const probe::Segment &s) { return s.address >= 0x20000000 && s.address < 0x40000000; };
+        if (!std::all_of(p->image.segments.begin(), p->image.segments.end(), inRam)) {
+            // Another program is probably for the same chip, but that is worth a question.
+            const bool known = QSettings().value(QStringLiteral("chips")).toMap().contains(m_elfPath) && chip();
+            const auto c = known ? chip() : askChip();
+            if (!c)
+                return;
+            p->algorithms = flashAlgorithms(*c);
+        }
+    } catch (const std::exception &e) {
+        m_programError = QString::fromLocal8Bit(e.what());
+        statusBar()->showMessage(tr("Cannot program: %1").arg(m_programError), 15000);
+        return;
+    }
+    p->after = m_stopAtMain->isChecked() ? probe::AfterProgram::StopAtMain : probe::AfterProgram::Run;
+    if (m_sampler.status().state != State::Running)
+        start();
+    statusBar()->clearMessage(); // it would hide the progress
+    m_programming = std::move(p);
+    tick(); // it begins once there is a connection
+}
+
+void MainWindow::beginProgramming()
+{
+    // GDB would not understand what happens to the core.
+    m_ownGdb.reset();
+    m_debugger->gdb().disconnected();
+    if (m_rtos)
+        m_rtos->clear();
+    m_programmed = m_sampler.post([p = m_programming](probe::Memory &memory, probe::RunControl &core) {
+        p->result = probe::programTarget(memory, core, p->algorithms, p->image, p->after, p->progress);
+    });
+}
+
+void MainWindow::checkProgramming()
+{
+    if (!m_programming)
+        return;
+    const auto state = m_sampler.status().state;
+    if (!m_programmed.valid()) {
+        if (state == State::Running)
+            beginProgramming();
+        else if (state != State::Connecting) { // the status says why
+            m_programError = QString::fromStdString(m_sampler.status().error);
+            m_programming.reset();
+        }
+        return;
+    }
+    if (m_programmed.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+        return;
+    const auto p = std::exchange(m_programming, {});
+    try {
+        m_programmed.get();
+        m_sampler.programLoaded();
+        statusBar()->showMessage(p->algorithms.empty() ? tr("Loaded %L1 bytes into RAM").arg(p->result.bytes)
+                                 : p->result.written ? tr("Programmed and checked %L1 bytes. %2 of %3 sectors had changed")
+                                                           .arg(p->result.bytes).arg(p->result.written).arg(p->result.sectors)
+                                                     : tr("The flash already holds this program, so nothing was written"), 10000);
+    } catch (const std::exception &e) {
+        m_programError = QString::fromLocal8Bit(e.what());
+        statusBar()->showMessage(tr("Programming failed: %1").arg(m_programError), 30000);
+    }
+    m_programmed = {};
+    m_attachTried = false;
+}
+
 void MainWindow::showStatus(const probe::LiveSampler::Status &status)
 {
+    m_programAction->setText(m_programming ? tr("Cancel") : tr("Program"));
+    m_programAction->setIcon(m_programming ? QIcon::fromTheme(QStringLiteral("process-stop"), style()->standardIcon(QStyle::SP_BrowserStop))
+                                     : QIcon::fromTheme(QStringLiteral("run-build-install"), style()->standardIcon(QStyle::SP_ArrowDown)));
+    m_programAction->setToolTip(m_programming ? tr("Stop programming. The flash is not complete then")
+                                        : tr("Write the program to the target's flash, or RAM if it is made for that, and start it (Ctrl+P)"));
     const bool active = status.state == State::Running || status.state == State::Connecting;
     m_run->setText(active ? tr("Stop") : tr("Start"));
     m_run->setToolTip(active ? tr("Disconnect from the probe (F5)")
@@ -1128,6 +1286,7 @@ void MainWindow::showStatus(const probe::LiveSampler::Status &status)
     m_toggleBreak->setEnabled(session != GdbSession::State::Off);
     m_reset->setEnabled(running && !gdb && !connecting);
     m_resetHalt->setEnabled(running && !gdb && !connecting);
+    m_resetButton->setEnabled(running && !gdb && !connecting && !m_programming);
     m_serve->setEnabled(!connecting && !m_debugger->gdb().attached());
     const auto holds = [](const History &h) { return !h.empty() && !h.variables().empty(); };
     const bool hasData = holds(m_history) || holds(m_streamHistory);
@@ -1152,12 +1311,22 @@ void MainWindow::showStatus(const probe::LiveSampler::Status &status)
             m_state->setText(m_state->text() + QStringLiteral("  ·  ") + tr("GDB connected"));
         break;
     }
+    if (m_programming) {
+        const auto &p = m_programming->progress;
+        static const char *const steps[] = {QT_TR_NOOP("comparing"), QT_TR_NOOP("erasing"), QT_TR_NOOP("writing"), QT_TR_NOOP("checking")};
+        const uint32_t total = p.total;
+        m_state->setText(tr("Programming: %1, %2%").arg(tr(steps[int(p.step.load())])).arg(total ? int(100.0 * p.done / total) : 0));
+        for (auto *a : {m_halt, m_step, m_stepOver, m_stepInto, m_stepOut, m_toggleBreak, m_reset, m_resetHalt, m_serve, m_run})
+            a->setEnabled(false);
+    } else {
+        m_run->setEnabled(true);
+    }
     QStringList warnings;
     if (!m_elfPath.isEmpty() && !m_program.typed)
         warnings << tr("⚠ No debug info: types are guessed, so floats show as integers");
     if (!status.liveReads)
         warnings << tr("⚠ This GDB server cannot read memory while the core runs, so there are no live plots");
-    if (status.programMismatch)
+    if (status.programMismatch && !m_programming)
         warnings << tr("⚠ The target is not running this ELF, so values may be wrong");
     if (status.streamOverrun)
         warnings << tr("⚠ RTT buffer full: the firmware is probably dropping data");

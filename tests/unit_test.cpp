@@ -1,9 +1,12 @@
 #include "app/mi.h"
 #include "app/csv.h"
 #include "app/history.h"
+#include "app/packs.h"
 #include "app/path_map.h"
+#include "app/zip_file.h"
 #include "app/task_load.h"
 #include "app/spectrum.h"
+#include "probe/flash.h"
 #include "probe/rsp.h"
 #include "probe/rtos.h"
 #include "probe/saved_context.h"
@@ -15,7 +18,10 @@
 #include <QBuffer>
 #include <QElapsedTimer>
 #include <QDir>
+#include <QTemporaryDir>
 #include <QTest>
+#include <map>
+#include <set>
 #include <cmath>
 #include <cstring>
 #include <functional>
@@ -26,6 +32,111 @@
 using probe::decodeWord;
 using probe::Type;
 using probe::Variable;
+
+// A chip with flash that behaves: it can only be erased by the sector, and writing only clears
+// bits. It pretends to run the flash routines.
+struct FakeChip final : probe::Memory, probe::RunControl {
+    probe::FlashAlgorithm a;
+    std::vector<uint8_t> flash = std::vector<uint8_t>(0x20000, 0xFF), ram = std::vector<uint8_t>(0x8000);
+    std::map<uint8_t, uint32_t> r;
+    std::set<uint32_t> breakpoints;
+    std::vector<std::string> calls;
+    bool halted = false;
+    uint32_t failAt = 0, hangAt = 0; // addresses
+    uint32_t vtor = 0;
+    int resetCount = 0;
+
+    uint8_t &at(uint32_t x)
+    {
+        if (x >= a.start && x - a.start < flash.size())
+            return flash[x - a.start];
+        if (x >= 0x20000000 && x - 0x20000000 < ram.size())
+            return ram[x - 0x20000000];
+        throw std::runtime_error("no memory there");
+    }
+    std::vector<uint32_t> batch(std::span<const Op> ops) override
+    {
+        std::vector<uint32_t> words;
+        for (const Op &op : ops)
+            words.push_back(op.address >= 0xE0000000 ? 0 : at(op.address) | at(op.address + 1) << 8 | at(op.address + 2) << 16 | uint32_t(at(op.address + 3)) << 24);
+        return words;
+    }
+    void repeat(std::span<const uint32_t>, const std::function<bool(std::span<const uint32_t>)> &, bool, Errands *) override { }
+    probe::Bytes readBytes(uint32_t x, uint32_t n) override
+    {
+        probe::Bytes b;
+        for (uint32_t i = 0; i < n; i++)
+            b.push_back(at(x + i));
+        return b;
+    }
+    void writeBytes(uint32_t x, std::span<const uint8_t> data) override
+    {
+        for (const uint8_t b : data) {
+            if (x < 0x20000000)
+                throw std::runtime_error("flash cannot be written like that");
+            at(x++) = b;
+        }
+    }
+    void write32(uint32_t x, uint32_t v) override 
+    {
+        if (x < 0xE0000000)
+            throw std::runtime_error("unexpected write");
+        if (x == 0xE000ED08)
+            vtor = v;
+    }
+
+    State state() override { return halted ? State::Halted : State::Running; }
+    Reason reason(uint32_t *) override { return Reason::Request; }
+    void halt() override { halted = true; }
+    void step() override { }
+    void reset(bool stop) override { halted = stop; resetCount++; r.clear(); r[15] = 0x1000; }
+    uint32_t readRegister(uint8_t n) override { return r[n]; }
+    void writeRegister(uint8_t n, uint32_t v) override { r[n] = v; }
+    bool hasFpu() override { return false; }
+    void setBreakpoint(uint32_t x) override { breakpoints.insert(x); }
+    void clearBreakpoint(uint32_t x) override { breakpoints.erase(x); }
+    void setWatchpoint(uint32_t, uint32_t, Access) override { }
+    void clearWatchpoint(uint32_t, uint32_t, Access) override { }
+    void catchFaults(bool) override { }
+    void detach() override { }
+    void resume() override
+    {
+        halted = false;
+        const uint32_t code = a.ramStart + 8, f = r[15] - code;
+        if (r[15] < code || f >= a.code.size()) {
+            if (!breakpoints.empty()) {
+                halted = true;
+                r[15] = *breakpoints.begin();
+            }
+            return;
+        }
+        if (r[9] != code + a.staticBase || r[13] < code + a.code.size() + 256 || !std::equal(a.code.begin(), a.code.end(), ram.begin() + 8))
+            throw std::runtime_error("the routines were not set up");
+        if (hangAt && r[0] == hangAt)
+            return;
+        halted = true;
+        const uint32_t x = r[0];
+        r[15] = r[14] & ~1u;
+        r[0] = failAt && x == failAt;
+        if (r[0])
+            return;
+        if (f == a.eraseSector) {
+            const uint32_t size = x - a.start < 0x4000 ? 0x1000 : 0x4000;
+            if ((x - a.start) % size)
+                throw std::runtime_error("not a sector");
+            std::fill_n(flash.begin() + (x - a.start), size, 0xFF);
+            calls.push_back("erase");
+        } else if (f == a.programPage) {
+            if (x % a.pageSize || r[1] != a.pageSize)
+                throw std::runtime_error("not a page");
+            for (uint32_t i = 0; i < r[1]; i++)
+                flash[x - a.start + i] &= at(r[2] + i);
+            calls.push_back("program");
+        } else {
+            calls.push_back((f == a.init ? "init" : "finish") + std::to_string(f == a.init ? r[2] : x));
+        }
+    }
+};
 
 // Memory of a program with a kernel, written by path.
 struct Target {
@@ -702,6 +813,183 @@ private slots:
         QVERIFY(!readSavedRegisters(junk, junk.base));
         QVERIFY(!readSavedRegisters(junk, junk.base + 2));
         QVERIFY_THROWS_EXCEPTION(std::runtime_error, readSavedRegisters(junk, 0));
+    }
+
+    void readPacks()
+    {
+        const QString pack = TEST_DATA "/pack/Made.Up.pack";
+        const auto chips = chipsIn(pack);
+        QStringList names;
+        for (const auto &c : chips)
+            names << c.name + "/" + c.vendor;
+        QCOMPARE(names, QStringList({"UP100/Made", "UP200A/Made", "UP200B/Made", "UP300/Made"}));
+        const auto all = flashAlgorithms(chips[0]);
+        QCOMPARE(all.size(), 1u); // not the one that is no default
+        const auto &a = all[0];
+        QCOMPARE(a.name, "Made-up flash");
+        QCOMPARE(a.start, 0x08000000u);
+        QCOMPARE(a.size, 0x20000u);
+        QCOMPARE(a.pageSize, 256u);
+        QCOMPARE(a.eraseMs, 500u);
+        QCOMPARE(a.sectors.size(), 2u);
+        QVERIFY(a.sectors[1].offset == 0x4000 && a.sectors[1].size == 0x4000);
+        QCOMPARE(a.ramStart, 0x20000000u);
+        QCOMPARE(a.ramSize, 0x8000u); // all there is, rather than what the pack sets aside
+        QVERIFY(a.code.size() > a.staticBase && a.code[a.staticBase] == 7);
+        // One defined by the chip, for its variant, without RAM of its own.
+        const auto variant = flashAlgorithms(chips[1]);
+        QCOMPARE(variant[0].size, 0x10000u);
+        QCOMPARE(variant[0].ramStart, 0x20000000u);
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, flashAlgorithms(chips[3]));
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, chipsIn(TEST_DATA "/kernel.elf"));
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, chipsIn("/nowhere.pack"));
+        const probe::Bytes junk(100, 1);
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, probe::readFlashAlgorithm(junk));
+    }
+
+    void readZipFiles()
+    {
+        // Made by Python: stored, deflated, in a folder, empty, with a comment at the end.
+        const QString path = TEST_DATA "/pack/kinds.zip";
+        const ZipFile zip(path);
+        QCOMPARE(zip.names().size(), 4);
+        QCOMPARE(zip.read("stored.txt"), "stored");
+        QCOMPARE(zip.read("empty"), "");
+        QCOMPARE(zip.read("a/b/large.txt"), QByteArray("0123456789").repeated(10'000));
+        QCOMPARE(zip.read("back/slash.txt"), "slash");
+        QVERIFY(!zip.contains("large.txt"));
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, zip.read("nothing"));
+
+        // Damaged in any place, it gives an error or the right contents, never anything else.
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const QByteArray good = file.readAll();
+        QTemporaryDir temp;
+        int errors = 0;
+        const auto attempt = [&](const QByteArray &data) {
+            QFile f(temp.path() + "/bad.zip");
+            if (!f.open(QIODevice::WriteOnly) || f.write(data) != data.size())
+                return false;
+            f.close();
+            try {
+                const ZipFile bad(f.fileName());
+                for (const QString &name : bad.names())
+                    try {
+                        const QByteArray all = bad.read(name);
+                        if (zip.contains(name) && all != zip.read(name))
+                            return false;
+                    } catch (const std::runtime_error &) {
+                        errors++;
+                    }
+            } catch (const std::runtime_error &) {
+                errors++;
+            }
+            return true;
+        };
+        for (qsizetype i = 0; i < good.size(); i++) {
+            QVERIFY2(attempt(good.left(i)), qPrintable(QString::number(i)));
+            for (const int change : {0x01, 0x80, 0xFF}) {
+                QByteArray data = good;
+                data[i] = char(data[i] ^ change);
+                QVERIFY2(attempt(data), qPrintable(QString::number(i)));
+            }
+        }
+        QVERIFY(errors > good.size());
+    }
+
+    void programFlash()
+    {
+        using namespace probe;
+        FakeChip chip;
+        chip.a = flashAlgorithms(chipsIn(TEST_DATA "/pack/Made.Up.pack")[0])[0];
+        const std::vector<FlashAlgorithm> algorithms = {chip.a};
+        // Something is there already, and must stay except where the program goes.
+        for (size_t i = 0; i < chip.flash.size(); i++)
+            chip.flash[i] = uint8_t(i * 7);
+        auto expected = chip.flash;
+        ProgramImage image;
+        image.entry = 0x08000100;
+        image.main = 0x08000200;
+        const auto add = [&](uint32_t address, size_t size, uint8_t seed) {
+            Bytes b(size);
+            for (size_t i = 0; i < size; i++)
+                b[i] = uint8_t(seed + i * 3);
+            std::copy(b.begin(), b.end(), expected.begin() + (address - 0x08000000));
+            image.segments.push_back({address, b});
+        };
+        add(0x08000000, 0x1234, 1);  // two small sectors
+        add(0x08003FF0, 0x20, 5);    // over the change of sector size
+        add(0x0801FFFF, 1, 9);       // the last byte
+        ProgramProgress progress;
+        auto result = programTarget(chip, chip, algorithms, image, AfterProgram::StopAtMain, progress);
+        QVERIFY(chip.flash == expected);
+        QCOMPARE(result.bytes, 0x1234u + 0x20 + 1);
+        QCOMPARE(result.sectors, 5u);
+        QCOMPARE(result.written, 5u);
+        QCOMPARE(std::count(chip.calls.begin(), chip.calls.end(), "erase"), 5);
+        QCOMPARE(chip.calls.front(), "init1");
+        QCOMPARE(chip.calls.back(), "finish2");
+        QVERIFY(chip.halted && chip.r[15] == image.main && chip.breakpoints.empty());
+        QCOMPARE(progress.done.load(), result.bytes);
+
+        // Again: nothing to do. With one byte changed: one sector.
+        chip.calls.clear();
+        result = programTarget(chip, chip, algorithms, image, AfterProgram::Run, progress);
+        QVERIFY(chip.calls.empty() && result.written == 0 && !chip.halted);
+        image.segments[0].data[0x1100] ^= 1;
+        expected[0x1100] ^= 1;
+        result = programTarget(chip, chip, algorithms, image, AfterProgram::Run, progress);
+        QVERIFY(chip.flash == expected && result.written == 1);
+
+        const auto why = [&](const ProgramImage &i) {
+            try {
+                programTarget(chip, chip, algorithms, i, AfterProgram::Run, progress);
+            } catch (const std::exception &e) {
+                return QString(e.what());
+            }
+            return QString();
+        };
+        // Nothing is touched if part of it does not fit.
+        auto wrong = image;
+        wrong.segments.push_back({0x0801FFF0, Bytes(0x20)});
+        const auto before = chip.flash;
+        const int resets = chip.resetCount;
+        QVERIFY(why(wrong).contains("0x0801fff0"));
+        QVERIFY(chip.flash == before && chip.resetCount == resets);
+        // Errors of the routines.
+        image.segments[0].data[0] ^= 1;
+        chip.failAt = 0x08000000;
+        // Both preparing and erasing get that address, so either may be blamed.
+        QVERIFY(why(image).contains("error 1"));
+        chip.failAt = 0;
+        image.segments[1].data[0] ^= 1;
+        chip.hangAt = 0x08003000;
+        QVERIFY(why(image).contains("erase the flash at 0x08003000: it takes too long"));
+        QVERIFY(chip.halted);
+        chip.hangAt = 0;
+        progress.cancel = true;
+        QVERIFY(why(image).contains("cancelled"));
+        progress.cancel = false;
+        QCOMPARE(why(image), QString());
+        QVERIFY(std::equal(image.segments[0].data.begin(), image.segments[0].data.end(), chip.flash.begin()));
+
+        // Entirely in RAM: no flash routines needed.
+        ProgramImage ram;
+        ram.entry = 0x20001100;
+        ram.segments.push_back({0x20001000, {0x00, 0x40, 0x00, 0x20, 0x01, 0x11, 0x00, 0x20}});
+        chip.calls.clear();
+        QCOMPARE(programTarget(chip, chip, {}, ram, AfterProgram::Run, progress).sectors, 0u);
+        QVERIFY(chip.calls.empty() && chip.vtor == 0x20001000 && chip.r[13] == 0x20004000 && chip.r[15] == 0x20001100);
+        QVERIFY(programError([&] { programTarget(chip, chip, {}, image, AfterProgram::Run, progress); }).contains("no flash"));
+    }
+    static QString programError(const std::function<void()> &f)
+    {
+        try {
+            f();
+        } catch (const std::exception &e) {
+            return e.what();
+        }
+        return {};
     }
 
     void taskLoadOfGapsAndUnknowns()

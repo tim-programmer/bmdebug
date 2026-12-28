@@ -1,0 +1,67 @@
+// Puts a program on the target, using the flash routines that chip makers publish in CMSIS
+// packs (FLM files). The routines run on the target's own core.
+#pragma once
+#include "probe/memory.h"
+#include "probe/run_control.h"
+
+#include <atomic>
+#include <cstdint>
+#include <span>
+#include <string>
+#include <vector>
+
+namespace probe {
+
+struct FlashAlgorithm {
+    std::string name;
+    uint32_t start = 0, size = 0;       // what it can program
+    uint32_t ramStart = 0, ramSize = 0; // where it may run
+    Bytes code;                         // to go anywhere in RAM, including its variables
+    uint32_t staticBase = 0;            // these are offsets into it
+    uint32_t init = 0, uninit = 0, eraseSector = 0, programPage = 0;
+    uint32_t pageSize = 0, programMs = 0, eraseMs = 0;
+    uint8_t empty = 0xFF; // what erased memory reads as
+    struct Sectors {
+        uint32_t offset, size; // all sectors from here to the next entry are this large
+    };
+    std::vector<Sectors> sectors;
+};
+
+// Throws if it is not usable. The caller adds where in RAM it may run, and can correct `start`.
+FlashAlgorithm readFlashAlgorithm(std::span<const uint8_t> flm);
+
+struct Segment {
+    uint32_t address;
+    Bytes data;
+};
+struct ProgramImage {
+    std::vector<Segment> segments; // as loaded, in ascending order
+    uint32_t entry = 0;
+    uint32_t main = 0; // 0 if there is none
+};
+ProgramImage readImage(const std::string &elf); // throws
+
+struct ProgramProgress {
+    enum class Step { Compare, Erase, Program, Verify };
+    std::atomic<Step> step = Step::Compare;
+    std::atomic<uint32_t> done = 0, total = 0; // bytes, of this step
+    std::atomic<bool> cancel = false;
+};
+struct ProgramResult {
+    uint32_t bytes = 0;            // in the program
+    uint32_t sectors = 0, written = 0; // sectors that it is in, and those that had to change
+};
+
+enum class AfterProgram { Run, StopAtMain };
+
+// For starting a program in RAM on a halted core. A boot ROM can let the program in flash run
+// before the core halts, even in an interrupt, and the next one would then never get its own.
+void clearInterrupts(Memory &memory);
+
+// Resets the target, writes whatever differs, checks it all and starts the program. What else
+// is in the same sectors is kept. Parts for RAM are written there, and a program entirely in
+// RAM is started without a reset. Throws, and leaves the core halted, if anything goes wrong.
+ProgramResult programTarget(Memory &memory, RunControl &core, std::span<const FlashAlgorithm> algorithms,
+                            const ProgramImage &image, AfterProgram after, ProgramProgress &progress);
+
+} // namespace probe

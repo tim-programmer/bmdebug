@@ -10,7 +10,7 @@
 
 ## Build and run
 
-Needs CMake, a C++20 compiler, Qt 6, libusb and elfutils (libdw). J-Link support also needs
+Needs CMake, a C++20 compiler, Qt 6, libusb, zlib and elfutils (libdw). J-Link support also needs
 libjaylink, and colours in the source view need KDE's KSyntaxHighlighting. Both are left out
 if missing.
 
@@ -22,7 +22,25 @@ Tick variables, then press Start (F5). Scroll to zoom in time, drag to look back
 freeze or resume, hover for exact values. The ELF, ticked variables and SWD clock are
 remembered. Right-click a lane to stop plotting it. Up to 8 variables, and the last million samples (about a minute at 17k/s).
 
-Unless you ask for it, the window and the sampler do not reset, halt or load anything. (Most
+### Programming
+
+**Program** (Ctrl+P) writes the open ELF to the target and starts it. If the program is made for
+flash, the first time asks which chip is on the board. The way to write its flash comes from the
+chip maker's CMSIS pack: either one that pyOCD installed (`pyocd pack install mcxn947`) or a
+`.pack` file you open. The app downloads nothing.
+
+- Only sectors that differ are erased and written, and the rest of those sectors is kept. Then
+  everything is read back and compared. On the MCXN947, 267 KB took 5.6 s, and 1.4 s when it was
+  there already.
+- **Stop at main afterwards** is in the button's menu, as is changing the chip.
+- If the ELF was built again since it was opened, it is read again first.
+- Press the button again to cancel. The program in flash is then incomplete, and the core stays halted.
+- A program made for RAM is loaded there. It needs no chip or pack, and is gone after a reset.
+- It needs a probe or J-Link, not a GDB server, and no other GDB connected through Serve GDB.
+- Protection settings, option bytes and the like are not touched.
+- Tested only on the FRDM-MCXN947 with its onboard probe, in internal flash.
+
+Otherwise, the window and the sampler do not reset, halt or load anything unless you ask. (Most
 GDB servers halt the core for a moment when something connects.) They write only to switch on the core's cycle counter, which gives the sample times, and to
 move the read position of an RTT buffer if you choose one. After a board
 reset, run `livepoll.py` again (setup is in `poc/README.md`). `build/sampler --help`
@@ -156,6 +174,11 @@ programs in the board's RAM. The first loads its own, and load the PoC program a
     make -C poc/rtos FREERTOS_DIR=...     # and once more with MINIMAL=1, for build/minimal.elf
     poc/.venv/bin/python poc/host/load.py poc/rtos/build/rtos.elf
     QT_QPA_PLATFORM=offscreen build/rtos_test poc/rtos/build/rtos.elf /tmp    # add "minimal" for that one
+
+`flash_test` programs the board from the window. **It overwrites the start of the board's flash.**
+A program of over 250 KB as a fourth argument also tests cancelling:
+
+    make -C poc/firmware flash && QT_QPA_PLATFORM=offscreen build/flash_test poc/firmware/build/poc.elf poc/firmware/build/poc-flash.elf /tmp
 
 `link_test` runs the same memory and run control checks over any kind of connection:
 

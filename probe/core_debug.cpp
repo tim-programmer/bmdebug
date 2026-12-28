@@ -135,6 +135,10 @@ void CoreDebug::reset(bool stop)
 {
     m_resets++;
     prepare();
+    const bool guard = stop && m_entry && (m_v8 || m_entry < 0x20000000) && std::find(m_breakpoints.begin(), m_breakpoints.end(), m_entry) == m_breakpoints.end() &&
+                       std::find(m_breakpoints.begin(), m_breakpoints.end(), kFree) != m_breakpoints.end();
+    if (guard)
+        setBreakpoint(m_entry);
     const uint32_t demcr = m_mem.read32(DEMCR);
     if (stop)
         control(0);
@@ -178,6 +182,10 @@ void CoreDebug::reset(bool stop)
     for (const Watch &w : watchpoints)
         if (w.used)
             setWatchpoint(w.address, w.size, w.access);
+    if (guard) {
+        clearBreakpoint(m_entry);
+        m_mem.write32(DFSR, 2); // it was not one of the user's
+    }
 }
 
 uint32_t CoreDebug::readRegister(uint8_t number)

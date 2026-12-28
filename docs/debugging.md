@@ -151,6 +151,9 @@ in interrupts and on the process stack, and lockup. TrustZone faults are recogni
 and where the core stopped, with function and line. Sampling pauses while the core is halted,
 and the plot shows a gap.
 
+**Reset and halt** stops at the program's first instruction. Some chips run a boot ROM first that
+keeps the debugger out for a moment, so a breakpoint is set there until the core has stopped.
+
 Attaching to a probe does not halt, reset or resume the core. If an earlier debugger left
 breakpoints in the chip, attaching removes them. Stop removes our own and lets the core run.
 
@@ -166,7 +169,7 @@ Front ends that can use a remote target, such as Seer, should work but were not 
 - Works: breakpoints, watchpoints, stepping, registers including the FPU's, reading and
   writing memory, `load` into RAM, Ctrl+C, `monitor reset`, `monitor halt`.
 - All breakpoints use the chip's comparators: 8, plus 4 watchpoints, on the MCXN947.
-- **Not supported: programming flash.** Do that with your usual tool first.
+- **Not supported: programming flash from GDB.** Use **Program** in the window first.
 - Only one core, and tasks do not show up as threads.
 - Any fault halts the core while GDB is connected directly to a probe.
 - While GDB is connected, the window's Continue, Step and Reset are disabled, because GDB

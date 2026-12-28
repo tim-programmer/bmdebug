@@ -1,4 +1,5 @@
 #pragma once
+#include "app/packs.h"
 #include "app/history.h"
 #include "app/breakpoint_panel.h"
 #include "probe/gdb_server.h"
@@ -6,6 +7,7 @@
 #include "probe/rtos.h"
 #include "probe/source_lines.h"
 
+#include <QDateTime>
 #include <QElapsedTimer>
 #include <QMainWindow>
 #include <QTimer>
@@ -47,6 +49,13 @@ public:
     static constexpr uint16_t kGdbPort = 3334; // one up from OpenOCD and pyOCD
     // Halts, or continues if it is halted.
     void toggleHalt();
+    // Puts the program on the target, and asks for the chip if it has to know. Again to cancel.
+    void program();
+    bool programming() const { return m_programming != nullptr; }
+    // For the program that is open. program() does not ask then.
+    void setChip(const Chip &chip);
+    void setStopAtMain(bool on);
+    const QString &programError() const { return m_programError; } // of the last time
     Debugger *debugger() const { return m_debugger; }
     void showSource(bool on);
 
@@ -98,6 +107,10 @@ private:
     // Hands run control to the source debugger's GDB, which halts the core for a moment.
     bool attachDebugger(bool thenContinue);
     void resetTarget(bool halt);
+    std::optional<Chip> chip() const; // for this program, or the last one that was chosen
+    std::optional<Chip> askChip();
+    void beginProgramming();
+    void checkProgramming(); // shows how it is going, or how it went
     void request(std::function<void(probe::RunControl &)> f);
     QString faultText() const;
     QString haltText(const probe::LiveSampler::Status &status);
@@ -110,6 +123,18 @@ private:
     std::unique_ptr<probe::SourceLines> m_lines;
     bool m_attachTried = false;
     std::deque<std::future<void>> m_requests;
+    struct Programming {
+        probe::ProgramImage image;
+        std::vector<probe::FlashAlgorithm> algorithms;
+        probe::AfterProgram after;
+        probe::ProgramProgress progress;
+        probe::ProgramResult result;
+    };
+    std::shared_ptr<Programming> m_programming; // shared with the sampler's thread
+    std::future<void> m_programmed;             // valid once it has begun
+    QString m_programError;
+    QDateTime m_elfTime;                        // when the ELF that is open was built
+    uint32_t m_entry = 0;
     uint32_t m_placePc = 1; // what m_place is for
     QString m_place;
     probe::Program m_program;
@@ -142,6 +167,8 @@ private:
     SpectrumWidget *m_spectrum;
     QAction *m_run, *m_pause, *m_exportView, *m_exportAll;
     QAction *m_sourceAction, *m_stepOver, *m_stepInto, *m_stepOut, *m_toggleBreak;
+    class QToolButton *m_resetButton;
+    QAction *m_programAction, *m_chipAction, *m_stopAtMain;
     QAction *m_halt, *m_step, *m_reset, *m_resetHalt, *m_serve, *m_addressAction, *m_clockAction, *m_clockLabel;
     QComboBox *m_kind;
     QLineEdit *m_address;

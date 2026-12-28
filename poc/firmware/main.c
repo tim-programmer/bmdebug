@@ -104,6 +104,9 @@ static void audio_block(void)
 }
 
 extern uint32_t __bss_start__, __bss_end__, __stack_top__, __stack_limit__;
+#ifdef IN_FLASH
+extern uint32_t __data_start__, __data_end__, __data_load__;
+#endif
 
 void SysTick_Handler(void)
 {
@@ -157,6 +160,10 @@ static void clock_48mhz(void)
 __attribute__((noreturn, used)) static void start(void)
 {
     for (uint32_t *p = &__bss_start__; p < &__bss_end__; p++) *p = 0;
+#ifdef IN_FLASH
+    const uint32_t *from = &__data_load__;
+    for (uint32_t *p = &__data_start__; p < &__data_end__; p++) *p = *from++;
+#endif
 
     for (int i = 0; i < 16; i++) { /* drop anything the previous program left on */
         NVIC_ICER[i] = 0xFFFFFFFFu;
@@ -187,6 +194,13 @@ __attribute__((noreturn, used)) static void start(void)
     for (;;) __asm volatile("nop"); /* no wfi: keep the clocks steady */
 }
 
+#ifdef IN_FLASH
+int main(void) { start(); }
+#define FIRST main
+#else
+#define FIRST start
+#endif
+
 __attribute__((naked, noreturn)) void Reset_Handler(void)
 {
     __asm volatile(
@@ -199,7 +213,7 @@ __attribute__((naked, noreturn)) void Reset_Handler(void)
         "msr msp, r0\n"
         "ldr r0, =__stack_limit__\n"
         "msr msplim, r0\n"
-        "b %c0\n" : : "i"(start));
+        "b %c0\n" : : "i"(FIRST));
 }
 
 __attribute__((section(".vectors"), used, aligned(128)))

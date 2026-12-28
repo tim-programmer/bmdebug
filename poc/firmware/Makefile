@@ -17,6 +17,13 @@ build/poc.elf: main.c ../../target/bmd_stream.h sram.ld Makefile
 	$(CC) $(CFLAGS) main.c $(RTT_SRC) $(LDFLAGS) -lm -o $@
 	arm-none-eabi-size $@
 
+# The same in flash, for testing how the app programs it.
+flash: build/poc-flash.elf
+build/poc-flash.elf: main.c ../../target/bmd_stream.h flash.ld Makefile
+	mkdir -p build
+	$(CC) $(CFLAGS) -DIN_FLASH main.c $(RTT_SRC) $(subst sram.ld,flash.ld,$(LDFLAGS)) -lm -o $@
+	arm-none-eabi-size $@
+
 clean:
 	rm -rf build
-.PHONY: clean
+.PHONY: clean flash

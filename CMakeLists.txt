@@ -17,7 +17,7 @@ find_package(Threads REQUIRED)
 
 # Probe and ELF access. No GUI dependency belongs in here.
 add_library(probe STATIC probe/cmsis_dap.cpp probe/mem_ap.cpp probe/elf_symbols.cpp
-            probe/variables.cpp probe/values.cpp probe/watcher.cpp probe/rtos.cpp probe/freertos.cpp probe/faults.cpp probe/saved_context.cpp probe/live_sampler.cpp probe/stream.cpp
+            probe/variables.cpp probe/values.cpp probe/watcher.cpp probe/rtos.cpp probe/freertos.cpp probe/faults.cpp probe/saved_context.cpp probe/flash.cpp probe/live_sampler.cpp probe/stream.cpp
             probe/core_debug.cpp probe/gdb_server.cpp probe/gdb_remote.cpp probe/swd_bits.cpp
             probe/jlink.cpp probe/connection.cpp probe/source_lines.cpp)
 target_include_directories(probe PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
@@ -35,11 +35,13 @@ target_link_libraries(sampler PRIVATE probe)
 
 find_package(Qt6 REQUIRED COMPONENTS Widgets Test)
 qt_standard_project_setup()
-add_library(gui STATIC app/history.cpp app/plot_widget.cpp app/variable_model.cpp app/variable_panel.cpp app/task_panel.cpp app/task_load.cpp app/path_map.cpp app/path_dialog.cpp app/breakpoint_panel.cpp app/spectrum.cpp app/csv.cpp
+add_library(gui STATIC app/history.cpp app/plot_widget.cpp app/variable_model.cpp app/variable_panel.cpp app/task_panel.cpp app/task_load.cpp app/path_map.cpp app/path_dialog.cpp app/packs.cpp app/zip_file.cpp app/chip_dialog.cpp app/breakpoint_panel.cpp app/spectrum.cpp app/csv.cpp
             app/spectrum_widget.cpp app/main_window.cpp app/mi.cpp app/gdb_session.cpp app/source_view.cpp
             app/debugger.cpp)
 target_include_directories(gui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(gui PUBLIC probe Qt6::Widgets)
+find_package(ZLIB REQUIRED) # CMSIS packs are zip files
+target_link_libraries(gui PRIVATE ZLIB::ZLIB)
 
 # Colours in the source view are optional.
 find_package(KF6SyntaxHighlighting QUIET)
@@ -81,3 +83,6 @@ target_link_libraries(break_test PRIVATE gui Qt6::Test)
 # What faults look like. Needs the board, and loads poc/faults into its RAM.
 add_executable(fault_test tests/fault_test.cpp)
 target_link_libraries(fault_test PRIVATE gui Qt6::Test)
+# Programming. Needs the board and its CMSIS pack, and overwrites the start of its flash.
+add_executable(flash_test tests/flash_test.cpp)
+target_link_libraries(flash_test PRIVATE gui Qt6::Test)
