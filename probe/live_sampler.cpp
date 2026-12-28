@@ -423,7 +423,8 @@ void LiveSampler::sampleUntilError(Connection &connection, TimeLine &time)
 
         const auto state = core.state();
         const auto broke = std::exchange(time.broke, std::nullopt);
-        if (restarts != core.restarts()) {
+        const bool restarted = restarts != core.restarts();
+        if (restarted) {
             restarts = core.restarts();
             standstill = true;
             const std::lock_guard lock(m_mutex);
@@ -434,7 +435,7 @@ void LiveSampler::sampleUntilError(Connection &connection, TimeLine &time)
             times.push_back(broke.value_or(time.host()));
         }
         if (state == RunControl::State::Halted) {
-            if (!halted || asked) { // it may have moved
+            if (!halted || asked || restarted) { // it may have moved
                 const auto reason = core.reason();
                 const uint32_t pc = core.readRegister(15);
                 const std::lock_guard lock(m_mutex);

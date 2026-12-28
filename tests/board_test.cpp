@@ -7,6 +7,7 @@
 #include "app/variable_panel.h"
 
 #include "probe/cmsis_dap.h"
+#include "probe/mem_ap.h"
 
 #include <QAction>
 #include <QApplication>
@@ -94,6 +95,28 @@ int main(int argc, char **argv)
         return std::puts("usage: board_test POC_ELF OTHER_ELF SCREENSHOT_DIR"), 2;
     const QString shots = argv[3];
     setColors(false);
+
+    { // replies stay matched to their commands when a read fails halfway through a stream
+        const auto dap = std::make_unique<probe::CmsisDap>();
+        probe::MemAp memory(*dap, 8'000'000);
+        const uint32_t cpuid = memory.read32(0xE000ED00);
+        int failed = 0, good = 0;
+        for (int i = 0; i < 200; i++) {
+            const uint32_t addresses[] = {0xE000ED00, 0x00F00000}; // nothing is at the second
+            try {
+                memory.repeat(addresses, [](std::span<const uint32_t>) { return true; }, false, nullptr);
+            } catch (const std::exception &) {
+                failed++;
+            }
+            try {
+                memory.reconnect();
+                good += memory.read32(0xE000ED00) == cpuid && memory.read32(0xE000EDF4 + 8) != cpuid;
+            } catch (const std::exception &) {
+            }
+        }
+        std::printf("      %d reads failed as they should, and %d times all was well after it\n", failed, good);
+        CHECK(failed == 200 && good == 200);
+    }
 
     MainWindow w;
     w.resize(1200, 720);

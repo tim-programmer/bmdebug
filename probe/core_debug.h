@@ -58,6 +58,8 @@ private:
     MemAp &m_mem;
     bool m_prepared = false, m_stepped = false, m_catching = false;
     bool m_catchingResets = false, m_atReset = false;
+    bool m_guardHold = false; // for that, it stops at resets although nobody asked to catch them
+    bool m_hold = false; // it is to stay halted, also if it is reset meanwhile
     uint32_t m_guard = 0; // breakpoint of our own on the program's first instruction
     uint32_t m_hit = 0; // address of the watchpoint that halted the core
     bool m_v8 = true; // FPB and DWT come in two register layouts

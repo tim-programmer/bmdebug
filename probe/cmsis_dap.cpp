@@ -66,6 +66,17 @@ struct CmsisDap::Impl {
     Interface itf{-1, 0, 0};
     std::string name, serial;
     size_t packetSize = 64, packetCount = 1;
+    bool stale = false; // replies may be left that nobody waited for
+
+    // Or each command would get the answer to an earlier one from then on.
+    void dropStale()
+    {
+        Bytes reply(std::max<size_t>(packetSize, 512));
+        int n;
+        for (size_t i = 0; stale && i < 2 * packetCount + 2; i++)
+            stale = libusb_bulk_transfer(handle, itf.in, reply.data(), static_cast<int>(reply.size()), &n, 20) == 0;
+        stale = false;
+    }
 
     ~Impl()
     {
@@ -155,6 +166,8 @@ void CmsisDap::send(std::span<const uint8_t> request)
 {
     if (request.empty() || request.size() > d->packetSize)
         throw std::logic_error("CMSIS-DAP request does not fit in a packet");
+    if (d->stale)
+        d->dropStale();
     int n;
     check(libusb_bulk_transfer(d->handle, d->itf.out, const_cast<uint8_t *>(request.data()),
                                static_cast<int>(request.size()), &n, kTimeoutMs), "USB write");
@@ -164,11 +177,13 @@ Bytes CmsisDap::receive(uint8_t id)
 {
     int n;
     Bytes reply(std::max<size_t>(d->packetSize, 512));
+    d->stale = true; // unless this goes well
     check(libusb_bulk_transfer(d->handle, d->itf.in, reply.data(), static_cast<int>(reply.size()),
                                &n, kTimeoutMs), "USB read");
     reply.resize(static_cast<size_t>(n));
     if (reply.size() < 2 || reply[0] != id)
         throw std::runtime_error("unexpected reply to CMSIS-DAP command " + std::to_string(id));
+    d->stale = false;
     return reply;
 }
 
@@ -264,8 +279,17 @@ struct Stream {
                                                                ? LIBUSB_ERROR_TIMEOUT : LIBUSB_ERROR_IO));
             if (!(t->endpoint & LIBUSB_ENDPOINT_IN))
                 return;
-            if (!onResponse({t->buffer, static_cast<size_t>(t->actual_length)}))
-                stopping = true;
+            if (!error) {
+                // An error of the target's is no reason to cancel: the probe answers what it
+                // has been sent, and those replies have to be taken in.
+                try {
+                    if (!onResponse({t->buffer, static_cast<size_t>(t->actual_length)}))
+                        stopping = true;
+                } catch (...) {
+                    error = std::current_exception();
+                    stopping = true;
+                }
+            }
             if (!stopping)
                 submitPair(static_cast<size_t>(std::find(in.begin(), in.end(), t) - in.begin()));
         } catch (...) {
@@ -302,6 +326,8 @@ void CmsisDap::stream(std::span<const uint8_t> request, size_t depth,
         libusb_fill_bulk_transfer(s.out[i], d->handle, d->itf.out, tx.data(), static_cast<int>(tx.size()),
                                   Stream::callback, &s, kTimeoutMs);
     }
+    if (d->stale)
+        d->dropStale();
     // An OUT transfer always completes before the reply it causes, so a pair is free to
     // reuse once its reply has arrived.
     try {
@@ -315,6 +341,7 @@ void CmsisDap::stream(std::span<const uint8_t> request, size_t depth,
         if (rc < 0 && rc != LIBUSB_ERROR_INTERRUPTED)
             s.fail(std::make_exception_ptr(std::runtime_error(libusb_strerror(rc))));
     }
+    d->stale = s.cancelled;
     if (s.error)
         std::rethrow_exception(s.error);
 }

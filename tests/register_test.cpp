@@ -93,6 +93,8 @@ int main(int argc, char **argv)
 
     w.start();
     WAIT(w.status().state == LiveSampler::State::Running);
+    if (w.status().state != LiveSampler::State::Running)
+        return std::printf("no connection: %s\n", w.status().error.c_str()), 1;
     show(cell("SYSCON0", "AHBCLKCTRL0"));
     WAIT(text(cell("SYSCON0", "AHBCLKCTRL0")).startsWith("0x"));
     CHECK(text(cell("SYSCON0", "AHBCLKCTRL0")).mid(2).toUInt(nullptr, 16) == word(0x40000200));

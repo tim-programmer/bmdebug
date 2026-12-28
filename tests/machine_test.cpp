@@ -62,6 +62,8 @@ int main(int argc, char **argv)
     std::puts("-- memory, while the core runs");
     w.start();
     WAIT(w.status().state == LiveSampler::State::Running && w.history().end() > 3000);
+    if (w.status().state != LiveSampler::State::Running)
+        return std::printf("no connection: %s\n", w.status().error.c_str()), 1;
     const double alone = rate();
     std::vector<uint32_t> words;
     view.addWords(words);
@@ -195,6 +197,10 @@ int main(int argc, char **argv)
     uint32_t now = 0;
     w.sampler().call([&](Memory &, RunControl &c) { now = c.readRegister(12); });
     CHECK(now == 0x1234);
+    cpu.item("r12")->setText(1, "$sp + 8");
+    WAIT(cpu.item("r12")->text(1).toUInt(nullptr, 0) == cpu.item("sp")->text(1).toUInt(nullptr, 0) + 8);
+    cpu.item("r12")->setText(1, "0x1234");
+    WAIT(cpu.item("r12")->text(1) == "0x00001234");
     cpu.item("r12")->setText(1, "nonsense");
     QTest::qWait(300);
     CHECK(cpu.item("r12")->text(1) == "0x00001234");
@@ -224,7 +230,7 @@ int main(int argc, char **argv)
     }()));
     const uint32_t at = target ? target->text(0).trimmed().toUInt(nullptr, 0) : 0;
     emit code.tree()->itemDoubleClicked(target, 0);
-    WAIT(target->text(0).startsWith("●"));
+    WAIT(code.itemAt(at) && code.itemAt(at)->text(0).startsWith("●")); // the view may have filled itself anew
     gdb.resume();
     WAIT(gdb.state() == Session::Halted && !gdb.frames().empty() && gdb.frames()[0].address == at && gdb.stopBreakpoint());
     WAIT(cpu.item("xpsr")->text(2).contains("SysTick"));

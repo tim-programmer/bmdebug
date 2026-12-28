@@ -337,9 +337,30 @@ int main(int argc, char **argv)
     show("caught");
     const unsigned caught = w.status().restarts;
     QTest::qWait(700);
-    // The chip resets a core that has locked up once more, but then it stays put.
+    std::printf("      %u resets, then %u, and the core is %s\n", caught, w.status().restarts, w.status().core == Core::Halted ? "halted" : "not halted");
+    // It stays put, or stops at the start if the chip resets it once more.
     CHECK(w.status().restarts <= caught + 1 && w.status().core == Core::Halted);
     CHECK(halted() && (gdb.frames()[0].address & ~1u) == (w.status().pc & ~1u)); // GDB has noticed
+
+    std::puts("-- the same without GDB, a few times");
+    w.stop();
+    w.showSource(false);
+    w.start();
+    for (int i = 0; i < 4; i++) {
+        WAIT(w.status().state == LiveSampler::State::Running && w.status().core != Core::Halted);
+        const unsigned before = w.status().restarts;
+        WAIT(w.status().restarts > before + 2 && w.status().core != Core::Halted);
+        w.toggleHalt();
+        WAIT(w.status().core == Core::Halted);
+        QTest::qWait(300);
+        const unsigned still = w.status().restarts;
+        QTest::qWait(300);
+        std::printf("      %u resets, then %u, at %08x\n", before, w.status().restarts, w.status().pc);
+        CHECK(w.status().state == LiveSampler::State::Running && w.status().core == Core::Halted && w.status().restarts == still);
+        w.toggleHalt();
+    }
+    WAIT(w.status().core != Core::Halted);
+    w.showSource(true);
     w.stop();
     CHECK(w.openElf(appElf));
     CHECK(programmed());

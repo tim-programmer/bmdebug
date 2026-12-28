@@ -41,7 +41,7 @@ void CoreDebug::noteRestart()
     if (!m_prepared)
         return;
     // Some resets clear what was set up, and some do not.
-    const uint32_t demcr = m_mem.read32(DEMCR), wanted = kTrace | (m_catching ? kCatchFaults : 0) | (m_catchingResets ? kCatchReset : 0);
+    const uint32_t demcr = m_mem.read32(DEMCR), wanted = kTrace | (m_catching ? kCatchFaults : 0) | (m_catchingResets || m_guardHold ? kCatchReset : 0);
     bool intact = (demcr & wanted) == wanted && (m_mem.read32(FP_CTRL) & 1);
     for (size_t i = 0; i < m_breakpoints.size() && intact; i++)
         intact = m_breakpoints[i] == kFree || m_mem.read32(FP_COMP0 + uint32_t(4 * i)) != 0;
@@ -58,7 +58,8 @@ bool CoreDebug::recover()
     try {
         m_mem.reconnect();
         m_mem.read32(CPUID);
-        control(state() == State::Halted ? kHalt : 0); // a reset can have ended debugging
+        state();
+        control(m_hold ? kHalt : 0); // a reset can have ended debugging
     } catch (const std::exception &) {
         return false;
     }
@@ -67,11 +68,24 @@ bool CoreDebug::recover()
 
 CoreDebug::State CoreDebug::state()
 {
-    const uint32_t s = m_mem.read32(DHCSR);
+    uint32_t s = m_mem.read32(DHCSR);
     if (s & kWasReset) {
         noteRestart();
         m_atReset = m_catchingResets && (s & kHalted);
+        if (m_hold && !(s & kHalted)) {
+            control(kHalt);
+            waitHalted("after a reset");
+            s = kHalted;
+            // A core that has locked up is reset again and again, also while it is halted. Stop
+            // it at the start of the program instead, where it has not gone wrong yet.
+            if (!m_catchingResets && !std::exchange(m_guardHold, true)) {
+                prepare();
+                guardReset(true);
+                m_mem.write32(DEMCR, m_mem.read32(DEMCR) | kCatchReset);
+            }
+        }
     }
+    m_hold = m_hold || (s & kHalted);
     return s & kHalted ? State::Halted : s & kLockup ? State::LockedUp : s & kSleep ? State::Sleeping : State::Running;
 }
 
@@ -124,6 +138,7 @@ void CoreDebug::catchIt(const char *what)
 void CoreDebug::halt()
 {
     m_stepped = false;
+    m_hold = true;
     try {
         if (state() == State::Halted)
             return;
@@ -174,8 +189,13 @@ void CoreDebug::step()
 
 void CoreDebug::resume()
 {
-    if (state() != State::Halted)
+    const bool halted = state() == State::Halted;
+    m_hold = false;
+    if (!halted) {
+        if (std::exchange(m_guardHold, false) && !m_catchingResets)
+            catchResets(false);
         return;
+    }
     skipBkpt();
     // Otherwise a breakpoint right here would halt the core again at once.
     const uint32_t pc = readRegister(15) & ~1u;
@@ -187,6 +207,9 @@ void CoreDebug::resume()
     m_stepped = m_atReset = false;
     m_mem.write32(DFSR, 0x1F);
     m_hit = 0;
+    m_hold = false; // a step over a breakpoint sets it
+    if (std::exchange(m_guardHold, false) && !m_catchingResets)
+        catchResets(false);
     control(0);
 }
 
@@ -207,6 +230,7 @@ void CoreDebug::restore()
 void CoreDebug::reset(bool stop)
 {
     m_resets++;
+    m_hold = m_guardHold = false; // until it is through
     prepare();
     m_atReset = false;
     guardReset(stop && m_catchingResets);
@@ -241,6 +265,7 @@ void CoreDebug::reset(bool stop)
         } catch (const std::exception &) { // it got away, for instance through a boot ROM that locks debug
             catchIt("after the reset");
         }
+        m_hold = true;
     }
     m_mem.write32(DEMCR, (m_mem.read32(DEMCR) & ~(kCatchReset | kCatchFaults)) | kTrace |
                              (m_catching ? kCatchFaults : 0) | (m_catchingResets ? kCatchReset : 0));
@@ -413,7 +438,7 @@ bool CoreDebug::catchResets(bool on)
 
 void CoreDebug::detach()
 {
-    if (m_catchingResets)
+    if (std::exchange(m_guardHold, false) || m_catchingResets)
         catchResets(false);
     clearAll();
     if (m_catching)
