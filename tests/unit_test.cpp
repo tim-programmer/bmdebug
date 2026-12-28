@@ -1551,7 +1551,7 @@ private slots:
         file.reasonAddress = 0x20000010;
         file.taken = "2026-12-29 12:00:00";
         file.connection = "a\nprobe";
-        file.programs = {{"/some where/a.elf", "abc"}, {"/b.elf", ""}};
+        file.programs = {{"/some where/a.elf", "abc", 1'766'000'000, {}}, {"/b.elf", "", 0, {1, 2, 3}}};
         file.registers[33] = 5;
         file.tasks = {0x20000100, 0x20000200};
         for (uint8_t i = 64; i < 96; i++)
@@ -1572,6 +1572,7 @@ private slots:
         QCOMPARE(back.programs.size(), size_t(2));
         QCOMPARE(back.tasks, file.tasks);
         QVERIFY(back.programs[0].path == "/some where/a.elf" && back.programs[0].hash == "abc" && back.programs[1].hash.empty());
+        QVERIFY(back.programs[0].built == 1766000000 && back.programs[0].copy.empty() && back.programs[1].copy == Bytes({1, 2, 3}));
         QCOMPARE(back.memory.size(), file.memory.size());
         for (size_t i = 0; i < back.memory.size(); i++)
             QVERIFY(back.memory[i].address == file.memory[i].address && back.memory[i].data == file.memory[i].data);

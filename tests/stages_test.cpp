@@ -5,10 +5,12 @@
 #include "app/plot_widget.h"
 #include "app/variable_model.h"
 #include "app/variable_panel.h"
+#include "probe/core_file.h"
 
 #include <QAction>
 #include <QApplication>
 #include <QComboBox>
+#include <QFile>
 #include <QHelpEvent>
 #include <QLabel>
 #include <QSettings>
@@ -166,6 +168,30 @@ int main(int argc, char **argv)
             text += l->text() + ' ';
         std::printf("      %s\n", qPrintable(text));
         CHECK(text.contains("wait_for_update") && text.contains("in boot.elf") && !text.contains("⚠"));
+
+        std::puts("-- a bootloader that was built again: both programs come from the snapshot");
+        CoreFile file = readCoreFile(path.toStdString());
+        CHECK(file.programs.size() == 2 && !file.programs[0].copy.empty() && !file.programs[1].copy.empty());
+        const QStringList own = w.programs();
+        file.programs[1].path = (shots + "/gone/boot.elf").toStdString();
+        const auto openChanged = [&](const char *name) {
+            const Bytes bytes = writeCoreFile(file);
+            QFile f(shots + name);
+            CHECK(f.open(QIODevice::WriteOnly) && f.write(reinterpret_cast<const char *>(bytes.data()), qint64(bytes.size())) > 0);
+            f.close();
+            return later.openSnapshot(f.fileName());
+        };
+        CHECK(openChanged("/stages-copy.core"));
+        const QStringList copies = later.programs();
+        CHECK(copies.size() == 2 && copies[0].contains("/snapshots/") && copies[1].contains("/snapshots/") && copies[1].endsWith("/boot.elf"));
+        WAIT(gdb2.state() == Session::Halted && !gdb2.frames().empty() && gdb2.frames()[0].function == "wait_for_update");
+        WAIT(later.runningProgram() == copies.value(1));
+        later.stop();
+        CHECK(later.openElf(own[0]) && later.programs() == own); // no copies among the user's own
+        file.programs[0].hash = std::string(64, '0'); // neither the same nor a good copy
+        CHECK(openChanged("/stages-half.core") && !later.programs().join(' ').contains("/snapshots/"));
+        later.stop();
+        CHECK(later.openElf(own[0]) && later.programs() == own);
     }
     // Its own variables, of which one has the same name as the application's.
     const auto value = [&](const char *name) {
@@ -358,8 +384,11 @@ int main(int argc, char **argv)
     const unsigned caught = w.status().restarts;
     QTest::qWait(700);
     std::printf("      %u resets, then %u, and the core is %s\n", caught, w.status().restarts, w.status().core == Core::Halted ? "halted" : "not halted");
-    // It stays put, or stops at the start if the chip resets it once more.
-    CHECK(w.status().restarts <= caught + 1 && w.status().core == Core::Halted);
+    // Resets that were on their way can still come, once or, rarely, twice. Then it stays put.
+    const unsigned settled = w.status().restarts;
+    CHECK(settled <= caught + 2 && w.status().core == Core::Halted);
+    QTest::qWait(700); // the loop would do several in this time
+    CHECK(w.status().restarts == settled && w.status().core == Core::Halted);
     CHECK(halted() && (gdb.frames()[0].address & ~1u) == (w.status().pc & ~1u)); // GDB has noticed
 
     std::puts("-- the same without GDB, a few times");

@@ -155,6 +155,8 @@ private:
     std::optional<probe::Node> globalNamed(const std::string &expression) const;
     void begin(probe::LiveSampler::Config config); // completes and uses it
     static QByteArray hashOf(const QString &path);
+    static QString unpackElf(const probe::CoreFile::Elf &program); // empty if there is no good copy
+    bool leaveCopy(); // opens the user's own ELF again. False if that failed
     void askSaveSnapshot();
     void askOpenSnapshot();
     void checkCapture();
@@ -191,6 +193,7 @@ private:
         std::vector<probe::Program::Segment> segments;
         std::vector<probe::CoreFile::Elf> programs;
         std::vector<uint32_t> tasks;
+        QStringList without; // those of `programs` that could not be copied
         probe::CaptureProgress progress;
         probe::CoreFile result;
     };
@@ -199,6 +202,7 @@ private:
     QString m_snapshotError;
     QStringList m_snapshotChanged; // programs that were built again since the one that is shown
     QAction *m_saveSnapshot;
+    QString m_elfOrigin; // while a copy from a snapshot is open: where the ELF was
     std::function<bool()> m_hover; // shows the value once it is there, and returns true then
     std::shared_ptr<Programming> m_programming; // shared with the sampler's thread
     std::future<void> m_programmed;             // valid once it has begun

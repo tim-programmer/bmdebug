@@ -20,7 +20,7 @@ constexpr uint32_t kGap = 16;                            // blocks without memor
 constexpr uint32_t kRamStart = 0x20000000, kRamEnd = 0x40000000;
 constexpr uint32_t kMostAround = 2 << 20;                 // in each direction
 constexpr const char *kOurs = "BMDEBUG";
-constexpr uint32_t kOurNote = 1;
+constexpr uint32_t kOurNote = 1, kElfNote = 2; // text, and the number of a program followed by its copy
 // Linux's struct elf_prstatus for ARM, which GDB expects for bare metal too.
 constexpr size_t kStatusSize = 148, kStatusSignal = 12, kStatusPid = 24, kStatusRegisters = 72;
 constexpr size_t kFpSize = 260;
@@ -347,11 +347,18 @@ Bytes writeCoreFile(const CoreFile &core)
     for (const auto &[number, value] : core.registers)
         text << "register " << int(number) << ' ' << value << '\n';
     for (const auto &p : core.programs)
-        text << "program " << (p.hash.empty() ? "-" : p.hash) << ' ' << line(p.path) << '\n';
+        text << "program " << (p.hash.empty() ? "-" : p.hash) << ' ' << line(p.path) << "\nbuilt " << p.built << '\n';
     for (const uint32_t t : core.tasks)
         text << "task " << t << '\n';
     const std::string ours = text.str();
     addNote(notes, kOurs, kOurNote, Bytes(ours.begin(), ours.end()));
+    for (uint32_t i = 0; i < core.programs.size(); i++)
+        if (const Bytes &copy = core.programs[i].copy; !copy.empty()) {
+            Bytes data(4);
+            put(data, 0, i);
+            data.insert(data.end(), copy.begin(), copy.end());
+            addNote(notes, kOurs, kElfNote, data);
+        }
 
     const size_t count = core.memory.size() + 1;
     if (count >= PN_XNUM)
@@ -419,6 +426,8 @@ void readOurs(CoreFile &core, const std::string &text)
             if (p.hash == "-")
                 p.hash.clear();
             core.programs.push_back(p);
+        } else if (int64_t time = 0; kind == "built" && !core.programs.empty() && words >> time) {
+            core.programs.back().built = time;
         }
     }
 }
@@ -463,6 +472,7 @@ CoreFile readCoreFile(const std::string &path)
 
     CoreFile core;
     std::optional<std::string> ours;
+    std::map<uint32_t, Bytes> copies;
     bool status = false;
     for (size_t i = 0; i < header.e_phnum; i++) {
         Elf32_Phdr p;
@@ -498,12 +508,17 @@ CoreFile readCoreFile(const std::string &path)
                     core.registers[33] = word(256);
                 } else if (n.n_type == kOurNote && owner == kOurs) {
                     ours = std::string(content.begin(), content.end());
+                } else if (n.n_type == kElfNote && owner == kOurs && n.n_descsz > 4) {
+                    copies[word(0)] = Bytes(content.begin() + 4, content.end());
                 }
             }
         }
     }
     if (ours)
         readOurs(core, *ours);
+    for (auto &[i, copy] : copies)
+        if (i < core.programs.size())
+            core.programs[i].copy = std::move(copy);
     if (!core.registers.contains(15) || core.memory.empty())
         throw std::runtime_error("there are no registers or no memory in it");
 

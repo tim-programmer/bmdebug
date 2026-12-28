@@ -620,7 +620,7 @@ MainWindow::~MainWindow()
         QStringList names;
         for (const auto &v : m_selected)
             names << QString::fromStdString(v.name);
-        settings.setValue(QStringLiteral("elf"), m_elfPath);
+        settings.setValue(QStringLiteral("elf"), m_elfOrigin.isEmpty() ? m_elfPath : m_elfOrigin);
         settings.setValue(QStringLiteral("stream"), m_stream->currentIndex() > 0 ? m_stream->currentText() : QString());
         settings.setValue(QStringLiteral("streamFormat"), m_streamFormat->text());
         settings.setValue(QStringLiteral("plotted"), names);
@@ -668,6 +668,7 @@ bool MainWindow::openElf(const QString &path, bool quiet)
         if (const auto kernel = probe::rtosInSymbols(path.toStdString()); !kernel.empty())
             statusBar()->showMessage(tr("Compile the source files of %1 with -g to see its tasks.").arg(QString::fromStdString(kernel)), 15000);
     m_elfPath = QFileInfo(path).absoluteFilePath();
+    m_elfOrigin.clear();
     m_elfTime = QFileInfo(path).lastModified();
     m_elfHash = hashOf(path);
     m_entry = 0;
@@ -1379,6 +1380,8 @@ void MainWindow::start(bool pinReset)
         statusBar()->showMessage(tr("Open the firmware's ELF first."), 5000);
         return;
     }
+    if (!leaveCopy())
+        return;
     probe::LiveSampler::Config config;
     config.endpoint.kind = probe::Endpoint::Kind(m_kind->currentData().toInt());
     config.endpoint.swdHz = m_clock->currentData().toUInt();
@@ -1955,8 +1958,12 @@ void MainWindow::program()
         m_programming->progress.cancel = true;
         return;
     }
-    if (m_capturing || refuseInSnapshot())
+    if (m_capturing || refuseInSnapshot() || !leaveCopy())
         return;
+    if (!m_elfOrigin.isEmpty()) {
+        statusBar()->showMessage(tr("This program is from a snapshot, and %1 is gone. Open the ELF to program first.").arg(m_elfOrigin), 10000);
+        return;
+    }
     if (m_elfPath.isEmpty()) {
         statusBar()->showMessage(tr("Open the firmware's ELF first."), 5000);
         return;

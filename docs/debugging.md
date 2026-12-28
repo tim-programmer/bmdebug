@@ -269,10 +269,13 @@ changed then. **Stop** closes it.
 - It holds the CPU's registers, the core's own fault and interrupt registers, the program as it is in the
   target, and all the RAM that is connected to what the program or its stacks use. For the 384 KB of the
   MCXN947 that takes a second.
-- **It can contain secrets**: everything in RAM, such as keys and passwords, and the full path of the
-  ELF. Only you can read the file at first. Look at that before you pass it on.
-- **Keep the ELF.** It is not in the file. If it was built again since, the app says so, as names and values may be
-  wrong then. If it has moved, the app asks for it.
+- **It can contain secrets**: everything in RAM, such as keys and passwords, and the ELF with its full path, names and
+  debug info. Only you can read the file at first. Think of that before you pass it on.
+- **It holds a compressed copy of the ELF**, and those of bootloaders. While yours is still the same, the app uses that.
+  If it was built again, changed or moved, the app uses the copy, which it unpacks into `~/.cache`, and the title says so.
+  **Start** and **Program** go back to your own ELF.
+- An ELF that was built again *before* you save the snapshot cannot be copied, and the app says so. It also has no
+  copy of the source files, but marks those that are newer than the program.
 - Peripheral registers are not saved, since reading some of them changes something or hangs the chip.
   Plots are not saved either.
 - The file is an ELF core file. GDB can open it: `arm-none-eabi-gdb app.elf crash.core`. The app also opens those that

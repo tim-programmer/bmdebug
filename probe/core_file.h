@@ -23,6 +23,8 @@ struct CoreFile {
     std::string connection, taken; // what it was read through, and when
     struct Elf {
         std::string path, hash;
+        int64_t built = 0; // seconds since 1970, or 0 if unknown
+        Bytes copy = {};   // of the file, in whatever form the caller packs it. May be empty
     };
     std::vector<Elf> programs;
     std::vector<uint32_t> tasks; // see Rtos::expect()

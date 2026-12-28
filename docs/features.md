@@ -16,8 +16,7 @@ of them was tried out. What the app can do already is in `README.md` and `docs/d
 - **Interrupts and events on the timeline**, next to the tasks. SystemView's format over RTT is a candidate, as
   FreeRTOS already has hooks for it.
 - **SWO**: exact times, and output without polling. Needs a probe that supports it and the pin wired.
-- **More in snapshots**: chosen peripheral registers, the plot up to that moment, and a copy of the ELF, as it is
-  often built again soon after.
+- **More in snapshots**: chosen peripheral registers, and the plot up to that moment.
 - **Scripting** for repeated measurements and tests.
 - **Syntax highlighting** for Alloy and Jai, and a **Windows** version: not decided.
 

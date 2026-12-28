@@ -6,12 +6,14 @@
 #include "app/memory_panel.h"
 #include "app/task_panel.h"
 #include "app/terminal_panel.h"
+#include "app/variable_model.h"
 #include "app/variable_panel.h"
 #include "probe/flash.h"
 #include "probe/saved_context.h"
 
 #include <QApplication>
 #include <QDockWidget>
+#include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
@@ -300,14 +302,73 @@ try {
         WAIT(!lines().isEmpty() && lines().last() == live.last());
         CHECK(lines().size() >= 3 && !barText(w).contains("built again"));
         w.stop();
-        {
+        const QString own = QFileInfo(copy).absoluteFilePath();
+        CHECK(w.programs().value(0) == own); // the file is the same, so no copy is needed
+        CHECK(w.setWatched("g_counter", true));
+        const auto built = QFileInfo(copy).lastModified();
+        const auto change = [&] {
             QFile f(copy);
-            CHECK(f.open(QIODevice::Append) && f.write("x") == 1);
-        }
+            return f.open(QIODevice::Append) && f.write("x") == 1;
+        };
+        CHECK(change());
         CHECK(open(w, path));
-        WAIT(barText(w).contains("snapshot-copy.elf was built again since this snapshot"));
+        CHECK(w.statusBar()->currentMessage().contains("snapshot-copy.elf is not the same any more, so the copy"));
+        const QString unpacked = w.programs().value(0);
+        std::printf("      %s\n", qPrintable(unpacked));
+        CHECK(unpacked != own && w.windowTitle().contains("from the snapshot") && QFileInfo(unpacked).fileName() == "snapshot-copy.elf");
+        CHECK(std::abs(QFileInfo(unpacked).lastModified().secsTo(built)) <= 1);
+        {
+            QFile a(unpacked), b(poc);
+            CHECK(a.open(QIODevice::ReadOnly) && b.open(QIODevice::ReadOnly) && a.readAll() == b.readAll());
+        }
+        CHECK(w.watch()->model()->rowCount() == 1); // as for the user's own
+        WAIT(w.debugger()->gdb().state() == GdbSession::State::Halted && place(w).value(0).contains("start"));
+        CHECK(!barText(w).contains(QChar(0x26A0)));
         w.stop();
-        CHECK(!barText(w).contains("built again"));
+        std::puts("-- back to the board means back to the user's own program");
+        w.start();
+        CHECK(w.programs().value(0) == own && !w.windowTitle().contains("from the snapshot"));
+        w.stop();
+        CHECK(open(w, path) && w.programs().value(0) == unpacked);
+        w.stop();
+        CHECK(QFile::rename(copy, copy + ".away"));
+        w.program();
+        CHECK(!w.programming() && w.programs().value(0) == unpacked);
+        w.stop();
+        CHECK(open(w, path) && w.programs().value(0) == unpacked); // also if there is nothing else
+        w.stop();
+        CHECK(QFile::rename(copy + ".away", copy));
+
+        std::puts("-- without a copy, or with one that is damaged, it warns");
+        CoreFile file = readCoreFile(path.toStdString());
+        CHECK(file.programs.size() == 1 && file.programs[0].copy.size() > 1000);
+        const auto openChanged = [&](const char *name) {
+            QDir(QFileInfo(unpacked).path()).removeRecursively();
+            const Bytes bytes = writeCoreFile(file);
+            QFile f(dir + name);
+            CHECK(f.open(QIODevice::WriteOnly) && f.write(reinterpret_cast<const char *>(bytes.data()), qint64(bytes.size())) > 0);
+            f.close();
+            CHECK(open(w, f.fileName()));
+            WAIT(barText(w).contains("snapshot-copy.elf was built again since this snapshot"));
+            CHECK(w.programs().value(0) == own && !QFileInfo::exists(unpacked));
+            w.stop();
+            CHECK(!barText(w).contains("built again"));
+        };
+        file.programs[0].copy[500] ^= 1;
+        openChanged("/damaged.core");
+        file.programs[0].copy.clear();
+        openChanged("/without.core");
+
+        std::puts("-- an ELF that was built again while it is open is not taken along");
+        w.start();
+        WAIT(w.status().state == LiveSampler::State::Running);
+        w.toggleHalt();
+        WAIT(w.status().core == RunControl::State::Halted);
+        CHECK(change());
+        save(w, dir + "/late.core");
+        CHECK(w.statusBar()->currentMessage().contains("without snapshot-copy.elf"));
+        CHECK(readCoreFile((dir + "/late.core").toStdString()).programs[0].copy.empty());
+        w.stop();
 
         std::puts("-- a core file that GDB made");
         w.start();
