@@ -93,6 +93,7 @@ private:
     bool attachDebugger(bool thenContinue);
     void resetTarget(bool halt);
     void request(std::function<void(probe::RunControl &)> f);
+    QString faultText() const;
     QString haltText(const probe::LiveSampler::Status &status);
 
     History m_history, m_streamHistory;
@@ -125,6 +126,7 @@ private:
     TaskPanel *m_tasks;
     QDockWidget *m_tasksDock;
     QElapsedTimer m_tasksTimer;
+    QString m_fault; // what is wrong while the core is in a fault handler, or else empty
     bool m_tasksAsked = false; // whether the round under way is for the tasks as well
     PlotWidget *m_plot;
     SpectrumWidget *m_spectrum;

@@ -248,6 +248,7 @@ void GdbSession::stopped(const QVariantMap &data)
     m_reason = reason;
     m_stopNumber = data[QStringLiteral("bkptno")].toInt();
     m_stopDetail.clear();
+    m_faulted = data[QStringLiteral("signal-name")].toString() == QLatin1String("SIGSEGV");
     for (const char *key : {"wpt", "hw-rwpt", "hw-awpt"})
         if (const auto w = data[QLatin1String(key)].toMap(); !w.isEmpty()) {
             const auto value = data[QStringLiteral("value")].toMap();
@@ -271,6 +272,18 @@ void GdbSession::refresh()
         m_frames.clear();
         for (const QVariant &f : r.data[QStringLiteral("stack")].toList())
             m_frames.push_back(frameOf(f.toMap()));
+        // The handler says little. Show the code that went wrong, which is below the exception.
+        if (m_faulted)
+            for (size_t i = 0; i + 1 < m_frames.size(); i++)
+                if (m_frames[i].function == QLatin1String("<signal handler called>")) {
+                    while (++i < m_frames.size() && m_frames[i].file.isEmpty()) { } // it may have jumped into nowhere
+                    if (i < m_frames.size()) {
+                        m_frame = int(i);
+                        m_epoch++;
+                        readLocals();
+                    }
+                    break;
+                }
         emit framesChanged();
     });
     readLocals();
@@ -550,9 +563,9 @@ void GdbSession::addBreakpoint(const Breakpoint &wanted)
             added.addresses.clear();
             QVariantList places = b[QStringLiteral("locations")].toList();
             places << b;
-            for (const QVariant &place : places) {
+            for (const QVariant &p : places) {
                 bool ok = false;
-                if (const quint32 address = place.toMap()[QStringLiteral("addr")].toString().toUInt(&ok, 0); ok)
+                if (const quint32 address = p.toMap()[QStringLiteral("addr")].toString().toUInt(&ok, 0); ok)
                     added.addresses << address;
             }
             if (at.contains(QStringLiteral("line")))

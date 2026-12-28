@@ -43,13 +43,14 @@ Start the server yourself and give its address, such as `localhost:3333`.
 
 ## Source debugging
 
-**Source** (F4) shows the source, call stack, local variables and breakpoints. It needs
+**Source** (F4) shows the source, call stack and local variables. It needs
 `arm-none-eabi-gdb` or `gdb-multiarch`, which the app runs in the background. To use another
 one, set `gdb` in `~/.config/bmdebug/bmdebug.conf` to its path.
 
 | | |
 |---|---|
 | Set or remove a breakpoint | click left of the line number, or F9 |
+| All breakpoints | Ctrl+B, see below |
 | Condition, disable | right-click the breakpoint |
 | Continue, halt | F8 |
 | Step over, into, out | F10, F11, Shift+F11 |
@@ -71,6 +72,37 @@ one, set `gdb` in `~/.config/bmdebug/bmdebug.conf` to its path.
 - Breakpoints are remembered for each ELF. The source view cannot edit files.
 - While it is connected, **Serve GDB** is off, as only one GDB can be in charge.
 - To see the conversation with GDB, start the app with `BMDEBUG_LOG_GDB=1`.
+
+## Breakpoints
+
+**Breakpoints** (Ctrl+B) works with or without the source view.
+
+- **Stop at** takes a function, `main.c:42` or an address such as `*0x20001000`.
+- **Stop when changed / read / read or written** takes a global variable, or a part of one such
+  as `g_motor.phase`. Right-clicking a variable in the tree offers "Stop when it changes". The
+  status bar then shows the old and new value. The core stops just after the access. Writing the
+  same value again does not count as a change.
+- Double-click a condition to change it, and anything else in the row to go to the source.
+  Delete takes breakpoints off, and the box in front switches them off.
+- The line below shows how many of the chip's comparators are in use. If there are not enough,
+  the ones that do not fit are switched off and the program goes on. A variable of 8 bytes is too
+  large for one.
+
+## Faults
+
+While GDB is connected directly to a probe, the core halts as a fault happens, before the
+handler runs. This includes MemManage, BusFault, UsageFault and SecureFault handlers of the
+program's own. The status bar explains the fault, and the call stack selects the code that
+caused it. Continue runs the handler, also one that repairs things and returns.
+
+Without GDB nothing halts, and the status bar shows a warning while the core is in the handler
+or has locked up. Tested on the MCXN947 with undefined instructions, division by zero, unaligned
+access, missing memory, memory protection, bad jumps, a switched-off FPU, stack overflow, faults
+in interrupts and on the process stack, and lockup. TrustZone faults are recognised but not tested.
+
+- After a stack overflow the chip does not save where it was, so the code cannot be shown.
+- Division by zero is only a fault if the program sets `DIV_0_TRP`. Otherwise the result is 0.
+- A `bkpt` instruction halts the core, and Continue goes on behind it.
 
 ## Run control
 
@@ -95,7 +127,7 @@ Front ends that can use a remote target, such as Seer, should work but were not 
 - All breakpoints use the chip's comparators: 8, plus 4 watchpoints, on the MCXN947.
 - **Not supported: programming flash.** Do that with your usual tool first.
 - Only one core, and no RTOS threads.
-- A hard fault halts the core while GDB is connected directly to a probe.
+- Any fault halts the core while GDB is connected directly to a probe.
 - While GDB is connected, the window's Continue, Step and Reset are disabled, because GDB
   would not notice them. Halt works.
 - Plots sample more slowly for half a second after each GDB request, so that GDB stays quick.

@@ -57,10 +57,32 @@ The core does not stop for this, and it costs next to no sampling speed.
 
 The second toolbar chooses the connection (CMSIS-DAP probe, J-Link, or somebody else's GDB
 server) and has Halt/Continue (F8), stepping and Reset. **Source** (F4) opens the source view
-with breakpoints, call stack and local variables, which needs an ARM GDB. **Serve GDB** lets
+with call stack and local variables, and **Breakpoints** (Ctrl+B) a list of places to stop at,
+which can also be "when this variable changes". Both need an ARM GDB. **Serve GDB** lets
 your own GDB debug through the app's connection while the plots go on:
 `target remote :3334`. Details,
 limits and what was tested: `docs/debugging.md`.
+
+If the firmware ends up in a fault handler, the status bar says why, such as "division by
+zero", even while you are only plotting.
+
+### Tasks
+
+If the program contains FreeRTOS, a **Tasks** panel appears: every task with its state,
+priority, what it waits for and for how much longer, and its stack. It updates about twice a
+second while the core runs, and cost about 1% of the sampling speed with 15 tasks.
+
+- `tasks.c` has to be compiled with `-g`. For names of queues and semaphores, `queue.c` too.
+- **Stack now** is from when the task last stopped running. **Stack peak** is the most it ever
+  used. It needs `configCHECK_FOR_STACK_OVERFLOW 2` (or anything else that makes FreeRTOS fill
+  new stacks), and the size of a stack that is not a static array needs
+  `configRECORD_STACK_HIGH_ADDRESS 1`. The panel says so if they are missing.
+- A queue, semaphore, mutex or event group is called by the global variable that holds its
+  handle, and shown as an address if there is none.
+- The kernel's data changes while it is read, so a task that is just being created or deleted
+  can show up a moment late.
+- Tested with V11.3.3 on one core. Not yet there: CPU load, call stacks of waiting tasks, and
+  other kernels.
 
 ### Spectrum (F7)
 
@@ -110,6 +132,14 @@ changes `g_values`:
 `debug_test` drives the source debugger in the window:
 
     QT_QPA_PLATFORM=offscreen build/debug_test poc/firmware/build/poc.elf /tmp
+
+`break_test` does the same for the breakpoints window. `fault_test` and `rtos_test` need other
+programs in the board's RAM. The first loads its own, and load the PoC program again afterwards:
+
+    make -C poc/faults && QT_QPA_PLATFORM=offscreen build/fault_test poc/faults/build/faults.elf /tmp
+    make -C poc/rtos FREERTOS_DIR=...     # and once more with MINIMAL=1, for build/minimal.elf
+    poc/.venv/bin/python poc/host/load.py poc/rtos/build/rtos.elf
+    QT_QPA_PLATFORM=offscreen build/rtos_test poc/rtos/build/rtos.elf /tmp    # add "minimal" for that one
 
 `link_test` runs the same memory and run control checks over any kind of connection:
 

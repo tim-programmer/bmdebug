@@ -15,7 +15,8 @@ constexpr uint32_t DWT_CTRL = 0xE0001000, DWT_COMP0 = 0xE0001020, DWT_MASK0 = 0x
 
 constexpr uint32_t kKey = 0xA05F0000, kDebugEn = 1, kHalt = 2, kStep = 4, kMaskInts = 8;
 constexpr uint32_t kRegReady = 1u << 16, kHalted = 1u << 17, kSleep = 1u << 18, kLockup = 1u << 19;
-constexpr uint32_t kCatchReset = 1, kCatchHardFault = 1u << 10, kTrace = 1u << 24;
+// Those with handlers of their own do not become hard faults, so each class counts.
+constexpr uint32_t kCatchReset = 1, kCatchFaults = 0xFF0, kTrace = 1u << 24;
 constexpr uint32_t kFree = 1; // odd, so never a real address
 
 using Clock = std::chrono::steady_clock;
@@ -76,12 +77,34 @@ void CoreDebug::halt()
     waitHalted("on request");
 }
 
+// A bkpt instruction in the program would halt the core again and again, so go past it.
+bool CoreDebug::skipBkpt()
+{
+    if (!(m_mem.read32(DFSR) & 2))
+        return false;
+    const uint32_t pc = readRegister(15) & ~1u;
+    try {
+        if ((m_mem.read32(pc & ~3u) >> (pc & 2 ? 24 : 8) & 0xFF) != 0xBE)
+            return false;
+    } catch (const std::exception &) { // it does not point to memory
+        m_mem.clearErrors();
+        return false;
+    }
+    writeRegister(15, pc + 2);
+    return true;
+}
+
 void CoreDebug::step()
 {
     if (state() != State::Halted)
         throw std::runtime_error("the core is running");
+    const bool skipped = skipBkpt();
     m_mem.write32(DFSR, 0x1F);
     m_hit = 0;
+    if (skipped) { // that was the step
+        m_stepped = true;
+        return;
+    }
     // Interrupts can only be masked while the core stays halted, hence the two writes.
     control(kHalt | kMaskInts);
     control(kStep | kMaskInts);
@@ -94,6 +117,7 @@ void CoreDebug::resume()
 {
     if (state() != State::Halted)
         return;
+    skipBkpt();
     // Otherwise a breakpoint right here would halt the core again at once.
     const uint32_t pc = readRegister(15) & ~1u;
     if (std::find(m_breakpoints.begin(), m_breakpoints.end(), pc) != m_breakpoints.end()) {
@@ -140,8 +164,8 @@ void CoreDebug::reset(bool stop)
             waitHalted("after the reset");
         }
     }
-    m_mem.write32(DEMCR, (m_mem.read32(DEMCR) & ~(kCatchReset | kCatchHardFault)) | kTrace |
-                             (m_catching ? kCatchHardFault : 0));
+    m_mem.write32(DEMCR, (m_mem.read32(DEMCR) & ~(kCatchReset | kCatchFaults)) | kTrace |
+                             (m_catching ? kCatchFaults : 0));
     m_stepped = false;
     // Some resets clear the comparators too, so write them again.
     const auto breakpoints = m_breakpoints;
@@ -280,7 +304,7 @@ void CoreDebug::catchFaults(bool on)
 {
     m_catching = on;
     const uint32_t demcr = m_mem.read32(DEMCR);
-    m_mem.write32(DEMCR, on ? demcr | kCatchHardFault : demcr & ~kCatchHardFault);
+    m_mem.write32(DEMCR, on ? demcr | kCatchFaults : demcr & ~kCatchFaults);
 }
 
 void CoreDebug::detach()

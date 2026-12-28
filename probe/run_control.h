@@ -44,7 +44,7 @@ public:
     virtual void clearBreakpoint(uint32_t address) = 0;
     virtual void setWatchpoint(uint32_t address, uint32_t size, Access access) = 0; // aligned 1, 2 or 4 bytes
     virtual void clearWatchpoint(uint32_t address, uint32_t size, Access access) = 0;
-    // Halts on hard faults instead of running the handler, if the connection can.
+    // Halts on faults before the handler runs, if the connection can.
     virtual void catchFaults(bool on) = 0;
 
     // Removes everything set here, and lets the core run if it is halted.

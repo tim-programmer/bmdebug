@@ -2,5 +2,6 @@
 __pycache__/
 poc/firmware/build/
 poc/rtos/build/
+poc/faults/build/
 poc/results/
 build/

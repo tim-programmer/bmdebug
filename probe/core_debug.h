@@ -40,6 +40,7 @@ private:
         bool used;
     };
     void control(uint32_t bits);
+    bool skipBkpt();
     void waitHalted(const char *what);
     void prepare();
     void clearAll();

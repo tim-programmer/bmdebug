@@ -66,6 +66,7 @@ public:
     int currentFrame() const { return m_frame; }
     // GDB's word for why the core stopped, such as "breakpoint-hit".
     const QString &stopReason() const { return m_reason; }
+    bool faulted() const { return m_faulted; } // the core stopped on entry to a fault handler
     int stopBreakpoint() const { return m_stopNumber; } // the breakpoint's number, or 0
     const QString &stopDetail() const { return m_stopDetail; } // how a watched variable changed
     void selectFrame(int level);
@@ -128,6 +129,7 @@ private:
     bool m_shown = false; // whether the views hold anything
     QString m_reason, m_stopDetail;
     int m_stopNumber = 0;
+    bool m_faulted = false;
     std::vector<Value> m_locals;
     unsigned m_epoch = 0;       // counts stops and frame changes, to drop late replies
     QStringList m_handles;

@@ -6,6 +6,7 @@
 #include "app/variable_model.h"
 #include "app/task_panel.h"
 #include "app/variable_panel.h"
+#include "probe/faults.h"
 #include "probe/jlink.h"
 
 #include <QApplication>
@@ -623,12 +624,16 @@ void MainWindow::updateValues(const probe::LiveSampler::Status &status)
     for (auto *panel : {m_variables, m_watch})
         panel->setLive(live);
     m_tasks->setLive(live);
-    if (!live)
+    if (!live) {
+        m_fault.clear();
         return;
+    }
     auto &watcher = m_sampler.watcher();
     if (const auto snapshot = watcher.take()) {
         for (auto *panel : {m_variables, m_watch})
             panel->showValues(*snapshot);
+        const auto faults = probe::readFaults(*snapshot);
+        m_fault = faults && probe::inFaultHandler(*faults) ? QString::fromStdString(probe::describeFault(*faults)) : QString();
         if (m_rtos && m_tasksAsked) {
             m_rtos->update(*snapshot);
             m_tasks->show(*m_rtos);
@@ -642,6 +647,7 @@ void MainWindow::updateValues(const probe::LiveSampler::Status &status)
     std::vector<uint32_t> words;
     for (auto *panel : {m_variables, m_watch})
         panel->addWords(words);
+    probe::addFaultWords(words);
     // Tasks take many more words, so ask for them less often.
     m_tasksAsked = showTasks && (searching || !m_tasksTimer.isValid() || m_tasksTimer.elapsed() >= kTasksEveryMs);
     if (m_tasksAsked) {
@@ -905,6 +911,17 @@ void MainWindow::toggleHalt()
         request([](probe::RunControl &c) { c.halt(); });
 }
 
+QString MainWindow::faultText() const
+{
+    const auto &gdb = m_debugger->gdb();
+    const QString what = m_fault.isEmpty() ? tr("fault") : tr("fault: %1").arg(m_fault);
+    if (gdb.state() == GdbSession::State::Halted && gdb.currentFrame() > 0 && size_t(gdb.currentFrame()) < gdb.frames().size()) {
+        const auto &f = gdb.frames()[size_t(gdb.currentFrame())];
+        return tr("%1, at %2 (%3:%4)").arg(what, f.function, QFileInfo(f.file).fileName()).arg(f.line);
+    }
+    return tr("%1, stopped at %2").arg(what, m_place);
+}
+
 QString MainWindow::haltText(const probe::LiveSampler::Status &status)
 {
     using Reason = probe::RunControl::Reason;
@@ -917,17 +934,22 @@ QString MainWindow::haltText(const probe::LiveSampler::Status &status)
     }
     if (m_debugger->gdb().state() == GdbSession::State::Halted) { // it knows why it stopped the core
         const QString &reason = m_debugger->gdb().stopReason(), &detail = m_debugger->gdb().stopDetail();
+        if (m_debugger->gdb().faulted())
+            return faultText();
         if (!detail.isEmpty())
             return tr("%1, at %2").arg(detail, m_place);
-        return (reason == QLatin1String("breakpoint-hit") ? tr("breakpoint at %1")
-                : reason.contains(QLatin1String("watchpoint")) ? tr("watchpoint, at %1")
-                : status.haltReason == Reason::Fault ? tr("fault at %1") : tr("halted at %1")).arg(m_place);
+        if (reason == QLatin1String("breakpoint-hit") || (status.haltReason == Reason::Breakpoint && !m_debugger->gdb().stopBreakpoint() &&
+                                                          reason == QLatin1String("signal-received")))
+            return tr("breakpoint at %1").arg(m_place);
+        if (reason.contains(QLatin1String("watchpoint")))
+            return tr("watchpoint, at %1").arg(m_place);
+        return m_fault.isEmpty() ? tr("halted at %1").arg(m_place) : tr("halted at %1, in a fault handler: %2").arg(m_place, m_fault);
     }
     switch (status.haltReason) {
     case Reason::Breakpoint: return tr("breakpoint at %1").arg(m_place);
     case Reason::Watchpoint: return tr("watchpoint, at %1").arg(m_place);
-    case Reason::Fault: return tr("fault at %1").arg(m_place);
-    default: return tr("halted at %1").arg(m_place);
+    case Reason::Fault: return faultText();
+    default: return m_fault.isEmpty() ? tr("halted at %1").arg(m_place) : tr("halted at %1, in a fault handler: %2").arg(m_place, m_fault);
     }
 }
 
@@ -1043,6 +1065,10 @@ void MainWindow::showStatus(const probe::LiveSampler::Status &status)
         warnings << tr("⚠ The target is not running this ELF, so values may be wrong");
     if (status.streamOverrun)
         warnings << tr("⚠ RTT buffer full: the firmware is probably dropping data");
+    if (running && !halted && status.core == probe::RunControl::State::LockedUp)
+        warnings << tr("⚠ The core has locked up after a fault: %1").arg(m_fault.isEmpty() ? tr("unknown") : m_fault);
+    else if (running && !halted && !m_fault.isEmpty())
+        warnings << tr("⚠ The program is in a fault handler: %1").arg(m_fault);
     if (status.dropped)
         warnings << tr("⚠ %L1 samples dropped").arg(status.dropped);
     m_warning->setText(warnings.join(QStringLiteral("   ")));

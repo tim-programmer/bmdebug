@@ -17,7 +17,7 @@ find_package(Threads REQUIRED)
 
 # Probe and ELF access. No GUI dependency belongs in here.
 add_library(probe STATIC probe/cmsis_dap.cpp probe/mem_ap.cpp probe/elf_symbols.cpp
-            probe/variables.cpp probe/values.cpp probe/watcher.cpp probe/rtos.cpp probe/freertos.cpp probe/live_sampler.cpp probe/stream.cpp
+            probe/variables.cpp probe/values.cpp probe/watcher.cpp probe/rtos.cpp probe/freertos.cpp probe/faults.cpp probe/live_sampler.cpp probe/stream.cpp
             probe/core_debug.cpp probe/gdb_server.cpp probe/gdb_remote.cpp probe/swd_bits.cpp
             probe/jlink.cpp probe/connection.cpp probe/source_lines.cpp)
 target_include_directories(probe PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
@@ -73,3 +73,6 @@ target_link_libraries(rtos_test PRIVATE gui Qt6::Test)
 # The breakpoints window. Needs the board running the PoC program, and an ARM GDB.
 add_executable(break_test tests/break_test.cpp)
 target_link_libraries(break_test PRIVATE gui Qt6::Test)
+# What faults look like. Needs the board, and loads poc/faults into its RAM.
+add_executable(fault_test tests/fault_test.cpp)
+target_link_libraries(fault_test PRIVATE gui Qt6::Test)
