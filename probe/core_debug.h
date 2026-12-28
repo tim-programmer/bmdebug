@@ -35,6 +35,7 @@ public:
     uint32_t haltFlagAddress() const override;
     void noteRestart() override;
     bool recover() override;
+    bool unlock() override;
 
 private:
     struct Watch {

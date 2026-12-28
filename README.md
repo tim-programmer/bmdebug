@@ -37,6 +37,9 @@ chip maker's CMSIS pack: either one that pyOCD installed (`pyocd pack install mc
 - With several programs open, only the first is written, unless **Write the other programs too** is
   ticked in the menu.
 - Press the button again to cancel. The program in flash is then incomplete, and the core stays halted.
+- NXP's MCX N chips keep debuggers out while there is no valid program in flash, as after a cancelled
+  programming. If an ordinary connection fails for a second, the app asks such a chip for a debug session, the way the
+  CMSIS pack does. That resets the chip, and the status bar says so. It does not get around a chip that was locked on purpose.
 - A program made for RAM is loaded there. It needs no chip or pack, and is gone after a reset.
 - It needs a probe or J-Link, not a GDB server, and no other GDB connected through Serve GDB.
 - Protection settings, option bytes and the like are not touched.

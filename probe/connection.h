@@ -16,6 +16,7 @@ struct Endpoint {
     uint32_t swdHz = 8'000'000; // probes
     std::string host = "localhost"; // GDB server
     uint16_t port = 3333;           // GDB server
+    bool mailbox = false;           // probes: if the chip keeps debuggers out, see MemAp::openMailbox()
     bool pinReset = false;          // probes: first reset the target through its pin
 };
 
@@ -33,6 +34,8 @@ public:
     virtual RunControl &core() = 0;
     // False if memory can only be read while the core is halted.
     virtual bool liveReads() const { return true; }
+    // Whether Endpoint::mailbox was needed, and worked. The chip was reset then.
+    virtual bool unlocked() const { return false; }
 };
 
 // Leaves the core running. A probe attaches without halting it; most GDB servers halt it

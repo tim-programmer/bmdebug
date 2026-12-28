@@ -96,6 +96,55 @@ void MemAp::reconnect()
 
 void MemAp::clearErrors() { writeReg(DP_ABORT, 0x1E); }
 
+bool MemAp::openMailbox()
+{
+    constexpr uint32_t kMailbox = 2, kMailboxIdr = 0x002A0000, kEnabled = 1u << 6;
+    constexpr uint8_t kRequest = kAp | 0x4, kReturn = kAp | 0x8;
+    // While the chip starts, the ports can answer WAIT or FAULT. That only means: not yet.
+    const auto within = [this](int ms, auto done) {
+        const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+        for (;;) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            try {
+                if (done())
+                    return true;
+                if (std::chrono::steady_clock::now() > end)
+                    return false;
+            } catch (const std::exception &) {
+                if (std::chrono::steady_clock::now() > end)
+                    throw;
+                try {
+                    clearErrors();
+                } catch (const std::exception &) { }
+            }
+        }
+    };
+    try {
+        clearErrors();
+        writeReg(DP_SELECT, uint32_t(m_ap) << 24);
+        if (readReg(AP_CSW) & kEnabled)
+            return false;
+        writeReg(DP_SELECT, kMailbox << 24 | 0xF0);
+        if (readReg(AP_IDR) != kMailboxIdr)
+            throw std::runtime_error("no mailbox");
+        // As in EnableDebugMailbox of the chip's CMSIS pack.
+        writeReg(DP_SELECT, kMailbox << 24);
+        writeReg(AP_CSW, 0x21); // start over, and reset the chip
+        const bool ready = within(1500, [&] { return !(readReg(AP_CSW) & 0x21); });
+        if (ready) {
+            writeReg(kRequest, 7); // start a debug session
+            within(500, [&] { return readReg(kReturn), true; });
+        }
+        writeReg(DP_SELECT, uint32_t(m_ap) << 24);
+        const bool open = ready && within(200, [&] { return readReg(AP_CSW) & kEnabled; });
+        reconnect();
+        return open;
+    } catch (const std::exception &) {
+        reconnect(); // back to the memory port
+        return false;
+    }
+}
+
 Bytes MemAp::readBytes(uint32_t addr, uint32_t size)
 {
     if (size == 0)

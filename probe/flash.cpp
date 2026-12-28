@@ -353,7 +353,7 @@ ProgramResult programTarget(Memory &memory, RunControl &core, std::span<const Fl
 
     // Halt before the old program changes clocks and such, as the routines expect a fresh chip.
     const uint32_t vectors = image.segments.front().address;
-    const auto holdStill = [&] {
+    const auto holdStill = [&](bool reset) {
         core.halt();
         core.setEntry(0);
         // What runs first is at the start of the flash. That can be a bootloader.
@@ -374,18 +374,25 @@ ProgramResult programTarget(Memory &memory, RunControl &core, std::span<const Fl
                 memory.clearErrors();
             }
         }
-        core.reset(true);
+        if (reset)
+            core.reset(true);
         core.catchFaults(true);
     };
     // The old program may be resetting the chip again and again, which keeps us out at times.
     const auto giveUp = std::chrono::steady_clock::now() + std::chrono::seconds(2);
     for (;;) {
         try {
-            holdStill();
+            holdStill(true);
             break;
         } catch (const std::exception &) {
-            if (std::chrono::steady_clock::now() > giveUp)
-                throw;
+            if (std::chrono::steady_clock::now() > giveUp) {
+                // With nothing valid in flash, some chips lock themselves at each reset. Being
+                // let in is a reset too, so go on from there.
+                if (!core.unlock())
+                    throw;
+                holdStill(false);
+                break;
+            }
         }
         check(progress);
         std::this_thread::sleep_for(std::chrono::milliseconds(5));

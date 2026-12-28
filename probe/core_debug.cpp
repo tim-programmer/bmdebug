@@ -51,6 +51,8 @@ void CoreDebug::noteRestart()
     }
 }
 
+bool CoreDebug::unlock() { return m_mem.openMailbox() && recover(); }
+
 bool CoreDebug::recover()
 {
     try {

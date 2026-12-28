@@ -1234,6 +1234,7 @@ void MainWindow::start(bool pinReset)
     config.endpoint.swdHz = m_clock->currentData().toUInt();
     config.endpoint.pinReset = pinReset;
     m_stuckAt.clear();
+    m_unlockTold = false;
     m_registerWritten.reset();
     if (config.endpoint.kind == probe::Endpoint::Kind::GdbServer) {
         const QString address = m_address->text().trimmed();
@@ -1503,6 +1504,8 @@ void MainWindow::tick()
         m_ownGdb.reset();
         m_debugger->gdb().disconnected();
     }
+    if (status.unlocked && !std::exchange(m_unlockTold, true))
+        statusBar()->showMessage(tr("The chip kept debuggers out, probably as it has no valid program in flash. It was reset to get in"), 15000);
     followCore(status);
     if (m_hover && m_hover())
         m_hover = {};

@@ -261,6 +261,7 @@ private:
     std::optional<uint32_t> m_registerWritten; // since m_registerTimer
     QElapsedTimer m_registerTimer;
     QString m_stuckAt;
+    bool m_unlockTold = false;
     QAction *m_pinReset;
     // Text through RTT. The watcher tells when there is some, and only then it is fetched.
     TerminalPanel *m_terminal;

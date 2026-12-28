@@ -155,11 +155,13 @@ void LiveSampler::run(const Config &config)
         std::vector<bool> others;
         double hz = 0;
         Endpoint endpoint = config.endpoint;
+        bool unlocked = false;
         const auto prepare = [&] {
             connection.reset();
             Endpoint e = endpoint;
             endpoint.pinReset = false; // once
             connection = connect(e);
+            unlocked = unlocked || connection->unlocked();
             Memory &mem = connection->memory();
             live = connection->liveReads();
             connection->core().setEntry(config.entry);
@@ -202,19 +204,21 @@ void LiveSampler::run(const Config &config)
                 connection->core().catchResets(true);
         };
         // The target can be resetting itself again and again, and out of reach at times.
-        const auto giveUp = Clock::now() + std::chrono::seconds(1);
+        auto giveUp = Clock::now() + std::chrono::seconds(1);
         for (bool first = true;; first = false) {
             try {
                 prepare();
                 break;
-            } catch (const Unavailable &) {
+            } catch (const std::exception &e) {
                 const std::lock_guard lock(m_mutex);
-                if (first || m_stop || Clock::now() > giveUp)
+                if (m_stop || (first && dynamic_cast<const Unavailable *>(&e)))
                     throw;
-            } catch (const std::exception &) {
-                const std::lock_guard lock(m_mutex);
-                if (m_stop || Clock::now() > giveUp)
-                    throw;
+                if (Clock::now() > giveUp) {
+                    // Or it is kept out for good. Asking to be let in resets the chip, so do that last.
+                    if (std::exchange(endpoint.mailbox, true) || dynamic_cast<const BusStuck *>(&e))
+                        throw;
+                    giveUp = Clock::now() + std::chrono::seconds(1);
+                }
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
         }
@@ -223,6 +227,7 @@ void LiveSampler::run(const Config &config)
             m_status.state = State::Running;
             m_status.connection = connection->name();
             m_status.liveReads = live;
+            m_status.unlocked = unlocked;
             m_status.coreHz = hz;
             m_status.programMismatch = mismatch;
             m_status.othersMismatch = others;

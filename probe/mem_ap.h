@@ -19,6 +19,10 @@ public:
     // Sets the connection up again, for instance after the target was reset.
     void reconnect();
     void clearErrors() override;
+    // NXP's boot ROM closes the core to debuggers while it finds no valid program, for instance
+    // after programming was interrupted. This asks it for a debug session, which resets the
+    // chip. Returns false, having done nothing, if that is not the situation.
+    bool openMailbox();
 
     Bytes readBytes(uint32_t addr, uint32_t size) override;
     void writeBytes(uint32_t addr, std::span<const uint8_t> data) override;

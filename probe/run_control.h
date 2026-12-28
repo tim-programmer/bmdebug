@@ -33,6 +33,9 @@ public:
     // Tries to reach the core again after an error, since it may only have been out of reach
     // during a reset. Returns whether that worked, and does not wait.
     virtual bool recover() { return false; }
+    // Asks a chip that keeps debuggers out to let us in, see MemAp::openMailbox(). It is reset
+    // then, and is locked again after another reset. Returns whether that was needed and worked.
+    virtual bool unlock() { return false; }
 
     // Numbered as in the core's DCRSR: 0-15, 16 xPSR, 17 MSP, 18 PSP, 20 CONTROL to
     // PRIMASK, 33 FPSCR, 64-95 S0-S31. The core must be halted.

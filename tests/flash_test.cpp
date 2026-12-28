@@ -206,6 +206,37 @@ int main(int argc, char **argv)
         CHECK(w.setPlotted("g_counter", true));
         WAIT(counts());
     }
+
+    std::puts("-- nothing valid in flash, so the boot ROM keeps debuggers out");
+    {
+        const QString bad = temp.path() + "/bad.elf";
+        CHECK(QFile::copy(argv[2], bad));
+        const Bytes data = readImage(argv[2]).segments[0].data;
+        QFile f(bad);
+        CHECK(f.open(QIODevice::ReadWrite));
+        QByteArray all = f.readAll();
+        const auto at = all.indexOf(QByteArray(reinterpret_cast<const char *>(data.data()), 64));
+        CHECK(at > 0);
+        all.replace(at, 8, QByteArray(8, char(0xFF))); // the stack and the first instruction
+        f.seek(0);
+        f.write(all);
+        f.close();
+        CHECK(w.openElf(bad));
+        w.setChip(*board);
+        w.program();
+        (void)done(); // it cannot start
+        w.stop();
+        w.start();
+        CHECK(QTest::qWaitFor([&] { return w.status().state == LiveSampler::State::Running; }, 5000));
+        CHECK(w.status().unlocked);
+        std::printf("      %s; %s\n", w.status().unlocked ? "had to ask" : "was let in", qPrintable(w.statusBar()->currentMessage()));
+        w.stop();
+        CHECK(w.openElf(elf));
+        w.program();
+        CHECK(done());
+        CHECK(w.setPlotted("g_counter", true));
+        WAIT(counts());
+    }
     w.stop();
     std::printf("%d failures\n", failures);
     return failures != 0;
