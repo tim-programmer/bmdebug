@@ -15,6 +15,7 @@ constexpr uint8_t kAp = 1, kRead = 2;
 constexpr uint8_t DP_ABORT = 0x0, DP_DPIDR = 0x0, DP_CTRL_STAT = 0x4, DP_SELECT = 0x8;
 constexpr uint8_t AP_CSW = kAp | 0x0, AP_TAR = kAp | 0x4, AP_DRW = kAp | 0xC, AP_IDR = kAp | 0xC;
 constexpr uint8_t kTransfer = 0x05;
+constexpr uint32_t kCsw = 0x23000052; // privileged data access, 32-bit, auto-increment
 
 void put32(Bytes &b, uint32_t v)
 {
@@ -43,12 +44,18 @@ void checkTransfer(std::span<const uint8_t> r, size_t transfers, size_t words)
 
 } // namespace
 
-MemAp::MemAp(CmsisDap &dap, uint32_t clockHz, uint8_t ap) : m_dap(dap)
+MemAp::MemAp(DapLink &dap, uint32_t clockHz, uint8_t ap) : m_dap(dap), m_clockHz(clockHz), m_ap(ap)
 {
+    reconnect();
+}
+
+void MemAp::reconnect()
+{
+    const uint8_t ap = m_ap;
     const uint8_t connect[] = {0x02, 1}; // SWD
     if (m_dap.command(connect)[1] != 1)
         throw std::runtime_error("probe could not switch to SWD");
-    m_dap.setClock(clockHz);
+    m_dap.setClock(m_clockHz);
     // Idle cycles change throughput by a few percent, and the best count depends on the clock.
     // 2 is what pyOCD uses, and on the MCU-Link was the fastest tried at 8 MHz.
     const uint8_t config[] = {0x04, 2, 100, 0, 0, 0}; // 2 idle cycles, 100 WAIT retries
@@ -79,7 +86,48 @@ MemAp::MemAp(CmsisDap &dap, uint32_t clockHz, uint8_t ap) : m_dap(dap)
         throw std::runtime_error(text);
     }
     writeReg(DP_SELECT, uint32_t(ap) << 24);
-    writeReg(AP_CSW, 0x23000052); // privileged data access, 32-bit, auto-increment
+    writeReg(AP_CSW, kCsw);
+}
+
+void MemAp::clearErrors() { writeReg(DP_ABORT, 0x1E); }
+
+Bytes MemAp::readBytes(uint32_t addr, uint32_t size)
+{
+    if (size == 0)
+        return {};
+    const uint32_t skip = addr & 3;
+    const Op op{addr & ~3u, (skip + size + 3) / 4};
+    const auto words = batch({&op, 1});
+    const auto *p = reinterpret_cast<const uint8_t *>(words.data()) + skip;
+    return Bytes(p, p + size);
+}
+
+void MemAp::writeBytes(uint32_t addr, std::span<const uint8_t> data)
+{
+    const auto single = [&](uint8_t byte) { // each byte travels on the lane its address selects
+        writeReg(AP_CSW, kCsw & ~7u);
+        try {
+            write32(addr, uint32_t(byte) << (8 * (addr & 3)));
+        } catch (...) {
+            clearErrors();
+            writeReg(AP_CSW, kCsw);
+            throw;
+        }
+        writeReg(AP_CSW, kCsw);
+        addr++;
+        data = data.subspan(1);
+    };
+    while (!data.empty() && (addr & 3))
+        single(data[0]);
+    std::vector<Op> ops;
+    for (; data.size() >= 4; addr += 4, data = data.subspan(4))
+        ops.push_back({addr, 1, true, get32(data.data())});
+    if (!ops.empty()) {
+        batch(ops);
+        readReg(DP_CTRL_STAT); // surfaces a fault in the last write
+    }
+    while (!data.empty())
+        single(data[0]);
 }
 
 MemAp::~MemAp()
@@ -178,6 +226,19 @@ std::vector<uint32_t> MemAp::batch(std::span<const Op> ops)
             out.push_back(get32(&replies[i][3 + 4 * w]));
     }
     return out;
+}
+
+void MemAp::repeat(std::span<const uint32_t> addrs,
+                   const std::function<bool(std::span<const uint32_t>)> &onSamples, bool prompt)
+{
+    const size_t transfers = 2 * addrs.size(); // at most, per sample
+    const ReadPlan p = plan(addrs, prompt ? std::max<size_t>(1, 60 / transfers) : 0, true);
+    std::vector<uint32_t> raw;
+    m_dap.stream(p.request, prompt ? 2 : m_dap.packetCount(), [&](std::span<const uint8_t> response) {
+        raw.clear();
+        decode(p, response, raw);
+        return onSamples(raw);
+    });
 }
 
 MemAp::ReadPlan MemAp::plan(std::span<const uint32_t> addrs, size_t maxSamples, bool merge) const

@@ -1,0 +1,282 @@
+#include "probe/core_debug.h"
+
+#include <algorithm>
+#include <chrono>
+#include <stdexcept>
+#include <thread>
+
+namespace probe {
+namespace {
+
+constexpr uint32_t DHCSR = 0xE000EDF0, DCRSR = 0xE000EDF4, DCRDR = 0xE000EDF8, DEMCR = 0xE000EDFC;
+constexpr uint32_t DFSR = 0xE000ED30, AIRCR = 0xE000ED0C, CPUID = 0xE000ED00, MVFR0 = 0xE000EF40;
+constexpr uint32_t FP_CTRL = 0xE0002000, FP_COMP0 = 0xE0002008;
+constexpr uint32_t DWT_CTRL = 0xE0001000, DWT_COMP0 = 0xE0001020, DWT_MASK0 = 0xE0001024, DWT_FUNCTION0 = 0xE0001028;
+
+constexpr uint32_t kKey = 0xA05F0000, kDebugEn = 1, kHalt = 2, kStep = 4, kMaskInts = 8;
+constexpr uint32_t kRegReady = 1u << 16, kHalted = 1u << 17, kSleep = 1u << 18, kLockup = 1u << 19;
+constexpr uint32_t kCatchReset = 1, kCatchHardFault = 1u << 10, kTrace = 1u << 24;
+constexpr uint32_t kFree = 1; // odd, so never a real address
+
+using Clock = std::chrono::steady_clock;
+
+} // namespace
+
+CoreDebug::CoreDebug(MemAp &mem) : m_mem(mem)
+{
+    if (m_mem.read32(DHCSR) & kDebugEn)
+        prepare();
+}
+
+uint32_t CoreDebug::haltFlagAddress() const { return DHCSR; }
+
+void CoreDebug::control(uint32_t bits) { m_mem.write32(DHCSR, kKey | kDebugEn | bits); }
+
+CoreDebug::State CoreDebug::state()
+{
+    const uint32_t s = m_mem.read32(DHCSR);
+    return s & kHalted ? State::Halted : s & kLockup ? State::LockedUp : s & kSleep ? State::Sleeping : State::Running;
+}
+
+CoreDebug::Reason CoreDebug::reason(uint32_t *address)
+{
+    const uint32_t why = m_mem.read32(DFSR);
+    if (why & 8)
+        return Reason::Fault;
+    if (why & 4) {
+        // Reading a comparator's match flag clears it, so note it for later calls.
+        for (size_t i = 0; i < m_watchpoints.size(); i++)
+            if (m_watchpoints[i].used && (m_mem.read32(DWT_FUNCTION0 + uint32_t(16 * i)) & 1u << 24))
+                m_hit = m_watchpoints[i].address;
+        if (address)
+            *address = m_hit;
+        return Reason::Watchpoint;
+    }
+    if (why & 2)
+        return Reason::Breakpoint;
+    return !(why & 1) ? Reason::None : m_stepped ? Reason::Step : Reason::Request;
+}
+
+void CoreDebug::waitHalted(const char *what)
+{
+    const auto end = Clock::now() + std::chrono::milliseconds(500);
+    while (!(m_mem.read32(DHCSR) & kHalted))
+        if (Clock::now() > end)
+            throw std::runtime_error(std::string("the core did not halt ") + what);
+}
+
+void CoreDebug::halt()
+{
+    m_stepped = false;
+    if (state() == State::Halted)
+        return;
+    m_mem.write32(DFSR, 0x1F);
+    m_hit = 0;
+    control(kHalt);
+    waitHalted("on request");
+}
+
+void CoreDebug::step()
+{
+    if (state() != State::Halted)
+        throw std::runtime_error("the core is running");
+    m_mem.write32(DFSR, 0x1F);
+    m_hit = 0;
+    // Interrupts can only be masked while the core stays halted, hence the two writes.
+    control(kHalt | kMaskInts);
+    control(kStep | kMaskInts);
+    waitHalted("after a step");
+    control(kHalt);
+    m_stepped = true;
+}
+
+void CoreDebug::resume()
+{
+    if (state() != State::Halted)
+        return;
+    // Otherwise a breakpoint right here would halt the core again at once.
+    const uint32_t pc = readRegister(15) & ~1u;
+    if (std::find(m_breakpoints.begin(), m_breakpoints.end(), pc) != m_breakpoints.end()) {
+        clearBreakpoint(pc);
+        step();
+        setBreakpoint(pc);
+    }
+    m_stepped = false;
+    m_mem.write32(DFSR, 0x1F);
+    m_hit = 0;
+    control(0);
+}
+
+void CoreDebug::reset(bool stop)
+{
+    m_resets++;
+    prepare();
+    const uint32_t demcr = m_mem.read32(DEMCR);
+    if (stop)
+        control(0);
+    m_mem.write32(DEMCR, stop ? demcr | kCatchReset : demcr & ~kCatchReset);
+    try {
+        m_mem.write32(AIRCR, 0x05FA0004); // SYSRESETREQ
+    } catch (const std::exception &) { // the connection may drop as the reset hits
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    const auto end = Clock::now() + std::chrono::seconds(2);
+    for (;;) {
+        try {
+            m_mem.reconnect();
+            m_mem.read32(CPUID);
+            break;
+        } catch (const std::exception &) {
+            if (Clock::now() > end)
+                throw std::runtime_error("lost the target after resetting it");
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+    }
+    if (stop) {
+        try {
+            waitHalted("after the reset");
+        } catch (const std::exception &) {
+            control(kHalt); // it got away, for instance through a boot ROM that locks debug
+            waitHalted("after the reset");
+        }
+    }
+    m_mem.write32(DEMCR, (m_mem.read32(DEMCR) & ~(kCatchReset | kCatchHardFault)) | kTrace |
+                             (m_catching ? kCatchHardFault : 0));
+    m_stepped = false;
+    // Some resets clear the comparators too, so write them again.
+    const auto breakpoints = m_breakpoints;
+    const auto watchpoints = m_watchpoints;
+    m_prepared = false;
+    prepare();
+    for (uint32_t b : breakpoints)
+        if (b != kFree)
+            setBreakpoint(b);
+    for (const Watch &w : watchpoints)
+        if (w.used)
+            setWatchpoint(w.address, w.size, w.access);
+}
+
+uint32_t CoreDebug::readRegister(uint8_t number)
+{
+    m_mem.write32(DCRSR, number);
+    for (int i = 0; !(m_mem.read32(DHCSR) & kRegReady); i++)
+        if (i == 100)
+            throw std::runtime_error("the core does not give access to its registers");
+    return m_mem.read32(DCRDR);
+}
+
+void CoreDebug::writeRegister(uint8_t number, uint32_t value)
+{
+    m_mem.write32(DCRDR, value);
+    m_mem.write32(DCRSR, number | 1u << 16);
+    for (int i = 0; !(m_mem.read32(DHCSR) & kRegReady); i++)
+        if (i == 100)
+            throw std::runtime_error("the core does not give access to its registers");
+}
+
+bool CoreDebug::hasFpu() { return (m_mem.read32(MVFR0) & 0xF0) != 0; }
+
+// Finds the comparators and empties them: another debugger may have left some set.
+void CoreDebug::prepare()
+{
+    if (m_prepared)
+        return;
+    m_mem.write32(DEMCR, m_mem.read32(DEMCR) | kTrace);
+    const uint32_t fp = m_mem.read32(FP_CTRL);
+    m_v8 = (fp >> 28) == 1;
+    m_breakpoints.assign((fp >> 4 & 0xF) | (fp >> 8 & 0x70), kFree);
+    m_watchpoints.assign(m_mem.read32(DWT_CTRL) >> 28, {0, 0, Access::Any, false});
+    for (size_t i = 0; i < m_breakpoints.size(); i++)
+        m_mem.write32(FP_COMP0 + uint32_t(4 * i), 0);
+    for (size_t i = 0; i < m_watchpoints.size(); i++)
+        m_mem.write32(DWT_FUNCTION0 + uint32_t(16 * i), 0);
+    m_mem.write32(FP_CTRL, 3);
+    m_prepared = true;
+}
+
+void CoreDebug::setBreakpoint(uint32_t address)
+{
+    prepare();
+    address &= ~1u;
+    if (std::find(m_breakpoints.begin(), m_breakpoints.end(), address) != m_breakpoints.end())
+        return;
+    const auto slot = std::find(m_breakpoints.begin(), m_breakpoints.end(), kFree);
+    if (slot == m_breakpoints.end())
+        throw std::runtime_error("all " + std::to_string(m_breakpoints.size()) + " hardware breakpoints are in use");
+    if (!m_v8 && address >= 0x20000000)
+        throw std::runtime_error("this core only has breakpoints below 0x20000000");
+    const uint32_t value = m_v8 ? address | 1 : (address & 0x1FFFFFFC) | (address & 2 ? 2u << 30 : 1u << 30) | 1;
+    m_mem.write32(FP_COMP0 + uint32_t(4 * (slot - m_breakpoints.begin())), value);
+    *slot = address;
+}
+
+void CoreDebug::clearBreakpoint(uint32_t address)
+{
+    const auto slot = std::find(m_breakpoints.begin(), m_breakpoints.end(), address & ~1u);
+    if (slot == m_breakpoints.end())
+        return;
+    m_mem.write32(FP_COMP0 + uint32_t(4 * (slot - m_breakpoints.begin())), 0);
+    *slot = kFree;
+}
+
+void CoreDebug::setWatchpoint(uint32_t address, uint32_t size, Access access)
+{
+    prepare();
+    if ((size != 1 && size != 2 && size != 4) || address % size)
+        throw std::runtime_error("watchpoints cover 1, 2 or 4 aligned bytes");
+    const auto slot = std::find_if(m_watchpoints.begin(), m_watchpoints.end(), [](const Watch &w) { return !w.used; });
+    if (slot == m_watchpoints.end())
+        throw std::runtime_error("all " + std::to_string(m_watchpoints.size()) + " hardware watchpoints are in use");
+    const auto offset = uint32_t(16 * (slot - m_watchpoints.begin()));
+    const uint32_t log2 = size / 2; // 1, 2, 4 -> 0, 1, 2
+    m_mem.write32(DWT_COMP0 + offset, address);
+    if (m_v8) {
+        const uint32_t match = access == Access::Any ? 4 : access == Access::Write ? 5 : 6;
+        m_mem.write32(DWT_FUNCTION0 + offset, log2 << 10 | 1u << 4 | match);
+    } else {
+        m_mem.write32(DWT_MASK0 + offset, log2);
+        m_mem.write32(DWT_FUNCTION0 + offset, access == Access::Any ? 7 : access == Access::Write ? 6 : 5);
+    }
+    *slot = {address, size, access, true};
+}
+
+void CoreDebug::clearWatchpoint(uint32_t address, uint32_t size, Access access)
+{
+    for (size_t i = 0; i < m_watchpoints.size(); i++) {
+        Watch &w = m_watchpoints[i];
+        if (w.used && w.address == address && w.size == size && w.access == access) {
+            m_mem.write32(DWT_FUNCTION0 + uint32_t(16 * i), 0);
+            w.used = false;
+            return;
+        }
+    }
+}
+
+void CoreDebug::clearAll()
+{
+    for (const uint32_t b : std::vector(m_breakpoints))
+        if (b != kFree)
+            clearBreakpoint(b);
+    for (const Watch &w : std::vector(m_watchpoints))
+        if (w.used)
+            clearWatchpoint(w.address, w.size, w.access);
+}
+
+void CoreDebug::catchFaults(bool on)
+{
+    m_catching = on;
+    const uint32_t demcr = m_mem.read32(DEMCR);
+    m_mem.write32(DEMCR, on ? demcr | kCatchHardFault : demcr & ~kCatchHardFault);
+}
+
+void CoreDebug::detach()
+{
+    clearAll();
+    if (m_catching)
+        catchFaults(false);
+    resume();
+    if (m_mem.read32(DHCSR) & kDebugEn)
+        m_mem.write32(DHCSR, kKey); // or a BKPT instruction would halt it with nobody there
+}
+
+} // namespace probe

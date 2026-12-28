@@ -1,0 +1,182 @@
+#include "probe/swd_bits.h"
+
+#include <bit>
+
+namespace probe {
+namespace {
+
+constexpr uint8_t kAp = 1, kRead = 2; // as in DAP_Transfer
+constexpr uint8_t ABORT = 0x0, CTRL_STAT = 0x4, RDBUFF = 0xC | kRead;
+constexpr size_t kMaxBits = 16000; // some J-Links have no room for much more
+
+struct Bits {
+    Bytes drive, out;
+    size_t count = 0;
+
+    void put(uint64_t value, size_t n, bool driven)
+    {
+        for (size_t i = 0; i < n; i++, count++) {
+            if (count % 8 == 0) {
+                drive.push_back(0);
+                out.push_back(0);
+            }
+            drive.back() = uint8_t(drive.back() | unsigned(driven) << (count % 8));
+            out.back() = uint8_t(out.back() | unsigned(driven && value >> i & 1) << (count % 8));
+        }
+    }
+    // Every transfer has a data phase, whatever the target answers: CTRL/STAT.ORUNDETECT
+    // makes the target play along.
+    void transfer(uint8_t reg, uint32_t value, unsigned idle)
+    {
+        const unsigned head = reg & 0xF; // APnDP, RnW, A2, A3
+        put(1 | head << 1 | unsigned(std::popcount(head) & 1) << 5 | 1u << 7, 8, true);
+        if (reg & kRead) {
+            put(0, 1 + 3 + 33 + 1, false); // turnaround, answer, data and parity, turnaround
+        } else {
+            put(0, 1 + 3 + 1, false);
+            put(value | uint64_t(std::popcount(value) & 1) << 32, 33, true);
+        }
+        put(0, idle, true);
+    }
+};
+
+uint64_t field(const Bytes &b, size_t at, size_t n)
+{
+    uint64_t v = 0;
+    for (size_t i = 0; i < n; i++, at++)
+        v |= uint64_t(b.at(at / 8) >> (at % 8) & 1) << i;
+    return v;
+}
+
+uint32_t get32(const uint8_t *p) { return p[0] | uint32_t(p[1]) << 8 | uint32_t(p[2]) << 16 | uint32_t(p[3]) << 24; }
+
+// A transfer on the wire. AP reads return the result of the one before, so `result` names
+// the DAP_Transfer entry whose data arrives here, or -1.
+struct Step {
+    uint8_t reg;
+    uint32_t value;
+    int result;
+    uint8_t entry;
+};
+
+} // namespace
+
+Bytes SwdBits::command(std::span<const uint8_t> r)
+{
+    switch (r[0]) {
+    case 0x02: return {r[0], 1}; // connect: always SWD
+    case 0x03: {                 // disconnect: back to the usual handling of WAIT
+        Bits b;
+        b.transfer(CTRL_STAT, 0x50000000, 8);
+        shift(b.drive, b.out, b.count);
+        return {r[0], 0};
+    }
+    case 0x04:
+        m_idle = r[1];
+        m_retries = r[2] | unsigned(r[3]) << 8;
+        return {r[0], 0};
+    case 0x05: return transfer(r);
+    case 0x11: setSpeed(get32(&r[1])); return {r[0], 0};
+    case 0x12: { // SWJ sequence
+        Bits b;
+        for (size_t left = r[1] ? r[1] : 256, i = 2; left > 0; i++) {
+            const size_t n = std::min<size_t>(left, 8);
+            b.put(r[i], n, true);
+            left -= n;
+        }
+        shift(b.drive, b.out, b.count);
+        return {r[0], 0};
+    }
+    case 0x13: return {r[0], uint8_t(r[1] & 3 ? 0xFF : 0)}; // only 1-cycle turnaround
+    default: return {r[0], 0xFF};
+    }
+}
+
+Bytes SwdBits::transfer(std::span<const uint8_t> r)
+{
+    std::vector<Step> steps;
+    const uint8_t entries = r[2];
+    int pending = -1; // entry of an AP read whose data is still to come
+    bool posted = false;
+    size_t at = 3, reads = 0;
+    for (uint8_t i = 0; i < entries; i++) {
+        const uint8_t reg = r[at++] & 0xF;
+        uint32_t value = 0;
+        if (!(reg & kRead)) {
+            value = get32(&r[at]);
+            at += 4;
+            if (reg == CTRL_STAT)
+                value |= 1; // ORUNDETECT
+        } else {
+            reads++;
+        }
+        if ((reg & (kAp | kRead)) == (kAp | kRead)) {
+            steps.push_back({reg, 0, pending, i});
+            pending = i;
+        } else {
+            if (pending >= 0)
+                steps.push_back({RDBUFF, 0, pending, i});
+            pending = -1;
+            steps.push_back({reg, value, reg & kRead ? i : -1, i});
+        }
+        posted = (reg & (kAp | kRead)) == kAp;
+    }
+    if (pending >= 0 || posted) // the second to learn how the last write went
+        steps.push_back({RDBUFF, 0, pending, uint8_t(entries - 1)});
+
+    std::vector<uint32_t> values(entries);
+    uint8_t status = 1, done = entries;
+    unsigned retries = m_retries;
+    for (size_t next = 0; next < steps.size() && status == 1;) {
+        Bits b;
+        std::vector<size_t> starts;
+        size_t end = next;
+        for (; end < steps.size() && b.count < kMaxBits - 64; end++) {
+            starts.push_back(b.count);
+            b.transfer(steps[end].reg, steps[end].value, m_idle);
+        }
+        b.put(0, 8, true); // the target needs some clocks to finish
+        const Bytes in = shift(b.drive, b.out, b.count);
+        for (const size_t start : starts) {
+            const Step &s = steps[next];
+            const auto ack = uint8_t(field(in, start + 9, 3));
+            if (ack == 2 && retries > 0) { // WAIT: the rest was refused too, so go on from here
+                retries--;
+                Bits clear;
+                clear.transfer(ABORT, 0x1E, 8);
+                shift(clear.drive, clear.out, clear.count);
+                break;
+            }
+            if (ack == 1 && s.reg & kRead) {
+                const uint64_t data = field(in, start + 12, 33);
+                if (std::popcount(data) & 1)
+                    status = 8; // parity error
+                else if (s.result >= 0)
+                    values[size_t(s.result)] = uint32_t(data);
+            } else if (ack != 1) {
+                status = ack;
+            }
+            if (status != 1) {
+                done = s.entry;
+                break;
+            }
+            next++;
+        }
+    }
+
+    Bytes reply{0x05, done, status};
+    if (status != 1)
+        return reply;
+    reply.reserve(3 + 4 * reads);
+    at = 3;
+    for (uint8_t i = 0; i < entries; i++) {
+        const uint8_t reg = r[at];
+        at += reg & kRead ? 1 : 5;
+        if (reg & kRead)
+            for (int k = 0; k < 4; k++)
+                reply.push_back(uint8_t(values[i] >> (8 * k)));
+    }
+    return reply;
+}
+
+} // namespace probe

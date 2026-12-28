@@ -191,18 +191,6 @@ std::vector<Bytes> CmsisDap::commands(std::span<const Bytes> requests)
     return replies;
 }
 
-void CmsisDap::commandOk(std::span<const uint8_t> request)
-{
-    if (command(request)[1] != 0)
-        throw std::runtime_error("probe rejected CMSIS-DAP command " + std::to_string(request[0]));
-}
-
-void CmsisDap::setClock(uint32_t hz)
-{
-    const uint8_t r[] = {0x11, uint8_t(hz), uint8_t(hz >> 8), uint8_t(hz >> 16), uint8_t(hz >> 24)};
-    commandOk(r);
-}
-
 namespace {
 
 struct Stream {

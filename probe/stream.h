@@ -1,7 +1,7 @@
 // Streams that the firmware writes to a ring buffer: our own format (target/bmd_stream.h,
 // docs/block-capture.md) and SEGGER RTT.
 #pragma once
-#include "probe/mem_ap.h"
+#include "probe/memory.h"
 #include "probe/variables.h"
 
 #include <optional>
@@ -61,7 +61,7 @@ public:
 
     // Reads the stream's description. Returns false if the firmware has not set it up
     // yet, and throws if it makes no sense.
-    bool open(MemAp &mem);
+    bool open(Memory &mem);
     bool isOpen() const { return m_open; }
 
     const std::vector<Type> &channels() const { return m_channels; }
@@ -77,9 +77,9 @@ public:
     // New data, at most `maxBytes`, as one or two stretches of memory.
     std::vector<Range> reads(uint32_t maxBytes);
     // Tells the target what has been read. RTT only: our own format needs no writes.
-    std::optional<MemAp::Op> acknowledge();
+    std::optional<Memory::Op> acknowledge();
     // To be read after the data. The words go to finish().
-    MemAp::Op status() const;
+    Memory::Op status() const;
     // `data` holds the bytes asked for by reads(). Appends rows of time and channel values
     // to `rows`; a row of NaN marks missing frames. Returns false if the target started
     // over: then call open() again.

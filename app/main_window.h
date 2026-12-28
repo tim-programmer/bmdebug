@@ -1,10 +1,15 @@
 #pragma once
 #include "app/history.h"
+#include "probe/gdb_server.h"
 #include "probe/live_sampler.h"
+#include "probe/source_lines.h"
 
 #include <QElapsedTimer>
 #include <QMainWindow>
 #include <QTimer>
+#include <deque>
+#include <future>
+#include <memory>
 
 class PlotWidget;
 class SpectrumWidget;
@@ -28,6 +33,15 @@ public:
     bool setPlotted(const QString &name, bool on);
     void start();
     void stop();
+
+    // What start() connects to. The address is for a GDB server, as HOST:PORT.
+    void setEndpoint(probe::Endpoint::Kind kind, const QString &address = {});
+    // Lets GDB connect to this program. Port 0 picks a free one. Returns the port, or 0 if
+    // it cannot be used.
+    uint16_t serveGdb(bool on, uint16_t port = kGdbPort);
+    static constexpr uint16_t kGdbPort = 3334; // one up from OpenOCD and pyOCD
+    // Halts, or continues if it is halted.
+    void toggleHalt();
 
     // Follows a stream by name, or none if `name` is empty. `format` is for RTT buffers whose
     // name does not describe their data.
@@ -58,9 +72,17 @@ private:
     void askExport(bool visibleOnly);
     void filterChanged(const QString &text);
     void showStatus(const probe::LiveSampler::Status &status);
+    void showEndpoint();
+    void request(std::function<void(probe::RunControl &)> f);
+    QString haltText(const probe::LiveSampler::Status &status);
 
     History m_history, m_streamHistory;
     probe::LiveSampler m_sampler;
+    std::unique_ptr<probe::GdbServer> m_gdb; // uses the sampler, so it must go first
+    std::unique_ptr<probe::SourceLines> m_lines;
+    std::deque<std::future<void>> m_requests;
+    uint32_t m_placePc = 1; // what m_place is for
+    QString m_place;
     probe::Program m_program;
     QString m_elfPath;
     std::vector<probe::Variable> m_selected;
@@ -75,6 +97,9 @@ private:
     PlotWidget *m_plot;
     SpectrumWidget *m_spectrum;
     QAction *m_run, *m_pause, *m_exportView, *m_exportAll;
+    QAction *m_halt, *m_step, *m_reset, *m_resetHalt, *m_serve, *m_addressAction, *m_clockAction, *m_clockLabel;
+    QComboBox *m_kind;
+    QLineEdit *m_address;
     QComboBox *m_clock, *m_span, *m_stream;
     QLineEdit *m_streamFormat;
     QAction *m_streamFormatAction;

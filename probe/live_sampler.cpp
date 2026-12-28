@@ -1,11 +1,11 @@
 #include "probe/live_sampler.h"
-#include "probe/cmsis_dap.h"
-#include "probe/mem_ap.h"
 
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <limits>
 #include <span>
+#include <stdexcept>
 #include <utility>
 
 namespace probe {
@@ -18,10 +18,11 @@ constexpr size_t kMaxQueued = 4'000'000; // doubles, so 32 MB
 struct Mark {
     Clock::time_point host;
     uint32_t cycles;
+    double took; // seconds
 };
 
 // Pairs a host time with a cycle count, using the quickest of several reads.
-Mark mark(MemAp &mem)
+Mark mark(Memory &mem)
 {
     Mark best{};
     auto shortest = Clock::duration::max();
@@ -31,7 +32,7 @@ Mark mark(MemAp &mem)
         const auto took = Clock::now() - t0;
         if (took < shortest) {
             shortest = took;
-            best = {t0 + took / 2, cycles};
+            best = {t0 + took / 2, cycles, std::chrono::duration<double>(took).count()};
         }
     }
     return best;
@@ -44,17 +45,20 @@ double rate(const Mark &a, const Mark &b)
 
 // Returns the cycle counter's frequency, or 0 if it is missing or not steady. It can stop
 // while the core sleeps, which would make it useless as a time base.
-double measureClock(MemAp &mem)
+double measureClock(Memory &mem)
 {
     mem.write32(DEMCR, mem.read32(DEMCR) | 1u << 24);
     mem.write32(DWT_CTRL, mem.read32(DWT_CTRL) | 1u);
     const Mark a = mark(mem);
-    std::this_thread::sleep_for(std::chrono::milliseconds(40));
+    // Over a slow connection the marks are less exact, so put them further apart.
+    const double wait1 = std::clamp(100 * a.took, 0.04, 0.5), wait2 = std::clamp(250 * a.took, 0.11, 1.0);
+    std::this_thread::sleep_for(std::chrono::duration<double>(wait1));
     const Mark b = mark(mem);
-    std::this_thread::sleep_for(std::chrono::milliseconds(110));
+    std::this_thread::sleep_for(std::chrono::duration<double>(wait2));
     const Mark c = mark(mem);
     const double first = rate(a, b), second = rate(b, c);
-    return first > 1e5 && std::abs(second / first - 1) < 0.01 ? rate(a, c) : 0;
+    const double tolerance = std::max(0.01, std::max({a.took, b.took, c.took}) * (1 / wait1 + 1 / wait2));
+    return first > 1e5 && std::abs(second / first - 1) < tolerance ? rate(a, c) : 0;
 }
 
 } // namespace
@@ -136,34 +140,63 @@ LiveSampler::Status LiveSampler::status() const
 void LiveSampler::run(const Config &config)
 {
     try {
-        CmsisDap dap(config.serial);
-        MemAp mem(dap, config.swdHz);
+        const auto connection = connect(config.endpoint);
+        Memory &mem = connection->memory();
+        const bool live = connection->liveReads();
 
+        if (!live)
+            connection->core().halt();
         bool mismatch = false;
         for (size_t i = 0; i < config.code.size() && !mismatch; i++)
             mismatch = mem.read32(config.codeAddress + uint32_t(4 * i)) != config.code[i];
 
+        if (!live)
+            connection->core().resume();
+
         double hz = 0;
         try {
-            hz = measureClock(mem);
+            if (live)
+                hz = measureClock(mem);
         } catch (const std::exception &) {
             mem.read32(CPUID); // throws if the connection itself is gone
         }
         {
             const std::lock_guard lock(m_mutex);
             m_status.state = State::Running;
-            m_status.probeName = dap.name();
+            m_status.connection = connection->name();
+            m_status.liveReads = live;
             m_status.coreHz = hz;
             m_status.programMismatch = mismatch;
         }
-        sample(dap, mem);
-        const std::lock_guard lock(m_mutex);
-        m_status.state = State::Stopped;
+        sample(*connection);
+        finish(State::Stopped, {});
     } catch (const std::exception &e) {
-        const std::lock_guard lock(m_mutex);
-        m_status.state = State::Failed;
-        m_status.error = e.what();
+        finish(State::Failed, e.what());
     }
+}
+
+void LiveSampler::finish(State state, const std::string &error)
+{
+    const std::lock_guard lock(m_mutex);
+    m_status.state = state;
+    m_status.error = error;
+    for (const auto &job : std::exchange(m_jobs, {}))
+        job->done.set_exception(std::make_exception_ptr(std::runtime_error("not connected")));
+}
+
+std::future<void> LiveSampler::post(std::function<void(Memory &, RunControl &)> f)
+{
+    const auto job = std::make_shared<Job>();
+    job->f = std::move(f);
+    auto result = job->done.get_future();
+    {
+        const std::lock_guard lock(m_mutex);
+        if (m_status.state != State::Running || m_stop)
+            throw std::runtime_error("not connected");
+        m_jobs.push_back(job);
+    }
+    m_wake.notify_all();
+    return result;
 }
 
 // Seconds since sampling started, by the target's cycle counter if it has a usable one.
@@ -173,6 +206,7 @@ struct LiveSampler::TimeLine {
     double now = 0;
     uint32_t cycles = 0;
     double seen = -10;
+    bool interrupted = false; // the core was halted, so the next sample does not follow on
 
     double host() const { return std::chrono::duration<double>(Clock::now() - start).count(); }
     double at(uint32_t count)
@@ -180,7 +214,7 @@ struct LiveSampler::TimeLine {
         // The counter may have wrapped if nothing was read for long, so then rejoin the
         // time line by the host's clock.
         const double h = host();
-        now = h - seen > 1 ? std::max(now, h) : now + double(count - cycles) / hz;
+        now = h - seen > 1 ? std::max(now + 1e-6, h) : now + double(count - cycles) / hz;
         cycles = count;
         seen = h;
         return now;
@@ -202,18 +236,88 @@ void LiveSampler::queue(std::vector<Batch> &batches, const VariableList &vars, c
     m_queued += rows.size();
 }
 
-void LiveSampler::sample(CmsisDap &dap, MemAp &mem)
+void LiveSampler::sample(Connection &connection)
 {
+    Memory &mem = connection.memory();
+    RunControl &core = connection.core();
+    const bool live = connection.liveReads();
     TimeLine time{status().coreHz};
     std::shared_ptr<const StreamSource> source;
     std::optional<StreamReader> reader; // outlives changes to the variables
+    bool halted = false, standstill = false;
+    unsigned resets = 0;
+    double lastJob = -10; // a debugger tends to ask for many things in a row
     for (;;) {
-        VariableList vars;
+        // Is there anything to do for a debugger?
+        std::deque<std::shared_ptr<Job>> jobs;
         {
             std::unique_lock lock(m_mutex);
-            m_wake.wait(lock, [&] { return m_stop || !m_variables->empty() || m_stream || source; });
-            if (m_stop)
+            if (halted || !live || (m_variables->empty() && !m_stream && !source))
+                m_wake.wait_for(lock, std::chrono::milliseconds(20), [&] {
+                    return m_stop || !m_jobs.empty() || (!halted && live && (!m_variables->empty() || m_stream));
+                });
+            if (m_stop) {
+                lock.unlock();
+                core.detach();
                 return;
+            }
+            jobs.swap(m_jobs);
+        }
+        if (!jobs.empty())
+            lastJob = time.host();
+        for (const auto &job : jobs) {
+            std::exception_ptr error;
+            try {
+                job->f(mem, core);
+            } catch (const std::exception &) {
+                error = std::current_exception();
+                try {
+                    mem.clearErrors();
+                    if (live || core.state() == RunControl::State::Halted)
+                        mem.read32(CPUID);
+                } catch (const std::exception &) { // the connection itself is gone
+                    job->done.set_exception(error);
+                    throw;
+                }
+            }
+            error ? job->done.set_exception(error) : job->done.set_value();
+        }
+
+        const auto state = core.state();
+        if (state == RunControl::State::Halted) {
+            if (!halted || !jobs.empty()) { // it may have moved
+                const auto reason = core.reason();
+                const uint32_t pc = core.readRegister(15);
+                const std::lock_guard lock(m_mutex);
+                m_status.core = state;
+                m_status.haltReason = reason;
+                m_status.pc = pc;
+            }
+            halted = true;
+            continue;
+        }
+        if (std::exchange(halted, false)) {
+            // The cycle counter stood still, so rejoin the time line by the host's clock.
+            time.interrupted = true;
+            time.seen = -10;
+            reader.reset();
+        }
+
+        // A reset can switch the cycle counter off, and the clock may run at another speed.
+        if (live && (std::exchange(standstill, false) || resets != core.resets())) {
+            resets = core.resets();
+            time.hz = measureClock(mem);
+            time.interrupted = true;
+            time.seen = -10;
+            reader.reset();
+            const std::lock_guard lock(m_mutex);
+            m_status.coreHz = time.hz;
+        }
+
+        VariableList vars;
+        {
+            const std::lock_guard lock(m_mutex);
+            m_status.core = state;
             vars = m_variables;
             if (source != m_stream) {
                 source = m_stream;
@@ -225,12 +329,14 @@ void LiveSampler::sample(CmsisDap &dap, MemAp &mem)
                 m_status.streamOverrun = false;
             }
         }
-        if (source) {
+        if (!live) {
+            // Only run control works.
+        } else if (source) {
             if (!reader)
                 reader.emplace(*source);
-            sampleWithStream(mem, vars, source, *reader, time);
+            sampleWithStream(mem, core, vars, source, *reader, time);
         } else if (!vars->empty()) {
-            sampleFast(dap, mem, vars, time);
+            standstill = sampleFast(mem, vars, time, time.host() - lastJob < 0.5);
         }
     }
 }
@@ -256,30 +362,38 @@ struct Words {
 
 } // namespace
 
-// Repeats one prebuilt packet, which is the quickest way to poll.
-void LiveSampler::sampleFast(CmsisDap &dap, MemAp &mem, const VariableList &vars, TimeLine &time)
+// Returns true if it ended because the cycle counter stood still.
+bool LiveSampler::sampleFast(Memory &mem, const VariableList &vars, TimeLine &time, bool prompt)
 {
     const Words words(*vars);
     std::vector<uint32_t> addresses = words.addresses;
     const size_t base = time.hz > 0 ? 1 : 0;
     if (base)
         addresses.insert(addresses.begin(), CYCCNT);
-    const MemAp::ReadPlan plan = mem.plan(addresses, 0, true);
+    const size_t width = addresses.size();
 
-    std::vector<uint32_t> raw;
     std::vector<double> rows;
     double lastArrival = std::max(time.now, time.host());
-    dap.stream(plan.request, dap.packetCount(), [&](std::span<const uint8_t> response) {
-        raw.clear();
+    const double began = time.host();
+    bool standstill = false;
+    mem.repeat(addresses, [&](std::span<const uint32_t> raw) {
         rows.clear();
-        MemAp::decode(plan, response, raw);
+        const size_t samples = raw.size() / width;
         const double arrival = time.host();
-        for (size_t s = 0; s < plan.samples; s++) {
-            const uint32_t *sample = &raw[s * plan.words];
+        for (size_t s = 0; s < samples; s++) {
+            const uint32_t *sample = &raw[s * width];
+            if (std::exchange(time.interrupted, false)) {
+                rows.push_back(time.now + 1e-9);
+                rows.insert(rows.end(), vars->size(), std::numeric_limits<double>::quiet_NaN());
+            }
+            if (base && sample[0] == time.cycles && time.seen >= 0) {
+                standstill = true; // halted, most likely: the caller finds out
+                break;
+            }
             if (base)
                 time.at(sample[0]);
             else // spread the packet's samples over the time it took
-                time.now = lastArrival + (arrival - lastArrival) * double(s + 1) / double(plan.samples);
+                time.now = lastArrival + (arrival - lastArrival) * double(s + 1) / double(samples);
             rows.push_back(time.now);
             for (size_t v = 0; v < vars->size(); v++)
                 rows.push_back(decodeWord((*vars)[v], sample[base + words.index[v]]));
@@ -288,19 +402,22 @@ void LiveSampler::sampleFast(CmsisDap &dap, MemAp &mem, const VariableList &vars
 
         const std::lock_guard lock(m_mutex);
         queue(m_batches, vars, rows);
-        return !m_stop && m_variables == vars && !m_stream;
-    });
+        // Without a cycle counter, go and look for a halt now and then.
+        return !m_stop && m_variables == vars && !m_stream && m_jobs.empty() && !standstill &&
+               ((base && !prompt) || arrival - began < 0.1);
+    }, prompt);
+    return standstill;
 }
 
 // Works in rounds of a few milliseconds. Samples of the variables are spread evenly
 // between pieces of the stream's data, so that they stay evenly spaced in time.
-void LiveSampler::sampleWithStream(MemAp &mem, const VariableList &vars,
+void LiveSampler::sampleWithStream(Memory &mem, RunControl &core, const VariableList &vars,
                                    const std::shared_ptr<const StreamSource> &source, StreamReader &reader,
                                    TimeLine &time)
 {
     const Words words(*vars);
     const size_t base = time.hz > 0 ? 1 : 0;
-    std::vector<MemAp::Op> pollOps;
+    std::vector<Memory::Op> pollOps;
     if (base)
         pollOps.push_back({CYCCNT});
     for (size_t i = 0; i < words.addresses.size(); i++) {
@@ -322,7 +439,7 @@ void LiveSampler::sampleWithStream(MemAp &mem, const VariableList &vars,
     double nextTry = 0;
     bool failed = false;
 
-    std::vector<MemAp::Op> ops;
+    std::vector<Memory::Op> ops;
     std::vector<double> rows, streamRows;
     std::vector<uint8_t> data;
     for (;;) {
@@ -383,9 +500,14 @@ void LiveSampler::sampleWithStream(MemAp &mem, const VariableList &vars,
                 ops.push_back({CYCCNT});
             ops.push_back(reader.status());
         }
+        const uint32_t haltFlag = core.haltFlagAddress();
+        if (haltFlag)
+            ops.push_back({haltFlag});
 
         const double began = time.host();
-        const std::vector<uint32_t> raw = ops.empty() ? std::vector<uint32_t>() : mem.batch(ops);
+        const std::vector<uint32_t> raw = mem.batch(ops);
+        if (haltFlag ? (raw.back() & 1u << 17) != 0 : core.state() == RunControl::State::Halted) // halted, so this round's times mean nothing
+            return;
         const double ended = time.host();
 
         // Take it apart again.
@@ -395,6 +517,10 @@ void LiveSampler::sampleWithStream(MemAp &mem, const VariableList &vars,
         const uint32_t *p = raw.data();
         for (size_t i = 0; i < pieces.size(); i++) {
             if (i < polls) {
+                if (std::exchange(time.interrupted, false)) {
+                    rows.push_back(time.now + 1e-9);
+                    rows.insert(rows.end(), vars->size(), std::numeric_limits<double>::quiet_NaN());
+                }
                 rows.push_back(base ? time.at(p[0]) : began + (ended - began) * double(i + 1) / double(polls));
                 for (size_t v = 0; v < vars->size(); v++)
                     rows.push_back(decodeWord((*vars)[v], p[base + words.index[v]]));
@@ -416,7 +542,7 @@ void LiveSampler::sampleWithStream(MemAp &mem, const VariableList &vars,
         {
             std::unique_lock lock(m_mutex);
             queue(m_batches, vars, rows);
-            if (m_stop || m_variables != vars || m_stream != source) {
+            if (m_stop || m_variables != vars || m_stream != source || !m_jobs.empty()) {
                 if (m_stream == source && channels)
                     queue(m_streamBatches, channels, streamRows);
                 return;

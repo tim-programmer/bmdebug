@@ -1,15 +1,17 @@
 # Embedded signal debugger (working title)
 
 - `app/`: the Qt 6 window with live plots.
-- `probe/`: C++ library for CMSIS-DAP v2 over libusb, memory access over SWD, typed
-  variables from an ELF, and a background sampler. No GUI dependency.
+- `probe/`: C++ library: CMSIS-DAP v2, J-Link and GDB server connections, memory access and
+  run control, a GDB server of its own, typed variables from an ELF, and a background
+  sampler. No GUI dependency.
 - `target/bmd_stream.h`: header for firmware that streams data.
 - `tools/sampler.cpp`: command-line sampler that measures the library's speed.
 - `poc/`: the original Python proof of concept and the target firmware.
 
 ## Build and run
 
-Needs CMake, a C++20 compiler, Qt 6, libusb and elfutils (libdw).
+Needs CMake, a C++20 compiler, Qt 6, libusb and elfutils (libdw). J-Link support also needs
+libjaylink, and is left out without it.
 
     cmake -S . -B build -G Ninja && cmake --build build
     poc/.venv/bin/python poc/host/livepoll.py --seconds 1   # loads and starts the program
@@ -19,8 +21,8 @@ Tick variables, then press Start (F5). Scroll to zoom in time, drag to look back
 freeze or resume, hover for exact values. The ELF, ticked variables and SWD clock are
 remembered. Right-click a lane to stop plotting it. Up to 8 variables, and the last million samples (about a minute at 17k/s).
 
-The window and the sampler only attach: they do not reset, halt or load anything. They
-write only to switch on the core's cycle counter, which gives the sample times, and to
+Unless you ask for it, the window and the sampler do not reset, halt or load anything. (Most
+GDB servers halt the core for a moment when something connects.) They write only to switch on the core's cycle counter, which gives the sample times, and to
 move the read position of an RTT buffer if you choose one. After a board
 reset, run `livepoll.py` again (setup is in `poc/README.md`). `build/sampler --help`
 lists the options.
@@ -30,6 +32,13 @@ members (`gains.kp`). Values that one 32-bit read cannot fetch, such as 64-bit o
 greyed out. Members are read one after another while the core runs, so values in one
 sample can be a few microseconds apart. The filter does not look inside arrays of more
 than 32 elements until you open them.
+
+### Debugging
+
+The second toolbar chooses the connection (CMSIS-DAP probe, J-Link, or somebody else's GDB
+server) and has Halt/Continue (F8), Step instruction (F10) and Reset. **Serve GDB** lets GDB
+debug through the app's connection while the plots go on: `target remote :3334`. Details,
+limits and what was tested: `docs/debugging.md`.
 
 ### Spectrum (F7)
 
@@ -70,6 +79,10 @@ several probes.
 
 The second one drives the window against the board, which must be running the PoC
 program. `OTHER.elf` is any different firmware, to test the wrong-program warning.
+
+`link_test` runs the same memory and run control checks over any kind of connection:
+
+    build/link_test poc/firmware/build/poc.elf probe raw loop localhost:3333
 
 ## C++ against Python, onboard MCU-Link, 2026-12-28
 

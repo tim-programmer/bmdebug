@@ -3,6 +3,7 @@
 #include "app/plot_widget.h"
 #include "app/spectrum_widget.h"
 #include "app/variable_model.h"
+#include "probe/jlink.h"
 
 #include <QApplication>
 #include <QComboBox>
@@ -18,6 +19,7 @@
 #include <QMessageBox>
 #include <QSaveFile>
 #include <QSettings>
+#include <QSignalBlocker>
 #include <QStatusBar>
 #include <QStyle>
 #include <QToolBar>
@@ -27,6 +29,7 @@
 #include <algorithm>
 
 using State = probe::LiveSampler::State;
+static constexpr int kLayout = 2; // raise this when toolbars or docks are added, or old settings misplace them
 
 static QString spanText(double s)
 {
@@ -161,12 +164,56 @@ MainWindow::MainWindow()
         m_span->setCurrentIndex(m_span->findData(s)); // -1 shows the placeholder
     });
 
-    bar->addWidget(new QLabel(tr("  SWD clock ")));
+    // Second toolbar: the connection and run control.
+    addToolBarBreak();
+    auto *debug = addToolBar(tr("Debug"));
+    debug->setObjectName(QStringLiteral("debug"));
+    debug->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    debug->addWidget(new QLabel(tr(" Connect with ")));
+    m_kind = new QComboBox;
+    m_kind->addItem(tr("CMSIS-DAP probe"), int(probe::Endpoint::Kind::CmsisDap));
+    if (probe::JLink::available())
+        m_kind->addItem(tr("J-Link"), int(probe::Endpoint::Kind::JLink));
+    m_kind->addItem(tr("GDB server"), int(probe::Endpoint::Kind::GdbServer));
+    m_kind->setToolTip(tr("Takes effect at the next start. A GDB server is another program, such as OpenOCD,\n"
+                          "pyOCD or SEGGER's. Most of them halt the core for a moment on connecting."));
+    debug->addWidget(m_kind);
+    connect(m_kind, &QComboBox::currentIndexChanged, this, &MainWindow::showEndpoint);
+    m_address = new QLineEdit;
+    m_address->setPlaceholderText(tr("host:port"));
+    m_address->setMaximumWidth(180);
+    m_addressAction = debug->addWidget(m_address);
+    m_clockLabel = debug->addWidget(new QLabel(tr("  SWD clock ")));
     m_clock = new QComboBox;
     for (int mhz : {1, 2, 4, 8, 12, 20})
         m_clock->addItem(tr("%1 MHz").arg(mhz), mhz * 1'000'000);
     m_clock->setToolTip(tr("Takes effect at the next start. Lower it if a cabled probe gives errors."));
-    bar->addWidget(m_clock);
+    m_clockAction = debug->addWidget(m_clock);
+    debug->addSeparator();
+    m_halt = debug->addAction(QString());
+    m_halt->setShortcut(Qt::Key_F8);
+    m_halt->setToolTip(tr("Halt the core or let it continue (F8). Plots pause while it is halted."));
+    connect(m_halt, &QAction::triggered, this, &MainWindow::toggleHalt);
+    m_step = debug->addAction(QIcon::fromTheme(QStringLiteral("debug-step-instruction"),
+                                               style()->standardIcon(QStyle::SP_ArrowRight)), tr("Step instruction"));
+    m_step->setShortcut(Qt::Key_F10);
+    m_step->setToolTip(tr("Execute one machine instruction (F10). Use GDB to step through source lines."));
+    connect(m_step, &QAction::triggered, this, [this] { request([](probe::RunControl &c) { c.step(); }); });
+    auto *resetButton = new QToolButton;
+    resetButton->setText(tr("Reset"));
+    resetButton->setIcon(QIcon::fromTheme(QStringLiteral("view-refresh"), style()->standardIcon(QStyle::SP_BrowserReload)));
+    resetButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    resetButton->setPopupMode(QToolButton::InstantPopup);
+    auto *resetMenu = new QMenu(resetButton);
+    m_reset = resetMenu->addAction(tr("Reset and run"), this, [this] { request([](probe::RunControl &c) { c.reset(false); }); });
+    m_resetHalt = resetMenu->addAction(tr("Reset and halt"), this, [this] { request([](probe::RunControl &c) { c.reset(true); }); });
+    resetButton->setMenu(resetMenu);
+    debug->addWidget(resetButton);
+    debug->addSeparator();
+    m_serve = debug->addAction(QIcon::fromTheme(QStringLiteral("network-connect"), style()->standardIcon(QStyle::SP_ComputerIcon)),
+                               tr("Serve GDB"));
+    m_serve->setCheckable(true);
+    connect(m_serve, &QAction::toggled, this, [this](bool on) { serveGdb(on); });
 
     bar->addWidget(new QLabel(tr("  Stream ")));
     m_stream = new QComboBox;
@@ -190,12 +237,17 @@ MainWindow::MainWindow()
     statusBar()->addPermanentWidget(m_warning);
 
     QSettings settings;
+    setEndpoint(probe::Endpoint::Kind(settings.value(QStringLiteral("connection"), 0).toInt()),
+                settings.value(QStringLiteral("gdbServer"), QStringLiteral("localhost:3333")).toString());
+    if (m_kind->currentIndex() < 0) // J-Link, in a build without it
+        setEndpoint(probe::Endpoint::Kind::CmsisDap);
+    serveGdb(settings.value(QStringLiteral("serveGdb"), false).toBool());
     m_clock->setCurrentIndex(std::max(0, m_clock->findData(settings.value(QStringLiteral("swdHz"), 8'000'000))));
     m_spectrum->setPoints(settings.value(QStringLiteral("spectrumPoints"), 8192).toInt());
     m_spectrum->setDecibels(settings.value(QStringLiteral("spectrumDecibels"), true).toBool());
     resize(1200, 720);
     restoreGeometry(settings.value(QStringLiteral("geometry")).toByteArray());
-    restoreState(settings.value(QStringLiteral("windowState")).toByteArray());
+    restoreState(settings.value(QStringLiteral("windowState")).toByteArray(), kLayout);
 
     m_timer.setInterval(33);
     connect(&m_timer, &QTimer::timeout, this, &MainWindow::tick);
@@ -206,8 +258,11 @@ MainWindow::~MainWindow()
 {
     QSettings settings;
     settings.setValue(QStringLiteral("geometry"), saveGeometry());
-    settings.setValue(QStringLiteral("windowState"), saveState());
+    settings.setValue(QStringLiteral("windowState"), saveState(kLayout));
     settings.setValue(QStringLiteral("swdHz"), m_clock->currentData());
+    settings.setValue(QStringLiteral("connection"), m_kind->currentData());
+    settings.setValue(QStringLiteral("gdbServer"), m_address->text());
+    settings.setValue(QStringLiteral("serveGdb"), m_gdb != nullptr);
     settings.setValue(QStringLiteral("spectrumPoints"), m_spectrum->points());
     settings.setValue(QStringLiteral("spectrumDecibels"), m_spectrum->decibels());
     if (!m_elfPath.isEmpty()) {
@@ -238,6 +293,8 @@ bool MainWindow::openElf(const QString &path, bool quiet)
         plotted << QString::fromStdString(v.name);
     m_program = std::move(program);
     m_elfPath = QFileInfo(path).absoluteFilePath();
+    m_lines = std::make_unique<probe::SourceLines>(path.toStdString());
+    m_placePc = 1;
     m_selected.clear();
     m_slots.clear();
 
@@ -456,7 +513,20 @@ void MainWindow::start()
         return;
     }
     probe::LiveSampler::Config config;
-    config.swdHz = m_clock->currentData().toUInt();
+    config.endpoint.kind = probe::Endpoint::Kind(m_kind->currentData().toInt());
+    config.endpoint.swdHz = m_clock->currentData().toUInt();
+    if (config.endpoint.kind == probe::Endpoint::Kind::GdbServer) {
+        const QString address = m_address->text().trimmed();
+        const qsizetype colon = address.lastIndexOf(QLatin1Char(':'));
+        bool ok = false;
+        config.endpoint.port = address.mid(colon + 1).toUShort(&ok);
+        if (colon > 0)
+            config.endpoint.host = address.left(colon).toStdString();
+        if (!ok || config.endpoint.port == 0) {
+            statusBar()->showMessage(tr("Give the GDB server's address as HOST:PORT, such as localhost:3333."), 5000);
+            return;
+        }
+    }
     config.codeAddress = m_program.codeAddress;
     config.code = m_program.code;
     m_history.clear();
@@ -467,6 +537,72 @@ void MainWindow::start()
     m_sampler.start(std::move(config));
     m_timer.start();
     tick();
+}
+
+void MainWindow::setEndpoint(probe::Endpoint::Kind kind, const QString &address)
+{
+    m_kind->setCurrentIndex(m_kind->findData(int(kind)));
+    if (!address.isEmpty())
+        m_address->setText(address);
+    showEndpoint();
+}
+
+void MainWindow::showEndpoint()
+{
+    const bool server = m_kind->currentData().toInt() == int(probe::Endpoint::Kind::GdbServer);
+    m_addressAction->setVisible(server);
+    m_clockAction->setVisible(!server); // that is up to the server
+    m_clockLabel->setVisible(!server);
+}
+
+uint16_t MainWindow::serveGdb(bool on, uint16_t port)
+{
+    if (!on) {
+        m_gdb.reset();
+    } else if (!m_gdb) {
+        try {
+            m_gdb = std::make_unique<probe::GdbServer>(m_sampler, port);
+            statusBar()->showMessage(tr("In GDB: target remote :%1").arg(m_gdb->port()), 10000);
+        } catch (const std::exception &e) {
+            statusBar()->showMessage(tr("No GDB server: %1").arg(QString::fromLocal8Bit(e.what())), 8000);
+        }
+    }
+    const QSignalBlocker block(m_serve);
+    m_serve->setChecked(m_gdb != nullptr);
+    m_serve->setToolTip(m_gdb ? tr("Listening. In GDB: target remote :%1").arg(m_gdb->port())
+                              : tr("Let GDB, or a front end for it, debug through this connection while plots go on"));
+    return m_gdb ? m_gdb->port() : 0;
+}
+
+void MainWindow::request(std::function<void(probe::RunControl &)> f)
+{
+    m_requests.push_back(m_sampler.post([f = std::move(f)](probe::Memory &, probe::RunControl &core) { f(core); }));
+}
+
+void MainWindow::toggleHalt()
+{
+    if (m_sampler.status().core == probe::RunControl::State::Halted)
+        request([](probe::RunControl &c) { c.resume(); });
+    else
+        request([](probe::RunControl &c) { c.halt(); });
+}
+
+QString MainWindow::haltText(const probe::LiveSampler::Status &status)
+{
+    using Reason = probe::RunControl::Reason;
+    if (m_placePc != status.pc) {
+        m_placePc = status.pc;
+        m_place = QStringLiteral("0x%1").arg(status.pc, 8, 16, QLatin1Char('0'));
+        if (const auto at = m_lines ? m_lines->find(status.pc) : probe::SourceLines::Place(); at.line > 0)
+            m_place = QStringLiteral("%1 (%2:%3)").arg(at.function.empty() ? m_place : QString::fromStdString(at.function),
+                                                       QFileInfo(QString::fromStdString(at.file)).fileName()).arg(at.line);
+    }
+    switch (status.haltReason) {
+    case Reason::Breakpoint: return tr("breakpoint at %1").arg(m_place);
+    case Reason::Watchpoint: return tr("watchpoint, at %1").arg(m_place);
+    case Reason::Fault: return tr("fault at %1").arg(m_place);
+    default: return tr("halted at %1").arg(m_place);
+    }
 }
 
 void MainWindow::stop()
@@ -485,6 +621,14 @@ void MainWindow::tick()
             setStreamChannels(*batch.variables);
             m_streamHistory.append(*batch.variables, batch.rows);
         }
+    while (!m_requests.empty() && m_requests.front().wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        try {
+            m_requests.front().get();
+        } catch (const std::exception &e) {
+            statusBar()->showMessage(tr("That did not work: %1").arg(QString::fromLocal8Bit(e.what())), 8000);
+        }
+        m_requests.pop_front();
+    }
     if (m_history.empty()) {
         m_rateTimer.start(); // do not count the time it takes to connect
     } else if (m_rateTimer.elapsed() >= 500) {
@@ -508,6 +652,19 @@ void MainWindow::showStatus(const probe::LiveSampler::Status &status)
     m_run->setIcon(active ? QIcon::fromTheme(QStringLiteral("media-playback-stop"), style()->standardIcon(QStyle::SP_MediaStop))
                           : QIcon::fromTheme(QStringLiteral("media-playback-start"), style()->standardIcon(QStyle::SP_MediaPlay)));
     m_clock->setEnabled(!active);
+    m_kind->setEnabled(!active);
+    m_address->setEnabled(!active);
+
+    // While GDB is connected it is in charge, and would lose track otherwise. Halting is fine.
+    const bool running = status.state == State::Running, gdb = m_gdb && m_gdb->connected();
+    const bool halted = running && status.core == probe::RunControl::State::Halted;
+    m_halt->setText(halted ? tr("Continue") : tr("Halt"));
+    m_halt->setIcon(halted ? QIcon::fromTheme(QStringLiteral("debug-run"), style()->standardIcon(QStyle::SP_MediaSeekForward))
+                           : QIcon::fromTheme(QStringLiteral("debug-pause"), style()->standardIcon(QStyle::SP_MediaPause)));
+    m_halt->setEnabled(running && !(halted && gdb));
+    m_step->setEnabled(halted && !gdb);
+    m_reset->setEnabled(running && !gdb);
+    m_resetHalt->setEnabled(running && !gdb);
     const auto holds = [](const History &h) { return !h.empty() && !h.variables().empty(); };
     const bool hasData = holds(m_history) || holds(m_streamHistory);
     m_exportView->setEnabled(hasData);
@@ -519,15 +676,23 @@ void MainWindow::showStatus(const probe::LiveSampler::Status &status)
     case State::Failed: m_state->setText(tr("Stopped: %1").arg(QString::fromStdString(status.error))); break;
     case State::Running:
         m_state->setText(tr("%1  ·  %L2 samples/s  ·  %3")
-                             .arg(QString::fromStdString(status.probeName)).arg(m_rate, 0, 'f', 0)
+                             .arg(QString::fromStdString(status.connection)).arg(m_rate, 0, 'f', 0)
                              .arg(status.coreHz > 0 ? tr("target clock %1 MHz").arg(status.coreHz / 1e6, 0, 'f', 2)
                                                     : tr("no steady cycle counter, times are approximate")) +
                          streamText(status));
+        if (halted)
+            m_state->setText(QStringLiteral("%1  ·  %2").arg(QString::fromStdString(status.connection), haltText(status)));
+        else if (!status.liveReads)
+            m_state->setText(tr("%1  ·  running").arg(QString::fromStdString(status.connection)));
+        if (gdb)
+            m_state->setText(m_state->text() + QStringLiteral("  ·  ") + tr("GDB connected"));
         break;
     }
     QStringList warnings;
     if (!m_elfPath.isEmpty() && !m_program.typed)
         warnings << tr("⚠ No debug info: types are guessed, so floats show as integers");
+    if (!status.liveReads)
+        warnings << tr("⚠ This GDB server cannot read memory while the core runs, so there are no live plots");
     if (status.programMismatch)
         warnings << tr("⚠ The target is not running this ELF, so values may be wrong");
     if (status.streamOverrun)

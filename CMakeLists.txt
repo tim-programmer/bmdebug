@@ -17,9 +17,18 @@ find_package(Threads REQUIRED)
 
 # Probe and ELF access. No GUI dependency belongs in here.
 add_library(probe STATIC probe/cmsis_dap.cpp probe/mem_ap.cpp probe/elf_symbols.cpp
-            probe/variables.cpp probe/live_sampler.cpp probe/stream.cpp)
+            probe/variables.cpp probe/live_sampler.cpp probe/stream.cpp
+            probe/core_debug.cpp probe/gdb_server.cpp probe/gdb_remote.cpp probe/swd_bits.cpp
+            probe/jlink.cpp probe/connection.cpp probe/source_lines.cpp)
 target_include_directories(probe PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(probe PRIVATE PkgConfig::LIBUSB PkgConfig::LIBDW PUBLIC Threads::Threads)
+
+# J-Link support is optional.
+pkg_check_modules(JAYLINK IMPORTED_TARGET libjaylink)
+if(JAYLINK_FOUND)
+    target_compile_definitions(probe PRIVATE HAVE_JAYLINK)
+    target_link_libraries(probe PRIVATE PkgConfig::JAYLINK)
+endif()
 
 add_executable(sampler tools/sampler.cpp)
 target_link_libraries(sampler PRIVATE probe)
@@ -40,3 +49,6 @@ add_test(NAME unit COMMAND unit_test)
 # Needs the board running the PoC program, so it is not registered with ctest.
 add_executable(board_test tests/board_test.cpp)
 target_link_libraries(board_test PRIVATE gui Qt6::Test)
+# The same checks over each kind of connection. Also needs the board.
+add_executable(link_test tests/link_test.cpp)
+target_link_libraries(link_test PRIVATE probe)

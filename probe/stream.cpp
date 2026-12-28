@@ -84,11 +84,11 @@ void FrameClock::observe(double t, uint64_t frames, uint64_t next)
     m_earliest = std::numeric_limits<double>::infinity();
 }
 
-bool StreamReader::open(MemAp &mem)
+bool StreamReader::open(Memory &mem)
 {
     *this = StreamReader(m_source);
     if (m_source.kind == StreamSource::Kind::Bmd) {
-        const MemAp::Op read{m_source.address, 6};
+        const Memory::Op read{m_source.address, 6};
         const auto h = mem.batch({&read, 1});
         if (h[0] != 0x31444D42)
             return false;
@@ -108,14 +108,14 @@ bool StreamReader::open(MemAp &mem)
         return m_open = true;
     }
 
-    const MemAp::Op readBlock{m_source.address, 6};
+    const Memory::Op readBlock{m_source.address, 6};
     const auto block = mem.batch({&readBlock, 1});
     if (std::memcmp(block.data(), "SEGGER RTT\0\0\0\0\0", 16) != 0)
         return false;
     if (m_source.buffer >= block[4])
         throw std::runtime_error("RTT has only " + std::to_string(block[4]) + " up-buffers");
     m_descriptor = m_source.address + 24 + 24 * m_source.buffer;
-    const MemAp::Op readBuffer{m_descriptor, 6};
+    const Memory::Op readBuffer{m_descriptor, 6};
     const auto b = mem.batch({&readBuffer, 1});
     m_data = b[1];
     m_ringBytes = b[2];
@@ -126,7 +126,7 @@ bool StreamReader::open(MemAp &mem)
 
     std::string name;
     if (b[0]) {
-        const MemAp::Op readName{b[0] & ~3u, 9};
+        const Memory::Op readName{b[0] & ~3u, 9};
         const auto text = mem.batch({&readName, 1});
         const char *start = reinterpret_cast<const char *>(text.data()) + (b[0] & 3);
         name.assign(start, strnlen(start, 32));
@@ -169,15 +169,15 @@ std::vector<StreamReader::Range> StreamReader::reads(uint32_t maxBytes)
     return ranges;
 }
 
-std::optional<MemAp::Op> StreamReader::acknowledge()
+std::optional<Memory::Op> StreamReader::acknowledge()
 {
     if (m_source.kind != StreamSource::Kind::Rtt || m_acknowledged == m_offset)
         return std::nullopt;
     m_acknowledged = m_offset;
-    return MemAp::Op{m_descriptor + 16, 1, true, m_offset};
+    return Memory::Op{m_descriptor + 16, 1, true, m_offset};
 }
 
-MemAp::Op StreamReader::status() const
+Memory::Op StreamReader::status() const
 {
     if (m_source.kind == StreamSource::Kind::Bmd)
         return {m_source.address + 20, 1};

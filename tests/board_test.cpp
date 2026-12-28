@@ -150,6 +150,8 @@ int main(int argc, char **argv)
         w.spectrum()->setPoints(65536);
         cost.start();
         w.spectrum()->refresh(w.plot()->viewEnd(), true);
+        if (!w.spectrum()->spectrum())
+            return std::puts("FAIL  no samples: is the PoC program running?"), 1;
         std::printf("      %zu-point refresh %lld ms\n", w.spectrum()->spectrum()->amplitude.size() * 2,
                     static_cast<long long>(cost.elapsed()));
         w.spectrum()->setPoints(8192);
@@ -373,6 +375,65 @@ int main(int argc, char **argv)
     w.start(); // and recovers once it is free
     QTest::qWait(800);
     CHECK(h.end() > 1000);
+
+    // Halt, step and continue. The plot shows a gap, and time goes on by the clock on the wall.
+    CHECK(w.plot() && w.setPlotted("g_counter", true));
+    const auto isHalted = [&] { return w.status().core == probe::RunControl::State::Halted; };
+    w.activateWindow(); // shortcuts need the focus
+    CHECK(QTest::qWaitForWindowActive(&w, 1000));
+    QTest::keyClick(&w, Qt::Key_F8);
+    CHECK(QTest::qWaitFor(isHalted, 1000));
+    const uint64_t atHalt = h.end();
+    const double tHalt = h.time(atHalt - 1);
+    QTest::qWait(500);
+    CHECK(h.end() - atHalt < 3000); // only what was still queued
+    std::printf("      %s\n", qPrintable(statusText(w)));
+    CHECK(statusText(w).contains("halted at"));
+    const uint32_t pc = w.status().pc;
+    QTest::keyClick(&w, Qt::Key_F10);
+    CHECK(QTest::qWaitFor([&] { return w.status().pc != pc; }, 1000));
+    w.plot()->setSpan(2);
+    w.grab().save(shots + "/halted.png");
+    QTest::keyClick(&w, Qt::Key_F8);
+    CHECK(QTest::qWaitFor([&] { return !isHalted(); }, 1000));
+    QTest::qWait(600);
+    uint64_t gap = h.begin();
+    for (uint64_t i = h.begin() + 1; i < h.end(); i++)
+        if (h.time(i) - h.time(i - 1) > h.time(gap + 1) - h.time(gap))
+            gap = i - 1;
+    std::printf("      gap of %.3f s, starting %.3f s after the halt was seen\n", h.time(gap + 1) - h.time(gap), h.time(gap) - tHalt);
+    CHECK(h.time(gap + 1) - h.time(gap) > 0.4);
+    CHECK(h.end() > atHalt + 2000);
+    w.grab().save(shots + "/resumed.png");
+
+    { // The window as a client of a GDB server: its own kind, in a second window.
+        const uint16_t port = w.serveGdb(true, 0);
+        CHECK(port != 0);
+        MainWindow client;
+        client.resize(1200, 720);
+        client.show();
+        CHECK(client.openElf(argv[1]) && client.setPlotted("g_counter", true) && client.setPlotted("g_motor.phase", true));
+        client.setEndpoint(probe::Endpoint::Kind::GdbServer, QString("localhost:%1").arg(port));
+        client.start();
+        QTest::qWait(2500);
+        std::printf("      %s\n", qPrintable(statusText(client)));
+        CHECK(client.history().end() > 100 && client.status().liveReads);
+        CHECK(statusText(w).contains("GDB connected"));
+        const History &c = client.history();
+        const uint64_t i0 = c.find(0.5), i1 = c.end() - 1;
+        const double perSecond = (c.value(0, i1) - c.value(0, i0)) / (c.time(i1) - c.time(i0));
+        std::printf("      counter %.0f/s as seen through the GDB server\n", perSecond);
+        CHECK(std::abs(perSecond / 10000 - 1) < 0.02);
+        client.grab().save(shots + "/client.png");
+        client.toggleHalt();
+        CHECK(QTest::qWaitFor([&] { return isHalted() && client.status().core == probe::RunControl::State::Halted; }, 1000));
+        client.toggleHalt();
+        CHECK(QTest::qWaitFor([&] { return !isHalted(); }, 1000));
+        client.stop();
+        CHECK(QTest::qWaitFor([&] { return !statusText(w).contains("GDB connected"); }, 1000));
+        CHECK(!isHalted());
+        w.serveGdb(false);
+    }
 
     CHECK(w.openElf(argv[2])); // a different program: must warn
     w.start();

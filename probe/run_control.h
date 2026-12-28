@@ -1,0 +1,51 @@
+// Halting, stepping, breakpoints and registers, however the target is connected.
+#pragma once
+#include <cstdint>
+
+namespace probe {
+
+class RunControl {
+public:
+    virtual ~RunControl() = default;
+
+    enum class State { Running, Sleeping, Halted, LockedUp };
+    enum class Reason { None, Request, Step, Breakpoint, Watchpoint, Fault };
+    enum class Access : uint8_t { Read = 1, Write = 2, Any = 3 };
+
+    virtual State state() = 0;
+    // Why the core last halted. For Watchpoint, `address` is the variable's.
+    virtual Reason reason(uint32_t *address = nullptr) = 0;
+
+    virtual void halt() = 0;
+    virtual void resume() = 0;
+    virtual void step() = 0; // one instruction
+    // With `stop`, halts at the first instruction, which may be in a boot ROM.
+    virtual void reset(bool stop) = 0;
+    unsigned resets() const { return m_resets; } // how often reset() was used
+
+    // Numbered as in the core's DCRSR: 0-15, 16 xPSR, 17 MSP, 18 PSP, 20 CONTROL to
+    // PRIMASK, 33 FPSCR, 64-95 S0-S31. The core must be halted.
+    virtual uint32_t readRegister(uint8_t number) = 0;
+    virtual void writeRegister(uint8_t number, uint32_t value) = 0;
+    virtual bool hasFpu() = 0;
+
+    // Setting one throws if none is free. Clearing an unknown one does nothing.
+    virtual void setBreakpoint(uint32_t address) = 0;
+    virtual void clearBreakpoint(uint32_t address) = 0;
+    virtual void setWatchpoint(uint32_t address, uint32_t size, Access access) = 0; // aligned 1, 2 or 4 bytes
+    virtual void clearWatchpoint(uint32_t address, uint32_t size, Access access) = 0;
+    // Halts on hard faults instead of running the handler, if the connection can.
+    virtual void catchFaults(bool on) = 0;
+
+    // Removes everything set here, and lets the core run if it is halted.
+    virtual void detach() = 0;
+
+    // A word whose bit 17 tells that the core is halted, to read along with other memory.
+    // 0 if there is none, and state() has to be asked.
+    virtual uint32_t haltFlagAddress() const { return 0; }
+
+protected:
+    unsigned m_resets = 0;
+};
+
+} // namespace probe

@@ -1,0 +1,75 @@
+// A target behind somebody else's GDB server, such as OpenOCD, pyOCD or SEGGER's.
+#pragma once
+#include "probe/connection.h"
+
+#include <map>
+#include <optional>
+
+namespace probe {
+
+class GdbRemote final : public Connection, public Memory, public RunControl {
+public:
+    GdbRemote(const std::string &host, uint16_t port);
+    ~GdbRemote() override;
+
+    std::string name() const override { return m_name; }
+    Memory &memory() override { return *this; }
+    RunControl &core() override { return *this; }
+    bool liveReads() const override { return m_live; }
+
+    std::vector<uint32_t> batch(std::span<const Op> ops) override;
+    void repeat(std::span<const uint32_t> addrs,
+                const std::function<bool(std::span<const uint32_t>)> &onSamples, bool prompt = false) override;
+    Bytes readBytes(uint32_t addr, uint32_t size) override;
+    void writeBytes(uint32_t addr, std::span<const uint8_t> data) override;
+    void write32(uint32_t addr, uint32_t value) override;
+
+    State state() override;
+    Reason reason(uint32_t *address) override;
+    void halt() override;
+    void resume() override;
+    void step() override;
+    void reset(bool stop) override;
+    uint32_t readRegister(uint8_t number) override;
+    void writeRegister(uint8_t number, uint32_t value) override;
+    bool hasFpu() override { return m_registers.contains("d0") || m_registers.contains("s0"); }
+    void setBreakpoint(uint32_t address) override;
+    void clearBreakpoint(uint32_t address) override;
+    void setWatchpoint(uint32_t address, uint32_t size, Access access) override;
+    void clearWatchpoint(uint32_t address, uint32_t size, Access access) override;
+    void catchFaults(bool) override { } // up to the server
+    void detach() override;
+
+private:
+    class Socket;
+    struct Register {
+        unsigned number, bytes;
+    };
+
+    std::unique_ptr<Socket> open();
+    std::string ask(Socket &s, const std::string &packet, int timeoutMs = 3000);
+    // Sends packets back to back, and returns their replies.
+    std::vector<std::string> askAll(Socket &s, const std::vector<std::string> &packets);
+    bool isStop(const std::string &reply); // and if so, takes note of it
+    void waitForStop(const char *what);
+    void readDescription();
+    void point(char action, char type, uint32_t address, uint32_t size);
+    Bytes readNamed(const std::string &name);
+    void writeNamed(const std::string &name, const Bytes &value);
+    Socket &reader() { return m_second ? *m_second : *m_control; }
+
+    std::string m_host, m_name;
+    uint16_t m_port;
+    std::unique_ptr<Socket> m_control;
+    std::unique_ptr<Socket> m_second; // for memory, if `m_control` is deaf while the core runs
+    size_t m_packetSize = 400;
+    bool m_live = false, m_running = false;
+    std::string m_stop;
+    std::optional<Reason> m_asked; // what we did that makes the next stop expected
+    std::map<std::string, Register> m_registers;
+    std::map<unsigned, unsigned> m_layout; // sizes in bytes by number
+    std::map<uint32_t, bool> m_breakpoints;
+    std::vector<std::string> m_watchpoints;
+};
+
+} // namespace probe

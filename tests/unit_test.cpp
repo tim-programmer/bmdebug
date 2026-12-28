@@ -1,6 +1,7 @@
 #include "app/csv.h"
 #include "app/history.h"
 #include "app/spectrum.h"
+#include "probe/rsp.h"
 #include "probe/stream.h"
 #include "probe/variables.h"
 
@@ -175,6 +176,21 @@ private slots:
         QVERIFY(!writeCsv(h, 0, 99, closed));
     }
 
+    void gdbPackets()
+    {
+        using namespace probe::rsp;
+        QCOMPARE(frame("OK"), std::string("$OK#9a"));
+        std::string buffer = frame("a}b#c$*d") + "$0* #7a$x#00$par", payload;
+        QVERIFY(unframe(buffer, payload) == Parse::Packet);
+        QCOMPARE(payload, std::string("a}b#c$*d"));
+        QVERIFY(unframe(buffer, payload) == Parse::Packet); // run-length encoded
+        QCOMPARE(payload, std::string("0000"));
+        QVERIFY(unframe(buffer, payload) == Parse::Corrupt);
+        QVERIFY(unframe(buffer, payload) == Parse::Incomplete);
+        QCOMPARE(buffer, std::string("$par"));
+        QCOMPARE(hex(unhex("00ff10")), std::string("00ff10"));
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, unhex("zz"));
+    }
     void csvSpeed()
     {
         History h;

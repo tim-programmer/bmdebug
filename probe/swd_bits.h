@@ -1,0 +1,26 @@
+// Carries out CMSIS-DAP commands on a probe that can only shift raw SWD bits.
+#pragma once
+#include "probe/dap_link.h"
+
+namespace probe {
+
+class SwdBits : public DapLink {
+public:
+    size_t packetSize() const override { return 1028; } // room for 255 words
+    size_t packetCount() const override { return 1; }
+    Bytes command(std::span<const uint8_t> request) override;
+
+protected:
+    // Shifts `bits` clock cycles, least significant bit first. Where a bit of `drive` is
+    // set the host puts out the bit from `out`, elsewhere the target drives the line.
+    // Returns the line's level in every cycle.
+    virtual Bytes shift(const Bytes &drive, const Bytes &out, size_t bits) = 0;
+    virtual void setSpeed(uint32_t hz) = 0;
+
+private:
+    Bytes transfer(std::span<const uint8_t> request);
+
+    unsigned m_idle = 2, m_retries = 100;
+};
+
+} // namespace probe

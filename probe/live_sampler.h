@@ -1,9 +1,13 @@
 // Samples variables, and follows one stream, on a background thread.
 #pragma once
+#include "probe/connection.h"
 #include "probe/stream.h"
 #include "probe/variables.h"
 
 #include <condition_variable>
+#include <deque>
+#include <functional>
+#include <future>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -12,15 +16,12 @@
 
 namespace probe {
 
-class CmsisDap;
-
 using VariableList = std::shared_ptr<const std::vector<Variable>>;
 
 class LiveSampler {
 public:
     struct Config {
-        std::string serial; // empty: the only probe
-        uint32_t swdHz = 8'000'000;
+        Endpoint endpoint;
         // Compared with target memory once connected; leave `code` empty to skip.
         uint32_t codeAddress = 0;
         std::vector<uint32_t> code;
@@ -30,7 +31,11 @@ public:
 
     struct Status {
         State state = State::Stopped;
-        std::string error, probeName;
+        std::string error, connection;
+        RunControl::State core = RunControl::State::Running;
+        RunControl::Reason haltReason = RunControl::Reason::None;
+        uint32_t pc = 0;       // while halted
+        bool liveReads = true; // false: nothing can be sampled over this connection
         double coreHz = 0;            // 0: no usable cycle counter, so times come from the host
         bool programMismatch = false; // target memory differs from Config::code
 
@@ -55,14 +60,22 @@ public:
     LiveSampler(const LiveSampler &) = delete;
     LiveSampler &operator=(const LiveSampler &) = delete;
 
-    // Never resets or halts the target. It writes only to switch on the cycle counter
-    // and, for an RTT stream, to move that buffer's read position.
+    // Does not reset or halt the target by itself, but call() can, and so do most GDB
+    // servers for a moment on connecting. It writes only to switch on the cycle counter and,
+    // for an RTT stream, to move that buffer's read position.
     void start(Config config);
     void stop();
     // Can be called while running; an empty list pauses sampling.
     void setVariables(std::vector<Variable> variables);
 
     void setStream(std::optional<StreamSource> source);
+
+    // Runs `f` on the sampling thread, between samples, and waits for it. Rethrows what `f`
+    // throws, and throws if there is no connection. Sampling pauses while the core is
+    // halted. Stopping removes breakpoints and lets the core run.
+    void call(std::function<void(Memory &, RunControl &)> f) { post(std::move(f)).get(); }
+    // The same without waiting.
+    std::future<void> post(std::function<void(Memory &, RunControl &)> f);
 
     // Hands over what has arrived since the last call.
     std::vector<Batch> poll();
@@ -72,9 +85,14 @@ public:
 private:
     void run(const Config &config);
     struct TimeLine;
-    void sample(CmsisDap &dap, MemAp &mem);
-    void sampleFast(CmsisDap &dap, MemAp &mem, const VariableList &vars, TimeLine &time);
-    void sampleWithStream(MemAp &mem, const VariableList &vars, const std::shared_ptr<const StreamSource> &source,
+    struct Job {
+        std::function<void(Memory &, RunControl &)> f;
+        std::promise<void> done;
+    };
+    void sample(Connection &connection);
+    void finish(State state, const std::string &error);
+    bool sampleFast(Memory &mem, const VariableList &vars, TimeLine &time, bool prompt);
+    void sampleWithStream(Memory &mem, RunControl &core, const VariableList &vars, const std::shared_ptr<const StreamSource> &source,
                           StreamReader &reader, TimeLine &time);
     void queue(std::vector<Batch> &batches, const VariableList &vars, const std::vector<double> &rows);
 
@@ -84,6 +102,7 @@ private:
     // Guarded by m_mutex.
     VariableList m_variables = std::make_shared<std::vector<Variable>>();
     std::shared_ptr<const StreamSource> m_stream;
+    std::deque<std::shared_ptr<Job>> m_jobs;
     bool m_stop = false;
     Status m_status;
     std::vector<Batch> m_batches, m_streamBatches;
