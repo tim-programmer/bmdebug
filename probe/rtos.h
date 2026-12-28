@@ -16,6 +16,7 @@ struct RtosTask {
     uint32_t id = 0; // address of its control block
     std::string name;
     State state = State::Ready;
+    bool idle = false; // runs when there is nothing to do
     uint32_t priority = 0, basePriority = 0; // they differ while it has inherited one
     std::string waitingFor;                  // empty if it does not wait
     std::optional<uint32_t> ticksLeft;       // until it stops waiting
@@ -34,6 +35,9 @@ public:
     virtual void update(const Snapshot &snapshot) = 0;
     // Forgets what it has found, for instance because the target was reset.
     virtual void clear() = 0;
+
+    // Holds the running task's `id`. Nothing if there are several cores, with one each.
+    virtual std::optional<Variable> current() const = 0;
 
     const std::vector<RtosTask> &tasks() const { return m_tasks; }
     bool started() const { return m_started; }  // whether the scheduler runs

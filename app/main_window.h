@@ -10,6 +10,8 @@
 #include <QMainWindow>
 #include <QTimer>
 #include <deque>
+#include <map>
+#include <set>
 #include <future>
 #include <memory>
 
@@ -65,6 +67,7 @@ public:
     bool setWatched(const QString &path, bool on);
     PlotWidget *plot() const { return m_plot; }
     SpectrumWidget *spectrum() const { return m_spectrum; }
+    const History &taskHistory() const { return m_taskHistory; }
     double sampleRate() const { return m_rate; }
 
 protected:
@@ -87,6 +90,8 @@ private:
     void writeValue(const probe::Edit &edit);
     void showStatus(const probe::LiveSampler::Status &status);
     void updateGdb(); // starts or ends it, depending on what is shown
+    void updateTimeline(); // starts or ends sampling the running task
+    void updateLoad();
     void readLimits(const probe::LiveSampler::Status &status);
     void showEndpoint();
     // Hands run control to the source debugger's GDB, which halts the core for a moment.
@@ -97,6 +102,7 @@ private:
     QString haltText(const probe::LiveSampler::Status &status);
 
     History m_history, m_streamHistory;
+    History m_taskHistory; // which task ran, at the times of m_history
     probe::LiveSampler m_sampler;
     std::unique_ptr<probe::GdbServer> m_gdb; // uses the sampler, so it must go first
     std::unique_ptr<probe::GdbServer> m_ownGdb; // for the source debugger
@@ -125,7 +131,9 @@ private:
     QElapsedTimer m_valueTimer;
     TaskPanel *m_tasks;
     QDockWidget *m_tasksDock;
-    QElapsedTimer m_tasksTimer;
+    QElapsedTimer m_tasksTimer, m_loadTimer;
+    std::set<uint32_t> m_ran;             // tasks that ran at all, for the timeline
+    std::map<uint32_t, probe::RtosTask> m_seen; // as last known, even if they are gone
     QString m_fault; // what is wrong while the core is in a fault handler, or else empty
     bool m_tasksAsked = false; // whether the round under way is for the tasks as well
     PlotWidget *m_plot;

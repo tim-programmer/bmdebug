@@ -27,6 +27,7 @@
 #define configUSE_TIMERS 0
 
 #define INCLUDE_vTaskDelay 1
+#define INCLUDE_xTaskDelayUntil 1
 #define INCLUDE_vTaskDelete 1
 #define INCLUDE_vTaskSuspend 1
 
@@ -34,6 +35,11 @@
 #ifndef MINIMAL
 #define configRECORD_STACK_HIGH_ADDRESS 1
 #define INCLUDE_uxTaskGetStackHighWaterMark 1
+/* Counts each task's time in cycles, to check the debugger's figures. */
+#define configGENERATE_RUN_TIME_STATS 1
+#define portCONFIGURE_TIMER_FOR_RUN_TIME_STATS() \
+    (*(volatile unsigned *)0xE000EDFCu |= 1u << 24, *(volatile unsigned *)0xE0001000u |= 1u)
+#define portGET_RUN_TIME_COUNTER_VALUE() (*(volatile unsigned *)0xE0001004u)
 #endif
 
 #define configASSERT(x) ((x) ? (void)0 : __builtin_trap())

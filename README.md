@@ -70,7 +70,11 @@ zero", even while you are only plotting.
 
 If the program contains FreeRTOS, a **Tasks** panel appears: every task with its state,
 priority, what it waits for and for how much longer, and its stack. It updates about twice a
-second while the core runs, and cost about 1% of the sampling speed with 15 tasks.
+second while the core runs, and cost about 1% of the sampling speed with 17 tasks.
+
+**CPU load and timeline** also samples which task is running, along with the plotted variables.
+The plot then shows when each task ran, on the same time axis, and the table each one's share
+of the core over the last second. With the plot frozen, it is the share of the visible part.
 
 - `tasks.c` has to be compiled with `-g`. For names of queues and semaphores, `queue.c` too.
 - **Stack now** is from when the task last stopped running. **Stack peak** is the most it ever
@@ -80,9 +84,14 @@ second while the core runs, and cost about 1% of the sampling speed with 15 task
 - A queue, semaphore, mutex or event group is called by the global variable that holds its
   handle, and shown as an address if there is none.
 - The kernel's data changes while it is read, so a task that is just being created or deleted
-  can show up a moment late.
-- Tested with V11.3.3 on one core. Not yet there: CPU load, call stacks of waiting tasks, and
-  other kernels.
+  can show up a moment late, and **Ticks left** can be some tens of ticks too high.
+- The timeline costs as much as one more plotted variable: with two of them, sampling went from
+  13,900 to 9,700 samples/s. Switch it off in the panel, or close the panel, for the full speed.
+- The firmware needs no changes for the load. In a test it was within 0.1 percentage points of
+  FreeRTOS's own run-time counters. It is sampled, so the timeline can miss a task that runs for
+  less than the time between two samples. Interrupts count for the task that they interrupt.
+- Tested with V11.3.3 on one core. The timeline needs a kernel for one core. Not yet there: call
+  stacks of waiting tasks, and other kernels.
 
 ### Spectrum (F7)
 

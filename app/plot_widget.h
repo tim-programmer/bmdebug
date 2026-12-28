@@ -23,6 +23,18 @@ public:
     void setPaused(bool paused);
     double viewEnd() const; // time at the right-hand edge
 
+    // Below the lanes: which task was running, one row each. `history` holds the id of the one
+    // that ran as its only variable, and may be null or have none. Ids without a row share one.
+    struct TaskRow {
+        uint32_t id;
+        QString name;
+        bool idle;
+        bool operator==(const TaskRow &) const = default;
+    };
+    void setTaskHistory(const History *history) { m_taskHistory = history; }
+    void setTasks(std::vector<TaskRow> rows);
+    const std::vector<TaskRow> &tasks() const { return m_tasks; }
+
     QSize sizeHint() const override { return {900, 600}; }
     QSize minimumSizeHint() const override { return {300, 160}; }
 
@@ -44,11 +56,16 @@ protected:
 private:
     void moveView(double end);
     QRectF plotArea() const;
+    QRectF laneArea() const; // without the timeline
+    bool hasTimeline() const { return m_taskHistory && !m_taskHistory->variables().empty(); }
+    void drawTimeline(QPainter &p, const QRectF &area, const std::vector<double> &timeTicks) const;
 
     // Times of the oldest and newest samples of anything plotted.
     std::optional<std::pair<double, double>> recorded() const;
 
     const std::vector<const History *> m_histories;
+    const History *m_taskHistory = nullptr;
+    std::vector<TaskRow> m_tasks;
     std::vector<int> m_colors;
     double m_span = 1.0;
     std::optional<double> m_viewEnd; // set while paused

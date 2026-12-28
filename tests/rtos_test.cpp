@@ -1,6 +1,8 @@
 // The tasks of a real FreeRTOS, against the board running poc/rtos. First without a window.
 // Usage: rtos_test RTOS_ELF SCREENSHOT_DIR [minimal]
 #include "app/main_window.h"
+#include "app/plot_widget.h"
+#include "app/task_load.h"
 #include "app/task_panel.h"
 #include "probe/connection.h"
 #include "probe/rtos.h"
@@ -8,6 +10,7 @@
 
 #include <QAction>
 #include <QApplication>
+#include <QCheckBox>
 #include <QDockWidget>
 #include <QLabel>
 #include <QSettings>
@@ -67,6 +70,71 @@ static void testWindow(const QString &elf, const QString &shots, bool minimal)
     if (!minimal)
         WAIT(cell(w, "deep", TaskModel::StackPeak).data().toString() == "524 of 1,024");
 
+    // The timeline works with nothing plotted.
+    auto *plot = w.findChild<PlotWidget *>();
+    const auto rowNames = [&] {
+        QStringList names;
+        for (const auto &r : plot->tasks())
+            names << r.name;
+        return names;
+    };
+    CHECK(w.taskHistory().variables().size() == 1);
+    WAIT(rowNames().contains("worker") && rowNames().contains("quick") && rowNames().contains("busy"));
+    CHECK(!plot->tasks().empty() && plot->tasks().back().name == "IDLE" && plot->tasks().back().idle);
+    CHECK(!rowNames().contains("stopped"));
+    WAIT(cell(w, "worker", TaskModel::Load).data().toString().endsWith("%"));
+    WAIT(w.tasks()->summary()->text().contains("% busy"));
+    std::printf("      rows: %s\n", qPrintable(rowNames().join(", ")));
+
+    // The load against what FreeRTOS counts, over the same time.
+    if (!minimal) {
+        CHECK(w.setPlotted("g_worker_cycles", true) && w.setPlotted("g_quick_cycles", true));
+        QTest::qWait(500);
+        const uint64_t from = w.history().end();
+        QTest::qWait(6000);
+        const History &h = w.history();
+        const uint64_t to = h.end() - 1;
+        const double t0 = h.time(from), t1 = h.time(to);
+        const auto load = taskLoad(w.taskHistory(), t0, t1);
+        double sum = 0;
+        for (const auto &[id, share] : load)
+            sum += share;
+        CHECK(std::abs(sum - 1) < 1e-9);
+        for (size_t c = 0; c < 2; c++) {
+            const QString name = c ? "quick" : "worker";
+            const double counted = (h.value(c, to) - h.value(c, from)) / (t1 - t0) / w.status().coreHz;
+            double sampled = 0;
+            for (const auto &r : plot->tasks())
+                if (r.name == name && load.contains(r.id))
+                    sampled = load.at(r.id);
+            std::printf("      %s: %.2f%% sampled, %.2f%% by FreeRTOS\n", qPrintable(name), 100 * sampled, 100 * counted);
+            CHECK(counted > 0.02 && std::abs(sampled - counted) < 0.01);
+        }
+        plot->setSpan(0.05);
+        QTest::qWait(300);
+        w.grab().save(shots + "/timeline.png");
+        plot->setSpan(1);
+        CHECK(w.setPlotted("g_worker_cycles", false) && w.setPlotted("g_quick_cycles", false));
+    }
+
+    // Ending a halt leaves a gap that counts for nobody.
+    w.toggleHalt();
+    WAIT(w.status().core == RunControl::State::Halted);
+    QTest::qWait(1000);
+    w.toggleHalt();
+    WAIT(w.status().core != RunControl::State::Halted);
+    QTest::qWait(300);
+    {
+        const double end = w.taskHistory().time(w.taskHistory().end() - 1);
+        double most = 0;
+        for (const auto &[id, share] : taskLoad(w.taskHistory(), end - 1.4, end))
+            for (const auto &r : plot->tasks())
+                if (r.id == id && r.name != "busy")
+                    most = std::max(most, share);
+        std::printf("      most of any but busy, across a halt: %.1f%%\n", 100 * most);
+        CHECK(most < 0.4);
+    }
+
     // What it costs the plots.
     CHECK(w.setPlotted("g_busy", true) && w.setPlotted("g_created", true));
     QTest::qWait(500);
@@ -82,6 +150,11 @@ static void testWindow(const QString &elf, const QString &shots, bool minimal)
         const double step = (h.time(b - 1) - h.time(a)) / double(b - 1 - a);
         return Run{1 / step, gap / step};
     };
+    const Run timeline = sample();
+    w.tasks()->setTimeline(false);
+    CHECK(w.taskHistory().variables().empty());
+    QTest::qWait(500);
+    CHECK(cell(w, "worker", TaskModel::Load).data().toString().isEmpty() && !w.tasks()->summary()->text().contains("busy"));
     const Run with = sample();
     // How often the table changes, by a number that always does.
     int changes = 0;
@@ -89,6 +162,8 @@ static void testWindow(const QString &elf, const QString &shots, bool minimal)
     for (t.restart(); t.elapsed() < 3000; QTest::qWait(5))
         if (const QString now = w.tasks()->summary()->text(); std::exchange(last, now) != now)
             changes++;
+    w.tasks()->setTimeline(true);
+    QTest::qWait(1500);
     w.grab().save(shots + (minimal ? "/tasks-minimal.png" : "/tasks.png"));
 
     // The selection stays with its task while others come and go.
@@ -99,11 +174,13 @@ static void testWindow(const QString &elf, const QString &shots, bool minimal)
     dock->close();
     QTest::qWait(300);
     const Run without = sample();
-    for (const auto &[name, r] : {std::pair("tasks shown", with), {"tasks hidden", without}})
+    for (const auto &[name, r] : {std::pair("with timeline", timeline), {"tasks shown", with}, {"tasks hidden", without}})
         std::printf("      %s: %.0f samples/s, longest gap %.1f samples\n", name, r.rate, r.gap);
     std::printf("      the table changed %.1f times a second\n", changes / 3.0);
     CHECK(with.rate > 0.85 * without.rate && with.gap < 4.5);
     CHECK(changes >= 4);
+
+    CHECK(w.taskHistory().variables().empty()); // hidden, it costs nothing
 
     // Closed, it stays closed; halted, it still works.
     CHECK(w.openElf(elf) && dock->isHidden());
@@ -174,7 +251,7 @@ try {
         for (const auto &t : rtos->tasks()) {
             seen[t.name] = t.state;
             strange += t.name != "IDLE" && t.name != "brief" && t.name != "busy" && t.name != "deep" && t.name != "churn" &&
-                       t.name != "sleeper" && t.name != "sender" && !steady.contains(t.name);
+                       t.name != "worker" && t.name != "quick" && t.name != "sleeper" && t.name != "sender" && !steady.contains(t.name);
         }
         for (const auto &[name, state] : steady)
             if (!seen.contains(name) || seen[name] != state)

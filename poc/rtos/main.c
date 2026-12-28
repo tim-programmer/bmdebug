@@ -23,6 +23,16 @@ volatile uint32_t g_busy, g_created;
 volatile uint32_t g_deep_free; /* bytes never used, by FreeRTOS's own count */
 
 static void busy(void *p) { (void)p; for (;;) g_busy++; }
+/* Cycles that these two had by FreeRTOS's own count, up to their latest start. */
+volatile uint32_t g_worker_cycles, g_quick_cycles;
+#ifndef MINIMAL
+#define COUNT(to) (to) = ulTaskGetRunTimeCounter(NULL)
+#else
+#define COUNT(to) (void)0
+#endif
+static void burn(uint32_t n) { while (n--) __asm volatile("nop"); }
+static void worker(void *p) { TickType_t t = xTaskGetTickCount(); (void)p; for (;;) { COUNT(g_worker_cycles); burn(9000); vTaskDelayUntil(&t, 10); } }
+static void quick(void *p) { TickType_t t = xTaskGetTickCount(); (void)p; for (;;) { COUNT(g_quick_cycles); burn(200); vTaskDelayUntil(&t, 1); } }
 static void sleeper(void *p) { (void)p; for (;;) vTaskDelay(5000); }
 static void receiver(void *p) { char c; (void)p; for (;;) xQueueReceive(g_commands, &c, portMAX_DELAY); }
 static void sender(void *p) { char c = 0; (void)p; for (;;) xQueueSend(g_queues.full, &c, 7000); }
@@ -93,6 +103,8 @@ __attribute__((noreturn, used)) static void run(void)
     g_events = xEventGroupCreate();
     xQueueCreateStatic(1, 4, s_mailbox_data, &s_mailbox);
     xTaskCreate(busy, "busy", 128, NULL, 0, NULL); /* shares its time with the idle task, which frees deleted ones */
+    xTaskCreate(worker, "worker", 160, NULL, 1, NULL);
+    xTaskCreate(quick, "quick", 160, NULL, 4, NULL);
     xTaskCreate(sleeper, "sleeper", 160, NULL, 3, NULL);
     xTaskCreate(receiver, "receiver", 160, NULL, 4, NULL);
     xTaskCreate(sender, "sender", 160, NULL, 3, NULL);

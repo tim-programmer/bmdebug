@@ -1,5 +1,6 @@
 #include "app/plot_widget.h"
 #include "app/axes.h"
+#include "app/task_load.h"
 
 #include <QContextMenuEvent>
 #include <QMenu>
@@ -80,7 +81,10 @@ double PlotWidget::viewEnd() const
 std::optional<std::pair<double, double>> PlotWidget::recorded() const
 {
     std::optional<std::pair<double, double>> range;
-    for (const auto *h : m_histories) {
+    auto histories = m_histories;
+    if (m_taskHistory)
+        histories.push_back(m_taskHistory);
+    for (const auto *h : histories) {
         if (h->empty() || h->variables().empty())
             continue;
         const double first = h->time(h->begin()), last = h->time(h->end() - 1);
@@ -107,6 +111,117 @@ QRectF PlotWidget::plotArea() const
                                    -fm.height() * 2 - 12);
 }
 
+QRectF PlotWidget::laneArea() const
+{
+    QRectF area = plotArea();
+    if (!hasTimeline())
+        return area;
+    const QFontMetricsF fm(font());
+    const double header = fm.height() + 6, wanted = header + double(m_tasks.size() + 1) * (fm.height() + 2);
+    const bool lanes = !lanesOf(m_histories).empty();
+    area.setHeight(area.height() - (lanes ? std::min(wanted, area.height() * 0.5) + 8 : area.height()));
+    return area;
+}
+
+void PlotWidget::setTasks(std::vector<TaskRow> rows)
+{
+    if (rows == m_tasks)
+        return;
+    m_tasks = std::move(rows);
+    update();
+}
+
+void PlotWidget::drawTimeline(QPainter &p, const QRectF &area, const std::vector<double> &timeTicks) const
+{
+    const QColor base = palette().color(QPalette::Base), ink = palette().color(QPalette::Text);
+    const QColor muted = mix(base, ink, 0.65), grid = mix(base, ink, 0.12);
+    const QFontMetricsF fm(font());
+    const History &h = *m_taskHistory;
+    const double t1 = viewEnd(), t0 = t1 - m_span, headerH = fm.height() + 6;
+    const QRectF plot = area.adjusted(0, headerH, 0, 0);
+    const auto toX = [&](double t) { return plot.left() + (t - t0) / m_span * plot.width(); };
+    const size_t columns = size_t(std::max(1.0, std::ceil(plot.width())));
+
+    // How much of each pixel column each task had. The last row is for tasks without one.
+    const size_t other = m_tasks.size();
+    std::vector<std::vector<float>> share(other + 1, std::vector<float>(columns));
+    const auto rowOf = [&](double id) {
+        const auto it = std::find_if(m_tasks.begin(), m_tasks.end(), [&](const TaskRow &r) { return r.id == uint32_t(id); });
+        return size_t(it - m_tasks.begin());
+    };
+    uint64_t from = h.find(t0);
+    const uint64_t to = std::min(h.end(), h.find(t1) + 1);
+    from = std::max(h.begin(), from ? from - 1 : 0);
+    const double longest = longestStep(h, from, to);
+    double lastId = NAN;
+    size_t row = other;
+    for (uint64_t i = from; i + 1 < to; i++) {
+        const double id = h.value(0, i), begin = h.time(i), end = h.time(i + 1);
+        if (!std::isfinite(id) || end - begin > longest)
+            continue;
+        if (id != lastId) {
+            row = rowOf(id);
+            lastId = id;
+        }
+        const double a = std::max(0.0, toX(begin) - plot.left()), b = std::min(double(columns), toX(end) - plot.left());
+        for (size_t x = size_t(a); double(x) < b; x++)
+            share[row][x] += float(std::min(b, double(x + 1)) - std::max(a, double(x)));
+    }
+    const bool others = std::any_of(share[other].begin(), share[other].end(), [](float s) { return s > 0; });
+    const size_t rows = other + others;
+
+    p.setPen(ink);
+    p.drawText(QPointF(plot.left(), area.top() + fm.ascent()), tr("Running task"));
+    p.setPen(QPen(grid, 1));
+    for (double t : timeTicks)
+        p.drawLine(QPointF(toX(t), plot.top()), QPointF(toX(t), plot.bottom()));
+    if (rows == 0)
+        return;
+    const double rowH = std::min(plot.height() / double(rows), fm.height() + 2);
+    const auto name = [&](size_t r) { return r < other ? m_tasks[r].name : tr("others"); };
+
+    // The task at the cursor, or the newest one.
+    std::optional<size_t> at;
+    if (to > from) {
+        uint64_t i = to - 1;
+        if (m_cursorX && *m_cursorX >= plot.left() && *m_cursorX <= plot.right()) {
+            i = h.find(t0 + (*m_cursorX - plot.left()) / plot.width() * m_span);
+            i = std::clamp(i ? i - 1 : 0, from, to - 1); // a sample holds until the next one
+        }
+        if (std::isfinite(h.value(0, i)))
+            at = rowOf(h.value(0, i));
+    }
+    if (at) {
+        p.setPen(ink);
+        p.drawText(QRectF(plot.left(), area.top(), plot.width(), fm.height()), Qt::AlignRight | Qt::AlignTop, name(*at));
+    }
+
+    const QColor accent = palette().color(QPalette::Highlight);
+    for (size_t r = 0; r < rows; r++) {
+        const double top = plot.top() + double(r) * rowH;
+        if (rowH >= fm.height() * 0.8) {
+            p.setPen(at == r ? ink : muted);
+            p.drawText(QRectF(4, top, plot.left() - 10, rowH), Qt::AlignRight | Qt::AlignVCenter,
+                       fm.elidedText(name(r), Qt::ElideRight, plot.left() - 10));
+        }
+        p.setPen(QPen(grid, 1));
+        p.drawLine(QPointF(plot.left(), top + rowH), QPointF(plot.right(), top + rowH));
+        const QColor full = r < other && m_tasks[r].idle ? mix(base, ink, 0.35) : accent;
+        // Shades in a few steps, so that neighbours can be drawn as one. Even a little shows.
+        constexpr int kShades = 12;
+        const auto shade = [&](size_t x) { return share[r][x] <= 0 ? 0 : std::clamp(int(std::ceil(share[r][x] * kShades - 0.01f)), 1, kShades); };
+        for (size_t x = 0; x < columns;) {
+            const int s = shade(x);
+            const size_t start = x;
+            while (x < columns && shade(x) == s)
+                x++;
+            if (s > 0)
+                p.fillRect(QRectF(plot.left() + double(start), top + 2, double(x - start), std::max(1.0, rowH - 3)),
+                           mix(base, full, 0.25 + 0.75 * s / kShades));
+        }
+    }
+}
+
 void PlotWidget::paintEvent(QPaintEvent *)
 {
     QPainter p(this);
@@ -115,11 +230,12 @@ void PlotWidget::paintEvent(QPaintEvent *)
     p.fillRect(rect(), base);
 
     const auto lanes = lanesOf(m_histories);
-    if (lanes.empty() || !recorded()) {
+    const bool nothing = lanes.empty() && !hasTimeline();
+    if (nothing || !recorded()) {
         p.setPen(muted);
         p.drawText(rect(), Qt::AlignCenter | Qt::TextWordWrap,
-                   lanes.empty() ? tr("Tick variables on the left to plot them.")
-                                : tr("No samples yet. Press Start to connect."));
+                   nothing ? tr("Tick variables on the left to plot them.")
+                           : tr("No samples yet. Press Start to connect."));
         return;
     }
 
@@ -149,7 +265,8 @@ void PlotWidget::paintEvent(QPaintEvent *)
     }
 
     const double headerH = fm.height() + 6, gap = 8;
-    const double laneH = (area.height() - gap * double(lanes.size() - 1)) / double(lanes.size());
+    const QRectF upper = laneArea();
+    const double laneH = (upper.height() - gap * double(lanes.size() - 1)) / double(lanes.size());
 
     // Time axis, shared by all lanes.
     const double timeStep = tickStep(m_span, area.width() / 110);
@@ -162,6 +279,9 @@ void PlotWidget::paintEvent(QPaintEvent *)
         p.drawText(QRectF(toX(t) - 60, area.bottom() + 4, 120, fm.height()), Qt::AlignCenter, tickLabel(t, timeStep));
     p.drawText(QRectF(area.left(), area.bottom() + 6 + fm.height(), area.width(), fm.height()), Qt::AlignCenter,
                tr("time since start (s)"));
+
+    if (hasTimeline())
+        drawTimeline(p, area.adjusted(0, lanes.empty() ? 0 : upper.height() + gap, 0, 0), timeTicks);
 
     for (size_t v = 0; v < lanes.size(); v++) {
         const History &h = *lanes[v].history;
@@ -354,7 +474,7 @@ void PlotWidget::leaveEvent(QEvent *)
 void PlotWidget::contextMenuEvent(QContextMenuEvent *e)
 {
     const auto lanes = lanesOf(m_histories);
-    const QRectF area = plotArea();
+    const QRectF area = laneArea();
     const double lane = (e->pos().y() - area.top()) / area.height() * double(lanes.size());
     if (lanes.empty() || lane < 0 || lane >= double(lanes.size()))
         return;

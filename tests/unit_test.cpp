@@ -1,6 +1,7 @@
 #include "app/mi.h"
 #include "app/csv.h"
 #include "app/history.h"
+#include "app/task_load.h"
 #include "app/spectrum.h"
 #include "probe/rsp.h"
 #include "probe/rtos.h"
@@ -572,6 +573,41 @@ private slots:
         t.start();
         QVERIFY(writeCsv(h, h.begin(), h.end(), out));
         qInfo("full history, 8 variables: %lld ms, %lld MB", t.elapsed(), out.size() >> 20);
+    }
+
+    void taskLoadOfGapsAndUnknowns()
+    {
+        History h(4096);
+        QVERIFY(taskLoad(h, 0, 1).empty());
+        const Variable v{"pxCurrentTCB", 0, Type::U32};
+        h.setVariables({v});
+        QVERIFY(taskLoad(h, 0, 1).empty());
+        // A quarter of the time for one, then a long halt, then samples without the variable.
+        double t = 0;
+        for (int i = 0; i < 1000; i++, t += 1e-3)
+            h.append({v}, std::vector<double>{t, i % 4 ? 0x20001000p0 : 0x20002000p0});
+        t += 5;
+        for (int i = 0; i < 1000; i++, t += 1e-3)
+            h.append({v}, std::vector<double>{t, i % 4 ? 0x20001000p0 : 0x20002000p0});
+        for (int i = 0; i < 500; i++, t += 1e-3)
+            h.append({}, std::vector<double>{t});
+        const auto load = taskLoad(h, 0, t);
+        QCOMPARE(load.size(), 2u);
+        QVERIFY(std::abs(load.at(0x20002000) - 0.25) < 0.002);
+        QVERIFY(std::abs(load.at(0x20001000) + load.at(0x20002000) - 1) < 1e-9);
+        QVERIFY(taskLoad(h, 2, 3).empty()); // inside the halt
+        QVERIFY(taskLoad(h, 3, 2).empty()); // backwards
+        // A full history, as for a frozen minute.
+        History big;
+        big.setVariables({v});
+        std::vector<double> rows;
+        for (int i = 0; i < 1 << 20; i++)
+            rows.insert(rows.end(), {i * 6e-5, double(0x20000000 + i % 7 * 256)});
+        big.append({v}, rows);
+        QElapsedTimer timer;
+        timer.start();
+        QCOMPARE(taskLoad(big, 0, 100).size(), 7u);
+        qInfo("load of 1M samples: %lld ms", timer.elapsed());
     }
 
     void historyWraps()

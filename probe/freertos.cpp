@@ -76,6 +76,11 @@ public:
         m_tick = address("xTickCount");
         m_running = address("xSchedulerRunning");
         m_delayedNow = address("pxDelayedTaskList");
+        if (const auto idle = program.node("xIdleTaskHandles")) // one per core
+            for (uint32_t i = 0; i < program.childCount(*idle); i++)
+                m_idle.push_back(program.child(*idle, i).address);
+        else if (const uint32_t handle = address("xIdleTaskHandle")) // before V11
+            m_idle.push_back(handle);
         if (const auto one = program.node("pxCurrentTCB")) {
             m_current = {one->address};
         } else if (const auto many = program.node("pxCurrentTCBs")) { // several cores
@@ -107,6 +112,11 @@ public:
     bool usable() const { return m_usable; }
     std::string name() const override { return "FreeRTOS"; }
 
+    std::optional<Variable> current() const override
+    {
+        return m_current.size() == 1 ? m_program.find("pxCurrentTCB") : std::nullopt;
+    }
+
     void clear() override
     {
         m_known.clear();
@@ -121,6 +131,7 @@ public:
             if (a)
                 words.push_back(a);
         words.insert(words.end(), m_current.begin(), m_current.end());
+        words.insert(words.end(), m_idle.begin(), m_idle.end());
         for (const auto &[list, kind] : m_lists)
             for (const uint32_t link : {m_next, m_previous})
                 words.push_back(list + m_end + link);
@@ -332,6 +343,7 @@ private:
         for (char &c : t.name)
             if (uint8_t(c) < 0x20)
                 c = '?';
+        t.idle = std::any_of(m_idle.begin(), m_idle.end(), [&](uint32_t a) { return word(s, a) == tcb; });
         t.priority = *priority;
         t.basePriority = m_base ? word(s, tcb + m_base->offset).value_or(*priority) : *priority;
         bool notify = false;
@@ -546,7 +558,7 @@ private:
     uint32_t m_end = 0, m_listSize = 0;                                                                   // in a list
     std::optional<TypeInfo::Member> m_base, m_stackEnd, m_notify;
     uint32_t m_priorities = 0, m_count = 0, m_tick = 0, m_running = 0, m_delayedNow = 0;
-    std::vector<uint32_t> m_current;
+    std::vector<uint32_t> m_current, m_idle; // addresses of the pointers
     std::map<uint32_t, Kind> m_lists;
     std::optional<Queue> m_queue;
     std::optional<uint32_t> m_group;

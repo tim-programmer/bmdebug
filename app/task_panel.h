@@ -4,21 +4,25 @@
 
 #include <QAbstractTableModel>
 #include <QWidget>
+#include <map>
 #include <vector>
 
+class QCheckBox;
 class QLabel;
 class QTreeView;
 
 class TaskModel : public QAbstractTableModel {
     Q_OBJECT
 public:
-    enum Column { Name, State, Priority, WaitingFor, TicksLeft, StackNow, StackPeak, Columns };
-    enum Role { SortRole = Qt::UserRole + 1, FillRole }; // FillRole: how full a stack is, 0 to 1
+    enum Column { Name, State, Priority, Load, WaitingFor, TicksLeft, StackNow, StackPeak, Columns };
+    enum Role { SortRole = Qt::UserRole + 1, FillRole }; // FillRole: length of the bar, 0 to 1
 
     using QAbstractTableModel::QAbstractTableModel;
     void setTasks(const std::vector<probe::RtosTask> &tasks); // in order of `id`
+    void setLoad(std::map<uint32_t, double> load); // shares of the core's time by task
     void setLive(bool live);
     bool isLive() const { return m_live; }
+    const probe::RtosTask &task(int row) const { return m_tasks[size_t(row)]; }
 
     int rowCount(const QModelIndex &parent = {}) const override { return parent.isValid() ? 0 : int(m_tasks.size()); }
     int columnCount(const QModelIndex &parent = {}) const override { return parent.isValid() ? 0 : Columns; }
@@ -27,6 +31,7 @@ public:
 
 private:
     std::vector<probe::RtosTask> m_tasks;
+    std::map<uint32_t, double> m_load;
     bool m_live = false;
 };
 
@@ -37,14 +42,26 @@ public:
 
     void show(const probe::Rtos &rtos);
     void clear();
+    void setLoad(const std::map<uint32_t, double> &load);
+    // Whether to sample which task runs, which the load and the timeline need.
+    bool timeline() const;
+    void setTimeline(bool on);
+    void setTimelinePossible(bool possible);
     void setLive(bool live); // if not, the last state is shown in grey
 
     QTreeView *table() const { return m_table; }
     QLabel *summary() const { return m_summary; }
     QLabel *hints() const { return m_hints; }
 
+signals:
+    void timelineChanged(bool on);
+
 private:
     TaskModel *m_model;
     QTreeView *m_table;
+    void showSummary();
+
+    QCheckBox *m_timeline;
+    QString m_state, m_busy; // parts of the summary
     QLabel *m_summary, *m_hints;
 };

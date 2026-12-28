@@ -4,6 +4,7 @@
 #include "app/plot_widget.h"
 #include "app/spectrum_widget.h"
 #include "app/variable_model.h"
+#include "app/task_load.h"
 #include "app/task_panel.h"
 #include "app/variable_panel.h"
 #include "probe/faults.h"
@@ -108,6 +109,13 @@ MainWindow::MainWindow()
     addDockWidget(Qt::BottomDockWidgetArea, m_tasksDock);
     m_tasksDock->hide();
     m_tasksDock->toggleViewAction()->setVisible(false);
+    m_plot->setTaskHistory(&m_taskHistory);
+    m_tasks->setTimeline(QSettings().value(QStringLiteral("timeline"), true).toBool());
+    connect(m_tasks, &TaskPanel::timelineChanged, this, [this](bool on) {
+        QSettings().setValue(QStringLiteral("timeline"), on);
+        updateTimeline();
+    });
+    connect(m_tasksDock->toggleViewAction(), &QAction::toggled, this, &MainWindow::updateTimeline, Qt::QueuedConnection);
 
     // Source debugger.
     m_debugger = new Debugger(this);
@@ -406,6 +414,10 @@ bool MainWindow::openElf(const QString &path, bool quiet)
     m_tasksDock->toggleViewAction()->setVisible(rtos != nullptr);
     m_tasksDock->setVisible(rtos && QSettings().value(QStringLiteral("showTasks"), true).toBool());
     m_rtos = std::move(rtos);
+    m_tasks->setTimelinePossible(m_rtos && m_rtos->current());
+    m_ran.clear();
+    m_seen.clear();
+    m_plot->setTasks({});
     if (!m_rtos)
         if (const auto kernel = probe::rtosInSymbols(path.toStdString()); !kernel.empty())
             statusBar()->showMessage(tr("Compile the source files of %1 with -g to see its tasks.").arg(QString::fromStdString(kernel)), 15000);
@@ -433,7 +445,9 @@ bool MainWindow::openElf(const QString &path, bool quiet)
     if (!setStream(stream, m_streamFormat->text()))
         setStream({});
 
+    m_taskHistory.setVariables({});
     applySelection();
+    updateTimeline();
     for (const auto &name : plotted)
         setPlotted(name, true);
 
@@ -446,6 +460,54 @@ bool MainWindow::setPlotted(const QString &name, bool on)
 {
     const auto variable = m_program.find(name.toStdString());
     return variable && select(*variable, on);
+}
+
+void MainWindow::updateTimeline()
+{
+    std::vector<probe::Variable> wanted;
+    if (m_rtos && !m_tasksDock->isHidden() && m_tasks->timeline())
+        if (const auto current = m_rtos->current())
+            wanted = {*current};
+    if (wanted == m_taskHistory.variables())
+        return;
+    m_taskHistory.setVariables(wanted);
+    if (wanted.empty())
+        m_tasks->setLoad({});
+    applySelection();
+    m_plot->update();
+}
+
+void MainWindow::updateLoad()
+{
+    if (m_taskHistory.variables().empty() || (m_loadTimer.isValid() && m_loadTimer.elapsed() < 250))
+        return;
+    m_loadTimer.start();
+    const double end = m_plot->viewEnd();
+    const auto load = taskLoad(m_taskHistory, end - (m_plot->paused() ? m_plot->span() : 1), end);
+    m_tasks->setLoad(load);
+    for (const auto &t : m_rtos->tasks())
+        m_seen[t.id] = t;
+    const auto gone = [&](uint32_t id) {
+        return !load.contains(id) && std::none_of(m_rtos->tasks().begin(), m_rtos->tasks().end(), [&](const auto &t) { return t.id == id; });
+    };
+    for (const auto &[id, share] : load)
+        m_ran.insert(id);
+    std::erase_if(m_ran, gone);
+    // The most urgent at the top, and the idle task at the bottom.
+    std::vector<PlotWidget::TaskRow> rows;
+    for (const uint32_t id : m_ran) {
+        const auto it = m_seen.find(id);
+        if (it == m_seen.end() && id < 0x100)
+            continue; // the kernel has not started
+        rows.push_back({id, it != m_seen.end() ? QString::fromUtf8(it->second.name) : QStringLiteral("0x%1").arg(id, 8, 16, QLatin1Char('0')),
+                        it != m_seen.end() && it->second.idle});
+    }
+    const auto rank = [&](const PlotWidget::TaskRow &r) {
+        const auto it = m_seen.find(r.id);
+        return std::pair(r.idle, it != m_seen.end() ? -int(it->second.basePriority) : 0);
+    };
+    std::stable_sort(rows.begin(), rows.end(), [&](const auto &a, const auto &b) { return rank(a) < rank(b); });
+    m_plot->setTasks(std::move(rows));
 }
 
 bool MainWindow::select(const probe::Variable &variable, bool on)
@@ -471,7 +533,11 @@ void MainWindow::applySelection()
 {
     m_history.setVariables(m_selected);
     updateLanes();
-    m_sampler.setVariables(m_selected);
+    auto sampled = m_selected;
+    for (const auto &v : m_taskHistory.variables())
+        if (std::find(sampled.begin(), sampled.end(), v) == sampled.end())
+            sampled.push_back(v);
+    m_sampler.setVariables(sampled);
     showStatus(m_sampler.status());
     showMarks();
 }
@@ -763,6 +829,7 @@ void MainWindow::start()
     config.codeAddress = m_program.codeAddress;
     config.code = m_program.code;
     m_history.clear();
+    m_taskHistory.clear();
     m_streamHistory.clear();
     m_plot->setPaused(false);
     m_rate = 0;
@@ -966,8 +1033,10 @@ void MainWindow::stop()
 void MainWindow::tick()
 {
     const auto status = m_sampler.status(); // before poll(), so nothing sent by then is missed
-    for (const auto &batch : m_sampler.poll())
+    for (const auto &batch : m_sampler.poll()) {
         m_history.append(*batch.variables, batch.rows);
+        m_taskHistory.append(*batch.variables, batch.rows);
+    }
     if (m_stream->currentIndex() > 0)
         for (const auto &batch : m_sampler.pollStream()) {
             setStreamChannels(*batch.variables);
@@ -1001,6 +1070,7 @@ void MainWindow::tick()
         m_plot->update();
     m_spectrum->refresh(m_plot->viewEnd(), !m_timer.isActive());
     updateValues(status);
+    updateLoad();
     readLimits(status);
     showStatus(status);
 }

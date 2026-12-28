@@ -1,7 +1,9 @@
 #include "app/task_panel.h"
 
 #include <QApplication>
+#include <QCheckBox>
 #include <QFont>
+#include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
 #include <QLocale>
@@ -15,8 +17,8 @@ namespace {
 
 constexpr double kNearlyFull = 0.9;
 
-// Draws how full a stack is behind the numbers.
-class StackDelegate : public QStyledItemDelegate {
+// Draws a bar behind the numbers.
+class BarDelegate : public QStyledItemDelegate {
 public:
     using QStyledItemDelegate::QStyledItemDelegate;
 
@@ -79,6 +81,13 @@ void TaskModel::setTasks(const std::vector<probe::RtosTask> &tasks)
         emit dataChanged(index(0, 0), index(int(row) - 1, Columns - 1));
 }
 
+void TaskModel::setLoad(std::map<uint32_t, double> load)
+{
+    m_load = std::move(load);
+    if (!m_tasks.empty())
+        emit dataChanged(index(0, Load), index(rowCount() - 1, Load));
+}
+
 void TaskModel::setLive(bool live)
 {
     if (m_live == live)
@@ -93,9 +102,12 @@ QVariant TaskModel::headerData(int section, Qt::Orientation orientation, int rol
     if (orientation != Qt::Horizontal)
         return {};
     if (role == Qt::DisplayRole) {
-        const QString names[] = {tr("Task"), tr("State"), tr("Priority"), tr("Waiting for"), tr("Ticks left"), tr("Stack now"), tr("Stack peak")};
+        const QString names[] = {tr("Task"), tr("State"), tr("Priority"), tr("CPU"), tr("Waiting for"), tr("Ticks left"), tr("Stack now"), tr("Stack peak")};
         return names[section];
     }
+    if (role == Qt::ToolTipRole && section == Load)
+        return tr("Share of the core's time over the last second, or over the visible part of a frozen plot.\n"
+                  "Interrupts count for the task that they interrupt.");
     if (role == Qt::ToolTipRole && section == StackNow)
         return tr("Bytes in use when the task last stopped running");
     if (role == Qt::ToolTipRole && section == StackPeak)
@@ -110,6 +122,7 @@ QVariant TaskModel::data(const QModelIndex &index, int role) const
     const probe::RtosTask &t = m_tasks[size_t(index.row())];
     const QLocale locale;
     const auto stack = index.column() == StackNow ? t.stackUsed : index.column() == StackPeak ? t.stackPeak : std::nullopt;
+    const auto load = index.column() == Load ? m_load.find(t.id) : m_load.end();
     const bool full = stack && t.stackSize && *stack >= kNearlyFull * *t.stackSize;
     switch (role) {
     case Qt::DisplayRole:
@@ -118,6 +131,9 @@ QVariant TaskModel::data(const QModelIndex &index, int role) const
         case State: return stateText(t.state);
         case Priority:
             return t.priority == t.basePriority ? locale.toString(t.priority) : tr("%1 (own %2)").arg(t.priority).arg(t.basePriority);
+        case Load:
+            return m_load.empty() ? QString() : load == m_load.end() ? QStringLiteral("–")
+                   : load->second < 0.001 ? tr("< 0.1%") : tr("%L1%").arg(100 * load->second, 0, 'f', 1);
         case WaitingFor: return QString::fromStdString(t.waitingFor);
         case TicksLeft: return t.ticksLeft ? locale.toString(*t.ticksLeft) : QString();
         default:
@@ -128,11 +144,14 @@ QVariant TaskModel::data(const QModelIndex &index, int role) const
         case Name: return QString::fromUtf8(t.name).toLower();
         case State: return int(t.state);
         case Priority: return t.priority;
+        case Load: return load == m_load.end() ? 0.0 : load->second;
         case WaitingFor: return QString::fromStdString(t.waitingFor);
         case TicksLeft: return t.ticksLeft ? double(*t.ticksLeft) : 1e12;
         default: return data(index, FillRole).isValid() ? data(index, FillRole) : QVariant(-1.0);
         }
     case FillRole:
+        if (load != m_load.end())
+            return load->second;
         return stack && t.stackSize ? QVariant(double(*stack) / *t.stackSize) : QVariant();
     case Qt::DecorationRole:
         return full ? QVariant(QIcon::fromTheme(QStringLiteral("dialog-warning"))) : QVariant();
@@ -172,12 +191,13 @@ TaskPanel::TaskPanel(QWidget *parent) : QWidget(parent)
     m_table->setAllColumnsShowFocus(true);
     m_table->setSortingEnabled(true);
     m_table->sortByColumn(TaskModel::Priority, Qt::DescendingOrder);
-    auto *delegate = new StackDelegate(this);
+    auto *delegate = new BarDelegate(this);
+    m_table->setItemDelegateForColumn(TaskModel::Load, delegate);
     m_table->setItemDelegateForColumn(TaskModel::StackNow, delegate);
     m_table->setItemDelegateForColumn(TaskModel::StackPeak, delegate);
     // Wide enough for what usually goes there, so that columns do not move with the values.
     const auto wide = [this](const char *text) { return m_table->fontMetrics().horizontalAdvance(QLatin1String(text)) + 24; };
-    const char *const samples[] = {"configTASK_NAME", "suspended", "10 (own 10)", "data in queue g_commands.full", "Ticks left...", "10,000 of 10,000", "10,000 of 10,000"};
+    const char *const samples[] = {"configTASK_NAME", "suspended", "10 (own 10)", "100.0%", "data in queue g_commands.full", "Ticks left...", "10,000 of 10,000", "10,000 of 10,000"};
     for (int c = 0; c < TaskModel::Columns; c++)
         m_table->setColumnWidth(c, wide(samples[c]));
     m_table->header()->setStretchLastSection(false);
@@ -189,7 +209,15 @@ TaskPanel::TaskPanel(QWidget *parent) : QWidget(parent)
     m_hints->hide();
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(4, 4, 4, 4);
-    layout->addWidget(m_summary);
+    m_timeline = new QCheckBox(tr("CPU load and timeline"));
+    m_timeline->setChecked(true);
+    m_timeline->setToolTip(tr("Samples which task is running, along with the plotted variables, and shows it below them.\n"
+                              "This slows sampling as much as plotting one more variable."));
+    connect(m_timeline, &QCheckBox::toggled, this, &TaskPanel::timelineChanged);
+    auto *top = new QHBoxLayout;
+    top->addWidget(m_summary, 1);
+    top->addWidget(m_timeline);
+    layout->addLayout(top);
     layout->addWidget(m_table);
     layout->addWidget(m_hints);
     clear();
@@ -199,9 +227,10 @@ void TaskPanel::show(const probe::Rtos &rtos)
 {
     m_model->setTasks(rtos.tasks());
     const QString name = QString::fromStdString(rtos.name());
-    m_summary->setText(!rtos.started() ? tr("%1 has not started yet").arg(name)
+    m_state = !rtos.started() ? tr("%1 has not started yet").arg(name)
                        : rtos.complete() ? tr("%1, %2 tasks, tick %L3").arg(name).arg(rtos.tasks().size()).arg(rtos.ticks())
-                                         : tr("%1, looking for tasks…").arg(name));
+                                         : tr("%1, looking for tasks…").arg(name);
+    showSummary();
     QStringList lines;
     for (const auto &h : rtos.hints())
         lines << QString::fromStdString(h);
@@ -212,8 +241,33 @@ void TaskPanel::show(const probe::Rtos &rtos)
 void TaskPanel::clear()
 {
     m_model->setTasks({});
-    m_summary->setText(tr("Start sampling to see the tasks"));
+    setLoad({});
+    m_state = tr("Start sampling to see the tasks");
+    showSummary();
     m_hints->hide();
 }
 
 void TaskPanel::setLive(bool live) { m_model->setLive(live); }
+
+void TaskPanel::setLoad(const std::map<uint32_t, double> &load)
+{
+    m_model->setLoad(load);
+    double idle = 0;
+    bool known = false;
+    for (int row = 0; row < m_model->rowCount(); row++)
+        if (const auto &t = m_model->task(row); t.idle) {
+            known = true;
+            if (const auto it = load.find(t.id); it != load.end())
+                idle += it->second;
+        }
+    m_busy = load.empty() || !known ? QString() : tr("CPU %1% busy").arg(100 * (1 - idle), 0, 'f', 0);
+    showSummary();
+}
+
+void TaskPanel::showSummary() { m_summary->setText(m_busy.isEmpty() ? m_state : m_state + QStringLiteral("  ·  ") + m_busy); }
+
+bool TaskPanel::timeline() const { return m_timeline->isEnabled() && m_timeline->isChecked(); }
+
+void TaskPanel::setTimeline(bool on) { m_timeline->setChecked(on); }
+
+void TaskPanel::setTimelinePossible(bool possible) { m_timeline->setEnabled(possible); }
