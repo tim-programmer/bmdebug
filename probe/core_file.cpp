@@ -20,7 +20,7 @@ constexpr uint32_t kGap = 16;                            // blocks without memor
 constexpr uint32_t kRamStart = 0x20000000, kRamEnd = 0x40000000;
 constexpr uint32_t kMostAround = 2 << 20;                 // in each direction
 constexpr const char *kOurs = "BMDEBUG";
-constexpr uint32_t kOurNote = 1, kElfNote = 2; // text, and the number of a program followed by its copy
+constexpr uint32_t kOurNote = 1, kElfNote = 2, kRecordingNote = 3; // text, the number of a program followed by its copy, and `recording`
 // Linux's struct elf_prstatus for ARM, which GDB expects for bare metal too.
 constexpr size_t kStatusSize = 148, kStatusSignal = 12, kStatusPid = 24, kStatusRegisters = 72;
 constexpr size_t kFpSize = 260;
@@ -359,6 +359,8 @@ Bytes writeCoreFile(const CoreFile &core)
             data.insert(data.end(), copy.begin(), copy.end());
             addNote(notes, kOurs, kElfNote, data);
         }
+    if (!core.recording.empty())
+        addNote(notes, kOurs, kRecordingNote, core.recording);
 
     const size_t count = core.memory.size() + 1;
     if (count >= PN_XNUM)
@@ -510,6 +512,8 @@ CoreFile readCoreFile(const std::string &path)
                     ours = std::string(content.begin(), content.end());
                 } else if (n.n_type == kElfNote && owner == kOurs && n.n_descsz > 4) {
                     copies[word(0)] = Bytes(content.begin() + 4, content.end());
+                } else if (n.n_type == kRecordingNote && owner == kOurs) {
+                    core.recording = Bytes(content.begin(), content.end());
                 }
             }
         }

@@ -1,6 +1,7 @@
 #include "app/event_log.h"
 
 #include <algorithm>
+#include <cmath>
 
 using Kind = probe::TargetEvent::Kind;
 
@@ -31,6 +32,125 @@ void EventLog::startOver()
     m_stats.clear();
     m_known = 0;
     m_lost = m_events = 0;
+}
+
+void EventLog::forgetBefore(double from)
+{
+    while (m_runs.size() > 1 && m_runs[1].begin <= from)
+        m_runs.pop_front();
+    if (!m_runs.empty())
+        m_runs.front().begin = std::max(m_runs.front().begin, std::min(from, m_end));
+    for (auto *spans : {&m_waits, &m_marked})
+        while (!spans->empty() && spans->front().end < from)
+            spans->pop_front();
+}
+
+void EventLog::write(QDataStream &s) const
+{
+    s << m_known << m_end << quint64(m_notesGone) << quint64(m_lost) << quint64(m_events);
+    s << quint32(m_runs.size());
+    for (const Run &r : m_runs)
+        s << r.begin << quint64(r.key);
+    for (const auto *spans : {&m_waits, &m_marked}) {
+        s << quint32(spans->size());
+        for (const Span &x : *spans)
+            s << x.begin << x.end << quint64(x.key);
+    }
+    s << quint32(m_notes.size());
+    for (const Note &n : m_notes)
+        s << quint8(n.level) << n.time << n.text;
+    s << quint32(m_stats.size());
+    for (const auto &[k, x] : m_stats)
+        s << quint64(k) << quint64(x.count) << x.total << x.longest << x.longestAt << x.longestWait << x.longestWaitAt;
+    for (const auto *names : {&m_names, &m_guessed}) {
+        s << quint32(names->size());
+        for (const auto &[k, name] : *names)
+            s << quint64(k) << name;
+    }
+    s << quint32(m_priorities.size());
+    for (const auto &[task, priority] : m_priorities)
+        s << quint32(task) << quint32(priority);
+    s << quint32(m_seen.size());
+    for (const Key k : m_seen)
+        s << quint64(k);
+}
+
+bool EventLog::read(QDataStream &s)
+{
+    EventLog log;
+    bool good = true;
+    const auto number = [&] {
+        double x = 0;
+        s >> x;
+        good = good && std::isfinite(x);
+        return x;
+    };
+    const auto whole = [&] {
+        quint64 x = 0;
+        s >> x;
+        return uint64_t(x);
+    };
+    const auto anyKey = [&] {
+        const Key k = whole();
+        good = good && k >> 32 <= uint64_t(What::Mark);
+        return k;
+    };
+    const auto each = [&](size_t most, auto one) {
+        quint32 count = 0;
+        s >> count;
+        good = good && count <= most;
+        for (quint32 i = 0; i < count && good; i++) {
+            one();
+            good = good && s.status() == QDataStream::Ok;
+        }
+    };
+    log.m_known = number();
+    log.m_end = number();
+    log.m_notesGone = whole();
+    log.m_lost = whole();
+    log.m_events = whole();
+    each(kMostRuns, [&] {
+        const double begin = number();
+        good = good && begin <= log.m_end && (log.m_runs.empty() || begin >= log.m_runs.back().begin);
+        log.m_runs.push_back({begin, anyKey()});
+    });
+    for (auto *spans : {&log.m_waits, &log.m_marked})
+        each(kMostSpans, [&] {
+            const double begin = number(), end = number();
+            good = good && begin <= end && (spans->empty() || end >= spans->back().end);
+            spans->push_back({begin, end, anyKey()});
+        });
+    each(kMostNotes, [&] {
+        quint8 level = 0;
+        s >> level;
+        const double time = number();
+        QString text;
+        s >> text;
+        good = good && level <= quint8(Note::Level::Lost) && (log.m_notes.empty() || time >= log.m_notes.back().time);
+        log.m_notes.push_back({Note::Level(level), time, text});
+    });
+    constexpr size_t kMostKeys = 1 << 20;
+    each(kMostKeys, [&] {
+        Stats &x = log.m_stats[anyKey()];
+        x.count = whole();
+        for (double *field : {&x.total, &x.longest, &x.longestAt, &x.longestWait, &x.longestWaitAt})
+            *field = number();
+    });
+    for (auto *names : {&log.m_names, &log.m_guessed})
+        each(kMostKeys, [&] {
+            const Key k = anyKey();
+            s >> (*names)[k];
+        });
+    each(kMostKeys, [&] {
+        quint32 task = 0, priority = 0;
+        s >> task >> priority;
+        log.m_priorities[task] = priority;
+    });
+    each(kMostKeys, [&] { log.m_seen.insert(anyKey()); });
+    if (!good || s.status() != QDataStream::Ok)
+        return false;
+    *this = std::move(log);
+    return true;
 }
 
 EventLog::Key EventLog::current() const

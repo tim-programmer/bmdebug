@@ -28,6 +28,7 @@ struct CoreFile {
     };
     std::vector<Elf> programs;
     std::vector<uint32_t> tasks; // see Rtos::expect()
+    Bytes recording = {}; // what was plotted before, in the caller's own form. May be empty
 };
 
 struct CaptureProgress {

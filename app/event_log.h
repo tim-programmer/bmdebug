@@ -2,6 +2,7 @@
 #pragma once
 #include "probe/sysview.h"
 
+#include <QDataStream>
 #include <QObject>
 #include <QString>
 #include <deque>
@@ -39,6 +40,11 @@ public:
     void add(const std::vector<probe::TargetEvent> &events);
     void clear();     // everything but names
     void startOver(); // the numbers only
+    // Only what came after `from` can still be seen then. Numbers, names and notes stay.
+    void forgetBefore(double from);
+    // For looking at only: what comes after it cannot be added.
+    void write(QDataStream &s) const;
+    bool read(QDataStream &s); // false if that cannot be right
 
     const std::deque<Run> &runs() const { return m_runs; }     // in order of time
     const std::deque<Span> &waits() const { return m_waits; }  // in order of `end`

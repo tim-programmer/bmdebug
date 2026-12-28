@@ -263,7 +263,7 @@ in interrupts and on the process stack, and lockup. TrustZone faults are recogni
 
 **Snapshot > Save…** in the second toolbar keeps what a halted target holds in a file. **Open…**, or
 `build/bmdebug crash.core`, shows it later without the target: variables, memory, tasks and their call stacks,
-CPU registers, the explanation of a fault, and what is left in the RTT buffers. Nothing can run or be
+CPU registers, the explanation of a fault, what is left in the RTT buffers, and the plot and events up to the halt. Nothing can run or be
 changed then. **Stop** closes it.
 
 - It holds the CPU's registers, the core's own fault and interrupt registers, the program as it is in the
@@ -277,11 +277,14 @@ changed then. **Stop** closes it.
 - An ELF that was built again *before* you save the snapshot cannot be copied, and the app says so. It also has no
   copy of the source files, but marks those that are newer than the program.
 - Peripheral registers are not saved, since reading some of them changes something or hangs the chip.
-  Plots are not saved either.
+- **The last 10 seconds before the halt** are in it: what was plotted, the stream, the tasks' timeline, and the events if
+  their panel was open. The table and messages of the events cover all the time since the start or **Start over**.
+  Opening it shows what was plotted then; your own choice of variables comes back with **Start**. Only variables that were
+  plotted have a past: tick them before the crash. The profile and terminal text that was already read are not kept.
 - The file is an ELF core file. GDB can open it: `arm-none-eabi-gdb app.elf crash.core`. The app also opens those that
   GDB wrote with `generate-core-file`. They hold less, so variables or tasks may be missing.
 - Tested on the MCXN947 with a fault, 18 FreeRTOS tasks and RTT text: RAM, registers, call stacks and the task table
-  were the same as live. Also with a crashed application that is back in its bootloader. Not tested with external RAM.
+  were the same as live. The plot and events, about 1.5 MB for two variables, a stream and 13,000 events a second, were the same too. Also with a crashed application that is back in its bootloader. Not tested with external RAM.
 
 ## Run control
 

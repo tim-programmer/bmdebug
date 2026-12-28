@@ -250,10 +250,20 @@ MainWindow::MainWindow()
     m_eventDock = addPanel(tr("Events"), "events", m_eventPanel, Qt::BottomDockWidgetArea);
     tabifyDockWidget(m_tasksDock, m_eventDock);
     connect(m_eventPanel, &EventPanel::startOver, this, [this] {
+        if (m_recording) {
+            statusBar()->showMessage(tr("This is a snapshot, so nothing more is counted."), 8000);
+            return;
+        }
         m_eventLog.startOver();
         m_eventTimer.invalidate();
     });
-    connect(m_eventPanel, &EventPanel::timeRequested, m_plot, &PlotWidget::showTime);
+    connect(m_eventPanel, &EventPanel::timeRequested, this, [this](double t) {
+        const auto range = m_plot->recorded();
+        if (!range || t < range->first)
+            statusBar()->showMessage(tr("That was at %1 s, before what is kept for the plot.").arg(t, 0, 'f', 3), 8000);
+        else
+            m_plot->showTime(t);
+    });
     m_terminal = new TerminalPanel;
     m_terminalDock = addPanel(tr("Terminal"), "terminal", m_terminal, Qt::BottomDockWidgetArea);
     connect(m_terminal, &TerminalPanel::entered, this, &MainWindow::sendRtt);
@@ -626,6 +636,7 @@ MainWindow::MainWindow()
 MainWindow::~MainWindow()
 {
     stop();
+    leaveRecording();
     QSettings settings;
     settings.setValue(QStringLiteral("geometry"), saveGeometry());
     settings.setValue(QStringLiteral("windowState"), saveState(kLayout));
@@ -664,6 +675,7 @@ bool MainWindow::openElf(const QString &path, bool quiet)
         return false;
     }
     stop();
+    leaveRecording();
     m_hover = {};
 
     QStringList plotted; // carry the selection over to a rebuilt ELF
@@ -916,6 +928,10 @@ void MainWindow::applySelection()
 {
     std::erase_if(m_expressions, [this](const auto &e) { return std::find(m_selected.begin(), m_selected.end(), e.result()) == m_selected.end(); });
     m_history.setVariables(m_selected);
+    if (m_recording) { // a column that comes back has to be filled again
+        m_recording->samples.fill(m_history);
+        m_recording->tasks.fill(m_taskHistory);
+    }
     updateLanes();
     std::vector<probe::Variable> sampled;
     const auto add = [&sampled](const std::vector<probe::Variable> &all) {
@@ -1184,7 +1200,8 @@ void MainWindow::updateEvents()
     m_eventPanel->setNote(
         m_elfPath.isEmpty() ? QString()
         : !possible ? tr("This program does not use SEGGER SystemView, or its SEGGER_SYSVIEW.c was compiled without -g.")
-        : status.recorded ? tr("A snapshot holds no events.")
+        : m_recording && m_eventLog.events() ? tr("%L1 events before the snapshot").arg(m_eventLog.events()) + (m_eventLog.lost() ? tr(", %L1 lost").arg(m_eventLog.lost()) : QString())
+        : m_recording || status.recorded ? tr("This snapshot was saved without events.")
         : status.state != State::Running ? (m_eventLog.events() ? tr("%L1 events").arg(m_eventLog.events()) : tr("Not connected."))
         : !status.liveReads ? tr("This connection cannot read while the core runs, which events need.")
         : status.events == S::Failed ? tr("No events: %1").arg(QString::fromStdString(status.eventsError))
@@ -1498,6 +1515,7 @@ void MainWindow::start(bool pinReset)
 
 void MainWindow::begin(probe::LiveSampler::Config config)
 {
+    leaveRecording();
     if (m_rtos)
         m_rtos->clear();
     m_tasksTimer.invalidate();
@@ -1518,7 +1536,7 @@ void MainWindow::begin(probe::LiveSampler::Config config)
     m_eventPanel->clear();
     m_plot->setResets({});
     m_plot->setPaused(false);
-    m_plot->setEmptyText(config.endpoint.kind == probe::Endpoint::Kind::File ? tr("A snapshot is of one moment, so there is nothing to plot.") : QString());
+    m_plot->setEmptyText(config.endpoint.kind == probe::Endpoint::Kind::File ? tr("This snapshot was saved without a plot.") : QString());
     m_counted.clear();
     m_tasks->setLoad({});
     m_countTimer.start();
@@ -1762,7 +1780,7 @@ void MainWindow::tick()
         }
         m_requests.pop_front();
     }
-    if (m_history.empty()) {
+    if (m_history.empty() || m_recording) {
         m_rateTimer.start(); // do not count the time it takes to connect
     } else if (m_rateTimer.elapsed() >= 500) {
         m_rate = double(m_history.end() - m_rateFrom) * 1000 / double(m_rateTimer.restart());
@@ -2223,7 +2241,7 @@ void MainWindow::showStatus(const probe::LiveSampler::Status &status)
                          streamText(status));
         if (!halted && !m_others.empty() && !m_running.isEmpty())
             m_state->setText(m_state->text() + QStringLiteral("  ·  ") + tr("in %1").arg(nameOf(m_running)));
-        m_plot->setResets(status.restartTimes);
+        m_plot->setResets(m_recording ? m_recording->resets : status.restartTimes);
         if (halted)
             m_state->setText(QStringLiteral("%1  ·  %2").arg(QString::fromStdString(status.connection), haltText(status)));
         else if (!status.liveReads)

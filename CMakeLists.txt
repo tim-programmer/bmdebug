@@ -35,7 +35,7 @@ target_link_libraries(sampler PRIVATE probe)
 
 find_package(Qt6 REQUIRED COMPONENTS Widgets Test)
 qt_standard_project_setup()
-add_library(gui STATIC app/history.cpp app/expression.cpp app/event_log.cpp app/event_panel.cpp app/plot_widget.cpp app/variable_model.cpp app/variable_panel.cpp app/task_panel.cpp app/task_load.cpp app/path_map.cpp app/path_dialog.cpp app/packs.cpp app/registers.cpp app/register_panel.cpp app/terminal_panel.cpp app/profile.cpp app/profile_panel.cpp app/memory_panel.cpp app/disassembly_panel.cpp app/cpu_panel.cpp app/programs.cpp app/snapshots.cpp app/zip_file.cpp app/chip_dialog.cpp app/breakpoint_panel.cpp app/spectrum.cpp app/csv.cpp
+add_library(gui STATIC app/history.cpp app/expression.cpp app/event_log.cpp app/recording.cpp app/event_panel.cpp app/plot_widget.cpp app/variable_model.cpp app/variable_panel.cpp app/task_panel.cpp app/task_load.cpp app/path_map.cpp app/path_dialog.cpp app/packs.cpp app/registers.cpp app/register_panel.cpp app/terminal_panel.cpp app/profile.cpp app/profile_panel.cpp app/memory_panel.cpp app/disassembly_panel.cpp app/cpu_panel.cpp app/programs.cpp app/snapshots.cpp app/zip_file.cpp app/chip_dialog.cpp app/breakpoint_panel.cpp app/spectrum.cpp app/csv.cpp
             app/spectrum_widget.cpp app/main_window.cpp app/mi.cpp app/gdb_session.cpp app/source_view.cpp
             app/debugger.cpp)
 target_include_directories(gui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})

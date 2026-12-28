@@ -15,7 +15,7 @@ of them was tried out. What the app can do already is in `README.md` and `docs/d
 ## Later, in no order yet
 
 - **SWO**: exact times, and output without polling. Needs a probe that supports it and the pin wired.
-- **More in snapshots**: chosen peripheral registers, the plot and events up to that moment.
+- **More in snapshots**: chosen peripheral registers, and the profile.
 - **Scripting** for repeated measurements and tests.
 - **Syntax highlighting** for Alloy and Jai, and a **Windows** version: not decided.
 

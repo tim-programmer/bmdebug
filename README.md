@@ -266,7 +266,7 @@ A program of over 250 KB as a fourth argument also tests cancelling:
 
 `snapshot_test` saves snapshots of a crash, of tasks and of text, and compares them with the board:
 
-    QT_QPA_PLATFORM=offscreen build/snapshot_test poc/faults/build/faults.elf poc/rtos/build/rtos.elf poc/firmware/build/poc.elf /tmp
+    QT_QPA_PLATFORM=offscreen build/snapshot_test poc/faults/build/faults.elf poc/rtos/build/rtos.elf poc/firmware/build/poc.elf poc/events/build/events.elf /tmp
 
 `register_test` reads and changes peripheral registers. It hangs the chip's bus on purpose and resets the board
 through its pin, so the program in RAM is gone afterwards:

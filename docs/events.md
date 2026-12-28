@@ -14,6 +14,7 @@ and take the place of the sampled timeline. Without SystemView in the firmware, 
 - The panel has a table of how often each came, its share of the CPU, its **longest** run and a task's **longest wait**.
   Double-click a row to see its longest run in the plot, or its last column for the longest wait. **Start over** counts from now on.
 - When the core halts, what is left in the buffer is read, so you see what led to a breakpoint or a fault.
+  A snapshot keeps the last 10 seconds of them, along with the plot.
 
 ## In the firmware
 
@@ -62,8 +63,7 @@ or fewer variables.
 - It needs the cycle counter (so not a Cortex-M0+), time stamps from it, which is SEGGER's default, and debug information for
   `SEGGER_SYSVIEW.c`, as the time of the last event is read from there.
 - FreeRTOS does not record when a task begins to wait without a time limit, only when it goes on. The app allows for that.
-- Not shown: FreeRTOS's individual calls, the heap, and more than one core. Not possible yet: saving to SystemView's own files,
-  and keeping events in snapshots.
+- Not shown: FreeRTOS's individual calls, the heap, and more than one core. Not possible yet: saving to SystemView's own files.
 - Tested with FreeRTOS V11.3.3 and SystemView 3.60e. Its support for other kernels should work too, but was not tried.
 
 The format is described in the comment at the top of `SEGGER_SYSVIEW.c`; the decoder is in `probe/sysview.cpp`. One thing differs from

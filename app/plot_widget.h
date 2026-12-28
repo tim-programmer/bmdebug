@@ -25,6 +25,7 @@ public:
     bool paused() const { return m_viewEnd.has_value(); }
     void setPaused(bool paused);
     double viewEnd() const; // time at the right-hand edge
+    std::optional<std::pair<double, double>> recorded() const; // first and last time that there is anything of
 
     // Below the lanes: which task was running, one row each. `history` holds the id of the one
     // that ran as its only variable, and may be null or have none. Ids without a row share one.
@@ -76,7 +77,6 @@ private:
     void drawTimeline(QPainter &p, const QRectF &area, const std::vector<double> &timeTicks) const;
 
     // Times of the oldest and newest samples of anything plotted.
-    std::optional<std::pair<double, double>> recorded() const;
 
     const std::vector<const History *> m_histories;
     const History *m_taskHistory = nullptr;

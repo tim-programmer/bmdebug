@@ -1,10 +1,13 @@
 // The part of the window that saves what a halted target holds, and opens it again later.
 #include "app/debugger.h"
+#include "app/event_panel.h"
 #include "app/main_window.h"
 #include "app/path_map.h"
+#include "app/plot_widget.h"
 
 #include <QCryptographicHash>
 #include <QDirIterator>
+#include <QDockWidget>
 #include <QStandardPaths>
 #include <QtEndian>
 #include <QDir>
@@ -128,9 +131,33 @@ bool MainWindow::saveSnapshot(const QString &path)
     if (m_rtos)
         for (const auto &t : m_rtos->tasks())
             c->tasks.push_back(t.id);
+    // Nothing is sampled while the core is halted, so this ends there.
+    const bool events = !m_eventDock->isHidden() && !m_eventLog.runs().empty();
+    double end = events ? m_eventLog.end() : 0;
+    for (const auto *h : {&m_history, &m_streamHistory, &m_taskHistory})
+        if (!h->empty() && !h->variables().empty())
+            end = std::max(end, h->time(h->end() - 1));
+    const double from = end - Recording::kSeconds;
+    Recording recording;
+    recording.samples = {m_history, from};
+    if (!recording.samples.variables.empty())
+        recording.slots_ = m_slots;
+    recording.stream = {m_streamHistory, from};
+    recording.tasks = {m_taskHistory, from};
+    recording.resets = m_plot->resets();
+    if (events) {
+        recording.events = m_eventLog;
+        recording.events.forgetBefore(from);
+    }
+    if (!recording.empty())
+        c->recording = std::move(recording);
     try {
         m_captured = m_sampler.post([c](probe::Memory &memory, probe::RunControl &core) {
             c->result = probe::capture(memory, core, c->segments, c->progress);
+            if (const auto last = std::exchange(c->recording, {})) {
+                const QByteArray packed = last->pack();
+                c->result.recording.assign(packed.begin(), packed.end());
+            }
             for (auto &p : c->programs) {
                 const QString elf = QString::fromStdString(p.path);
                 QFile file(elf);
@@ -275,12 +302,67 @@ bool MainWindow::openSnapshot(const QString &path)
     begin(std::move(config));
     if (m_rtos)
         m_rtos->expect(file.tasks);
+    bool damaged = false;
+    if (!file.recording.empty()) {
+        auto recording = Recording::unpack(QByteArray(reinterpret_cast<const char *>(file.recording.data()), qsizetype(file.recording.size())));
+        damaged = !recording;
+        if (recording)
+            showRecording(std::move(*recording));
+    }
     showSource(true); // to see where it was
-    if (!gone.isEmpty())
+    statusBar()->clearMessage(); // what it says is about something else
+    if (damaged)
+        statusBar()->showMessage(tr("The plot in this snapshot is damaged, or from a newer version"), 15000);
+    else if (!gone.isEmpty())
         statusBar()->showMessage(tr("Not found: %1").arg(gone.join(QStringLiteral(", "))), 15000);
     else if (!copied.isEmpty())
         statusBar()->showMessage(tr("%1 is not the same any more, so the copy in the snapshot is used").arg(copied.join(QStringLiteral(", "))), 15000);
     return true;
+}
+
+void MainWindow::showRecording(Recording recording)
+{
+    m_ownPlotted.clear();
+    for (const auto &v : m_selected)
+        m_ownPlotted << QString::fromStdString(v.name);
+    m_recording = std::move(recording);
+    m_eventLog = std::exchange(m_recording->events, {});
+    m_selected = m_recording->samples.variables;
+    m_slots = m_recording->slots_;
+    m_streamAll.clear();
+    m_streamSlots.clear();
+    m_streamHistory.setVariables({});
+    applySelection(); // fills the plot too
+    if (!m_recording->stream.variables.empty()) {
+        setStreamChannels(m_recording->stream.variables);
+        m_recording->stream.fill(m_streamHistory);
+    }
+    if (!m_eventLog.runs().empty()) {
+        m_eventDock->show();
+        m_eventDock->raise();
+        m_eventTimer.invalidate();
+        m_plot->setEvents(&m_eventLog);
+    }
+    m_loadTimer.invalidate();
+    m_plot->update();
+}
+
+void MainWindow::leaveRecording()
+{
+    if (!m_recording)
+        return;
+    m_recording.reset();
+    m_selected.clear();
+    m_expressions.clear();
+    m_slots.clear();
+    m_history.clear();
+    m_taskHistory.clear();
+    m_eventLog.clear();
+    m_eventPanel->clear();
+    setStreamChannels({});
+    applySelection();
+    for (const auto &name : std::exchange(m_ownPlotted, {}))
+        setPlotted(name, true);
 }
 
 bool MainWindow::refuseInSnapshot()

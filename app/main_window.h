@@ -8,6 +8,7 @@
 #include "probe/stages.h"
 #include "app/history.h"
 #include "app/event_log.h"
+#include "app/recording.h"
 #include "app/expression.h"
 #include "app/breakpoint_panel.h"
 #include "probe/gdb_server.h"
@@ -197,6 +198,7 @@ private:
         std::vector<probe::Program::Segment> segments;
         std::vector<probe::CoreFile::Elf> programs;
         std::vector<uint32_t> tasks;
+        std::optional<Recording> recording; // until it is packed
         QStringList without; // those of `programs` that could not be copied
         probe::CaptureProgress progress;
         probe::CoreFile result;
@@ -206,6 +208,10 @@ private:
     QString m_snapshotError;
     QStringList m_snapshotChanged; // programs that were built again since the one that is shown
     QAction *m_saveSnapshot;
+    void showRecording(Recording recording);
+    void leaveRecording(); // back to what the user has chosen to plot
+    std::optional<Recording> m_recording; // of the snapshot that is or was shown last. Its events are in m_eventLog
+    QStringList m_ownPlotted; // the user's choice, while there is a recording
     QString m_elfOrigin; // while a copy from a snapshot is open: where the ELF was
     std::function<bool()> m_hover; // shows the value once it is there, and returns true then
     std::shared_ptr<Programming> m_programming; // shared with the sampler's thread

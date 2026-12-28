@@ -2,6 +2,8 @@
 #include "app/csv.h"
 #include "app/cpu_panel.h"
 #include "app/event_log.h"
+#include "app/plot_widget.h"
+#include "app/recording.h"
 #include "app/expression.h"
 #include "app/history.h"
 #include "app/packs.h"
@@ -1742,6 +1744,66 @@ private slots:
         QCOMPARE(formatMessage("%s %n %d %d %d %d", n), "%s %n -7 255 65 %d");
         QCOMPARE(formatMessage("%99999999d %.99f %", n), "%99999999d %.99f %");
         QCOMPARE(formatMessage("%*d", n), "%*d");
+    }
+
+    void recording()
+    {
+        using K = probe::TargetEvent::Kind;
+        using W = EventLog::What;
+        const std::vector<probe::Variable> v{{"a", 0x20000000, probe::Type::U32}, {"a * 2", 0, probe::Type::F64}, {"bits", 0x20000004, probe::Type::U8, 3, 2}};
+        History h(1 << 10);
+        h.setVariables(v);
+        std::vector<double> rows;
+        for (int i = 0; i < 1000; i++)
+            for (const double x : {i * 0.1, i / 3.0, i == 990 ? std::nan("") : i * 2.0, double(i % 4)})
+                rows.push_back(x);
+        h.append(v, rows);
+        Recording r;
+        r.samples = {h, 89.9};
+        r.slots_ = {2, 0, 7};
+        r.resets = {1.5};
+        r.events.add({{.kind = K::TaskNamed, .id = 1, .value = 3, .time = 0, .text = "one"}, {.kind = K::TaskRuns, .id = 1, .time = 1},
+                      {.kind = K::TaskReady, .id = 2, .time = 2}, {.kind = K::TaskRuns, .id = 2, .time = 3}, {.kind = K::Message, .value = 1, .time = 4, .text = "early"},
+                      {.kind = K::MarkStart, .id = 5, .time = 91}, {.kind = K::MarkStop, .id = 5, .time = 92}, {.kind = K::InterruptEnter, .id = 40, .time = 95},
+                      {.kind = K::InterruptExit, .time = 96}, {.kind = K::Paused, .time = 97}});
+        r.events.setName(EventLog::key(W::Interrupt, 40), "Timer");
+        const EventLog whole = r.events;
+        r.events.forgetBefore(90);
+        QVERIFY(r.events.runs().size() == 4 && r.events.runs()[0].begin == 90 && r.events.waits().empty() && r.events.marked().size() == 1);
+        const QByteArray packed = r.pack();
+        const auto back = Recording::unpack(packed);
+        QVERIFY(back && back->samples.variables == v && back->slots_ == r.slots_ && back->resets == r.resets && back->stream.rows.empty());
+        QVERIFY(back->samples.rows.size() >= 400 && back->samples.rows.size() <= 408 && back->samples.rows.size() == r.samples.rows.size());
+        QCOMPARE(std::memcmp(back->samples.rows.data(), r.samples.rows.data(), 8 * r.samples.rows.size()), 0);
+        const EventLog &e = back->events;
+        QVERIFY(e.end() == 97 && e.events() == whole.events() && e.known() == whole.known() && e.rows() == whole.rows() && e.runs().size() == 4);
+        QVERIFY(e.name(EventLog::key(W::Task, 1)) == "one" && e.name(EventLog::key(W::Interrupt, 40)) == "Timer" && e.notes().size() == 1 && e.notes()[0].text == "early");
+        for (const auto &[k, s] : whole.stats())
+            QVERIFY(e.stats().at(k).count == s.count && e.stats().at(k).total == s.total && e.stats().at(k).longestWaitAt == s.longestWaitAt);
+        // Only the columns that are there get filled.
+        History some(1 << 10);
+        some.setVariables({v[2]});
+        back->samples.fill(some);
+        QVERIFY(some.end() == back->samples.rows.size() / 4 && some.value(0, some.end() - 1) == 999 % 4);
+
+        // Whatever is wrong with it, it is refused or can be used.
+        const QByteArray plain = qUncompress(packed);
+        QVERIFY(!Recording::unpack({}) && !Recording::unpack(packed.left(packed.size() / 2)) && !Recording::unpack(QByteArray(8, char(0xFF))));
+        for (qsizetype i = 0; i < plain.size(); i += 1 + (i > 200 && i < plain.size() - 900) * 37) {
+            QVERIFY(!Recording::unpack(qCompress(plain.left(i))));
+            for (const int with : {0xFF, 0x80, 0x01}) {
+                QByteArray wrong = plain;
+                wrong[i] = char(wrong[i] ^ with);
+                if (const auto x = Recording::unpack(qCompress(wrong))) {
+                    EventLog log = x->events;
+                    log.forgetBefore(91);
+                    History all(1 << 10);
+                    all.setVariables(x->samples.variables);
+                    x->samples.fill(all);
+                    QVERIFY(all.end() == 0 || all.find(all.time(all.begin())) == all.begin());
+                }
+            }
+        }
     }
 
     void eventLog()

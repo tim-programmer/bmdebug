@@ -1,9 +1,11 @@
 // Snapshots, in the real window against the board:
-// snapshot_test FAULTS_ELF RTOS_ELF POC_ELF DIR. Loads the programs into RAM itself, and leaves the snapshots in DIR.
+// snapshot_test FAULTS_ELF RTOS_ELF POC_ELF EVENTS_ELF DIR. Loads the programs into RAM itself, and leaves the snapshots in DIR.
 #include "app/cpu_panel.h"
 #include "app/debugger.h"
+#include "app/event_panel.h"
 #include "app/main_window.h"
 #include "app/memory_panel.h"
+#include "app/plot_widget.h"
 #include "app/task_panel.h"
 #include "app/terminal_panel.h"
 #include "app/variable_model.h"
@@ -25,6 +27,7 @@
 #include <QStatusBar>
 #include <QTest>
 #include <QTreeView>
+#include <QTreeWidget>
 #include <cstdio>
 #include <map>
 
@@ -143,10 +146,10 @@ try {
     QApplication app(argc, argv);
     QApplication::setOrganizationName("bmdebug-test");
     QApplication::setApplicationName("snapshot-test");
-    if (argc < 5)
-        return std::puts("usage: snapshot_test FAULTS_ELF RTOS_ELF POC_ELF DIR"), 2;
+    if (argc < 6)
+        return std::puts("usage: snapshot_test FAULTS_ELF RTOS_ELF POC_ELF EVENTS_ELF DIR"), 2;
     QSettings().clear();
-    const QString faults = argv[1], rtos = argv[2], poc = argv[3], dir = argv[4];
+    const QString faults = argv[1], rtos = argv[2], poc = argv[3], dir = argv[5];
     constexpr uint32_t kRam = 0x20000000, kRamSize = 0x60000;
 
     std::puts("== a crash");
@@ -266,7 +269,7 @@ try {
         if (const auto now = taskTable(w); now != tasks)
             std::printf("live:\n%s\nnow:\n%s\n", qPrintable(tasks.join('\n')), qPrintable(now.join('\n')));
         CHECK(w.tasks()->summary()->text().section(',', 0, 1) == summary);
-        CHECK(!w.tasks()->summary()->text().contains("busy"));
+        CHECK(w.tasks()->summary()->text().contains("busy") && w.findChild<PlotWidget *>()->tasks().size() > 5); // the timeline is kept too
         std::printf("      %s\n", qPrintable(w.tasks()->summary()->text()));
         CHECK(stackOf("receiver") == stack);
         std::printf("      %s\n", qPrintable(stack.value(0)));
@@ -275,6 +278,123 @@ try {
         w.start(); // the board again
         WAIT(w.status().state == LiveSampler::State::Running && w.status().core != RunControl::State::Halted && !w.status().recorded);
         WAIT(w.tasks()->summary()->text().contains(" tasks, tick "));
+        w.stop();
+    }
+
+    std::puts("== the plot and events before it");
+    {
+        const QString elf = argv[4], path = dir + "/plot.core", none = dir + "/no-plot.core";
+        load(argv[4]);
+        MainWindow w;
+        w.resize(1500, 1000);
+        w.show();
+        CHECK(w.openElf(elf) && w.setPlotted("g_event_cost", true) && w.setPlotted("g_timer_count", true) && w.setPlotted("g_timer_count % 10", true));
+        CHECK(w.setPlotted("g_event_cost", false)); // so that the first colour is free
+        w.findChild<QDockWidget *>("events")->show();
+        CHECK(w.setStream("counted"));
+        w.start();
+        WAIT(w.status().state == LiveSampler::State::Running);
+        QTest::qWait(12500);
+        w.toggleHalt();
+        WAIT(w.status().core == RunControl::State::Halted && w.debugger()->gdb().state() == GdbSession::State::Halted);
+        QTest::qWait(700);
+        const History &h = w.history();
+        const auto rowsOf = [&](double from) {
+            std::vector<double> all;
+            for (uint64_t i = h.find(from); i < h.end(); i++)
+                for (const double x : {h.time(i), h.value(0, i), h.value(1, i)})
+                    all.push_back(x);
+            return all;
+        };
+        const auto table = [&] {
+            QStringList all;
+            const auto *t = w.eventPanel()->table();
+            for (int i = 0; i < t->topLevelItemCount(); i++)
+                for (int c = 0; c < t->columnCount(); c++)
+                    all << t->topLevelItem(i)->text(c);
+            return all;
+        };
+        auto *plot = w.findChild<PlotWidget *>();
+        plot->setSpan(0.05);
+        const double end = plot->recorded()->second, from = end - 9.9;
+        const auto live = rowsOf(from);
+        const auto runs = w.events().runs();
+        const QStringList liveTable = table();
+        const QImage livePlot = plot->grab().toImage();
+        livePlot.save(dir + "/plot-live.png");
+        CHECK(live.size() > 100000 && runs.size() > 50000 && plot->recorded()->first < 1);
+        std::printf("      %d values, %d changes\n", int(live.size()), int(runs.size()));
+        save(w, path);
+        w.stop();
+        CHECK(w.setPlotted("g_timer_count % 10", false) && w.setPlotted("g_flood", true)); // what the user plots later
+        w.findChild<QDockWidget *>("events")->hide();
+        const auto same = [&] {
+            CHECK(rowsOf(from) == live);
+            CHECK(plot->recorded()->second == end && plot->recorded()->first > end - 10.01);
+            const auto &now = w.events().runs();
+            CHECK(now.size() > 50000 && std::equal(now.rbegin(), now.rend() - 1, runs.rbegin(), [](const auto &a, const auto &b) { return a.begin == b.begin && a.key == b.key; }));
+        };
+        QElapsedTimer t;
+        t.start();
+        CHECK(open(w, path));
+        std::printf("      opened in %lld ms\n", static_cast<long long>(t.elapsed()));
+        same();
+        WAIT(table() == liveTable);
+        CHECK(h.variables().size() == 2 && h.variables()[1].name == "g_timer_count % 10");
+        QTest::qWait(500);
+        CHECK(plot->grab().toImage() == livePlot);
+        plot->grab().save(dir + "/plot-opened.png");
+        w.grab().save(dir + "/snapshot-plot.png");
+        std::printf("      %s\n", qPrintable(w.eventPanel()->note()->text()));
+        // One that is not plotted for a while, and one that was not plotted then.
+        CHECK(w.setPlotted("g_timer_count", false) && w.setPlotted("g_timer_count % 10", false) && w.setPlotted("g_flood", true) && w.setPlotted("g_flood", false));
+        CHECK(w.setPlotted("g_timer_count", true) && w.setPlotted("g_timer_count % 10", true));
+        same();
+        emit w.eventPanel()->startOver();
+        QTest::qWait(400);
+        CHECK(table() == liveTable);
+        emit w.eventPanel()->timeRequested(0.5);
+        CHECK(!plot->paused() && w.statusBar()->currentMessage().contains("before what is kept"));
+        CHECK(w.exportCsv(dir + "/plot.csv", from, end));
+        w.stop();
+        same(); // still there to look at
+        CHECK(open(w, path));
+        same();
+        w.start(); // the board again, with the user's own choice
+        WAIT(w.status().state == LiveSampler::State::Running && !w.status().recorded);
+        CHECK(h.variables().size() == 2 && h.variables()[0].name == "g_timer_count" && h.variables()[1].name == "g_flood");
+        WAIT(w.status().core == RunControl::State::Running && h.end() > 1000 && plot->recorded()->second < 5);
+
+        std::puts("-- with nothing plotted");
+        CHECK(w.setPlotted("g_timer_count", false) && w.setPlotted("g_flood", false) && w.setStream({}));
+        w.findChild<QDockWidget *>("events")->hide();
+        w.findChild<QDockWidget *>("tasks")->hide();
+        w.stop();
+        w.start();
+        WAIT(w.status().state == LiveSampler::State::Running);
+        w.toggleHalt();
+        WAIT(w.status().core == RunControl::State::Halted);
+        save(w, none);
+        w.stop();
+        CHECK(w.setPlotted("g_flood", true) && open(w, none) && !plot->recorded() && h.variables().size() == 1);
+        CHECK(readCoreFile(none.toStdString()).recording.empty() && !readCoreFile(path.toStdString()).recording.empty());
+        std::printf("      %lld KB with a plot, %lld KB without; the plot takes %d KB\n", static_cast<long long>(QFileInfo(path).size() / 1024), static_cast<long long>(QFileInfo(none).size() / 1024),
+                    int(readCoreFile(path.toStdString()).recording.size() / 1024));
+        CHECK(gdbSays(elf, path, {"bt"}).contains("#0"));
+        CoreFile file = readCoreFile(path.toStdString());
+        file.recording.resize(file.recording.size() / 2);
+        const Bytes damaged = writeCoreFile(file);
+        QFile bad(dir + "/damaged.core");
+        CHECK(bad.open(QIODevice::WriteOnly) && bad.write(reinterpret_cast<const char *>(damaged.data()), qint64(damaged.size())) == qint64(damaged.size()));
+        bad.close();
+        CHECK(open(w, bad.fileName()));
+        CHECK(!plot->recorded());
+        CHECK(w.statusBar()->currentMessage().contains("damaged"));
+        std::printf("      %s\n", qPrintable(w.statusBar()->currentMessage()));
+        WAIT(w.status().core == RunControl::State::Halted); // the rest of it is good
+        w.stop();
+        w.start();
+        WAIT(w.status().state == LiveSampler::State::Running);
         w.stop();
     }
 
