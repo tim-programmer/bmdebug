@@ -260,14 +260,16 @@ Formatted formatValue(const Program &program, const Node &node, const Snapshot &
         // "Some(7)" says more than "Some".
         for (const auto &m : t.members) {
             const TypeInfo &held = program.types[size_t(m.type)];
-            if (m.variant != active || held.members.size() != 1 || t.size > kMaxVariant)
+            if (m.variant != active || t.size > kMaxVariant)
                 continue;
-            const auto &inner = held.members[0];
-            const TypeInfo &number = program.types[size_t(inner.type)];
-            if (!isNumber(number) || inner.bitSize || m.offset + inner.offset + number.size > t.size)
+            // Rust wraps it in a struct, and Alloy does not.
+            const bool wrapped = held.members.size() == 1 && !held.members[0].bitSize;
+            const TypeInfo &number = wrapped ? program.types[size_t(held.members[0].type)] : held;
+            const uint32_t offset = m.offset + (wrapped ? held.members[0].offset : 0);
+            if (!isNumber(number) || offset + number.size > t.size)
                 continue;
             const Place place = placeOf(number, {});
-            out.text += "(" + numberText(number, little(bytes + m.offset + inner.offset, place.bytes), place.bits, hex) + ")";
+            out.text += "(" + numberText(number, little(bytes + offset, place.bytes), place.bits, hex) + ")";
         }
     } else if (const auto slice = sliceOf(program, t)) {
         addText(uint32_t(little(bytes + slice->pointer, 4)), false, uint32_t(little(bytes + slice->length, 4)));

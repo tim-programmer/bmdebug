@@ -144,7 +144,7 @@ void VariablePanel::setMarked(const std::vector<probe::Variable> &variables, con
 
 void VariablePanel::setHexadecimal(const QStringList &paths) { m_model->setHexadecimal(paths); }
 
-void VariablePanel::setLive(bool live) 
+void VariablePanel::setLive(bool live)
 {
     if (m_model->isLive() == live)
         return;

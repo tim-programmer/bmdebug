@@ -160,6 +160,9 @@ private slots:
         QCOMPARE(show(e), "Some(9)");
         QCOMPARE(show(p.child(p.child(e, 1), 0)), "9");
         QCOMPARE(show(p.child(e, 0)), "inactive");
+        // The payload can also be the number itself, as in Alloy.
+        p.types[11].members[1] = {"Some", 4, 6, 0, 0, 1};
+        QCOMPARE(show(e), "Some(9)");
     }
 
     void rustTypes()
