@@ -14,9 +14,12 @@ Needs CMake, a C++20 compiler, Qt 6, libusb, zlib and elfutils (libdw). J-Link s
 libjaylink, and colours in the source view need KDE's KSyntaxHighlighting. Both are left out
 if missing.
 
-    cmake -S . -B build -G Ninja && cmake --build build
+    cmake --preset default && cmake --build --preset default
     poc/.venv/bin/python poc/host/livepoll.py --seconds 1   # loads and starts the program
     build/bmdebug poc/firmware/build/poc.elf
+
+The presets `debug` and `asan` (with sanitizers) build into `build/debug` and `build/asan`. They need Ninja and
+CMake 3.21; older ones can still use `cmake -S . -B build`.
 
 Tick variables, then press Start (F5). Scroll to zoom in time, drag to look back, F6 to
 freeze or resume, hover for exact values. The ELF, ticked variables and SWD clock are
@@ -211,7 +214,7 @@ several probes.
 
 ## Tests
 
-    ctest --test-dir build                # no hardware needed
+    ctest --preset default                # no hardware needed
     QT_QPA_PLATFORM=offscreen build/board_test poc/firmware/build/poc.elf OTHER.elf /tmp
 
 The second one drives the window against the board, which must be running the PoC
