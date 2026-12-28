@@ -1,6 +1,7 @@
 // A tree of a chip's peripheral registers and their fields, with live values that can be changed.
 #pragma once
 #include "app/registers.h"
+#include "probe/core_file.h"
 #include "probe/values.h"
 
 #include <QAbstractItemModel>
@@ -33,6 +34,7 @@ public:
 
     void setMap(std::shared_ptr<const RegisterMap> map);
     const RegisterMap *map() const { return m_map.get(); }
+    std::shared_ptr<const RegisterMap> sharedMap() const { return m_map; }
     void setLive(bool live);
     // The register that a row is or belongs to. Null for a peripheral.
     const RegisterMap::Register *registerAt(const QModelIndex &index) const;
@@ -44,7 +46,17 @@ public:
     static bool mayChange(const RegisterMap::Register &r);
     // Peripherals that are only read on request, because that can hang the chip.
     void setRisky(const QStringList &peripherals);
+    QStringList risky() const { return m_riskyNames; }
     bool onRequest(const RegisterMap::Register &r) const { return mayChange(r) || m_risky.contains(r.address); }
+    // Peripherals that are ticked: snapshots hold their registers.
+    void setKept(const QStringList &peripherals);
+    QStringList kept() const { return m_kept; }
+    const QSet<uint32_t> &polledByHand() const { return m_polled; }
+    // What a snapshot reads for these: what is polled if it is in view.
+    static std::vector<probe::RegisterGroup> groups(const RegisterMap &map, const QStringList &kept, const QStringList &risky, const QSet<uint32_t> &polledByHand);
+    // The values are from a snapshot, so reading them is harmless, but not all are there.
+    void setRecorded(bool recorded);
+    bool recorded() const { return m_recorded; }
     bool known(uint32_t address) const { return m_values.contains(address); } // read, or tried
     QStringList peripheralsAt(uint32_t address) const;
     void setValue(uint32_t address, std::optional<uint32_t> value); // none: it cannot be read
@@ -60,6 +72,7 @@ public:
 
 signals:
     void edited(const RegisterEdit &edit);
+    void keptChanged();
     void message(const QString &text);
 
 private:
@@ -76,7 +89,9 @@ private:
     std::shared_ptr<const RegisterMap> m_map;
     std::unordered_map<uint32_t, State> m_values; // by address
     QSet<uint32_t> m_polled, m_risky; // addresses
-    bool m_live = false;
+    QStringList m_kept, m_riskyNames;
+    bool canKeep(int peripheral) const; // it has something to read without being asked
+    bool m_live = false, m_recorded = false;
 };
 
 class RegisterPanel : public QWidget {

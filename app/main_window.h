@@ -198,6 +198,12 @@ private:
         std::vector<probe::Program::Segment> segments;
         std::vector<probe::CoreFile::Elf> programs;
         std::vector<uint32_t> tasks;
+        std::string connection;
+        QString chip;
+        std::vector<probe::RegisterGroup> registers;
+        size_t unreadable = 0; // of those
+        QString noRegisters;   // why there are none
+        QString hung;          // the peripheral that did it. All the rest is there
         std::optional<Recording> recording; // until it is packed
         QStringList without; // those of `programs` that could not be copied
         probe::CaptureProgress progress;
@@ -324,7 +330,8 @@ private:
     void updateRegisters(); // reads those that are not whole words
     void readRegisters(std::vector<std::pair<uint32_t, uint32_t>> all);
     void writeRegister(const RegisterEdit &edit);
-    QStringList riskyRegisters() const; // peripherals of this chip
+    static QStringList riskyRegisters(const QString &chip); // peripherals
+    static QStringList keptRegisters(const QString &chip);  // the same, for snapshots
     void busStuck(); // finds out which register it was
     std::optional<uint32_t> m_registerWritten; // since m_registerTimer
     QElapsedTimer m_registerTimer;

@@ -44,12 +44,14 @@ void RegisterModel::setMap(std::shared_ptr<const RegisterMap> map)
     m_values.clear();
     m_polled.clear();
     m_risky.clear();
+    m_riskyNames.clear();
     endResetModel();
 }
 
 void RegisterModel::setRisky(const QStringList &peripherals)
 {
     m_risky.clear();
+    m_riskyNames = peripherals;
     if (m_map)
         for (const auto &p : m_map->peripherals)
             if (peripherals.contains(p.name))
@@ -68,6 +70,62 @@ QStringList RegisterModel::peripheralsAt(uint32_t address) const
             if (std::any_of(p.registers.begin(), p.registers.end(), [&](const auto &r) { return r.address == address; }))
                 names << p.name;
     return names;
+}
+
+void RegisterModel::setKept(const QStringList &peripherals)
+{
+    m_kept = peripherals;
+    if (rowCount())
+        emit dataChanged(index(0, Name), index(rowCount() - 1, Name));
+}
+
+bool RegisterModel::canKeep(int peripheral) const
+{
+    const auto &all = m_map->peripherals[size_t(peripheral)].registers;
+    return std::any_of(all.begin(), all.end(), [this](const auto &r) { return r.readable && !m_risky.contains(r.address); });
+}
+
+std::vector<probe::RegisterGroup> RegisterModel::groups(const RegisterMap &map, const QStringList &kept, const QStringList &risky, const QSet<uint32_t> &polledByHand)
+{
+    QSet<uint32_t> hang, seen;
+    for (const auto &p : map.peripherals)
+        if (risky.contains(p.name))
+            for (const auto &r : p.registers)
+                hang.insert(r.address);
+    // At one address, one description can say that reading changes something, and another not.
+    for (const auto &p : map.peripherals)
+        for (const auto &r : p.registers)
+            if (mayChange(r))
+                for (uint32_t i = 0; i < r.size; i++)
+                    hang.insert(r.address + i);
+    std::vector<probe::RegisterGroup> all;
+    for (const auto &p : map.peripherals) {
+        if (!kept.contains(p.name))
+            continue;
+        probe::RegisterGroup group{p.name.toStdString(), {}};
+        for (const auto &r : p.registers) {
+            bool bad = !r.readable;
+            for (uint32_t i = 0; i < r.size; i++)
+                bad = bad || hang.contains(r.address + i);
+            if ((!bad || (r.readable && polledByHand.contains(r.address))) && !seen.contains(r.address)) {
+                seen.insert(r.address);
+                group.registers.emplace_back(r.address, r.size);
+            }
+        }
+        if (!group.registers.empty())
+            all.push_back(std::move(group));
+    }
+    return all;
+}
+
+void RegisterModel::setRecorded(bool recorded)
+{
+    if (m_recorded == recorded)
+        return;
+    m_recorded = recorded;
+    m_values.clear();
+    if (rowCount())
+        emit dataChanged(index(0, 0), index(rowCount() - 1, Columns - 1));
 }
 
 void RegisterModel::setLive(bool live)
@@ -117,7 +175,7 @@ QModelIndex RegisterModel::indexOf(const QString &peripheral, const QString &nam
 
 bool RegisterModel::polled(const RegisterMap::Register &r) const
 {
-    return r.readable && (!onRequest(r) || m_polled.contains(r.address));
+    return r.readable && (m_recorded || !onRequest(r) || m_polled.contains(r.address));
 }
 
 void RegisterModel::setPolled(const RegisterMap::Register &r, bool on)
@@ -188,7 +246,7 @@ QString RegisterModel::valueText(const Place &p) const
     if (it == m_values.end())
         return polled(r) ? QString() : f ? QString() : tr("not read");
     if (!it->second.value)
-        return f ? QString() : tr("cannot be read");
+        return f ? QString() : m_recorded ? tr("not in the snapshot") : tr("cannot be read");
     if (!f)
         return hex(*it->second.value, 2 * r.size);
     const uint32_t v = (*it->second.value & f->mask()) >> f->bit;
@@ -210,6 +268,8 @@ QVariant RegisterModel::data(const QModelIndex &i, int role) const
     const RegisterMap::Field *f = p.field < 0 ? nullptr : &r->fields[size_t(p.field)];
     const QString &name = f ? f->name : r ? r->name : peripheral.name, &about = f ? f->description : r ? r->description : peripheral.description;
     switch (role) {
+    case Qt::CheckStateRole:
+        return !r && i.column() == Name && canKeep(p.peripheral) ? QVariant(m_kept.contains(peripheral.name) ? Qt::Checked : Qt::Unchecked) : QVariant();
     case Qt::DisplayRole:
         if (i.column() == Name)
             return !f ? name : f->width == 1 ? QStringLiteral("%1  [%2]").arg(name).arg(f->bit) : QStringLiteral("%1  [%2:%3]").arg(name).arg(f->bit + f->width - 1).arg(f->bit);
@@ -231,7 +291,7 @@ QVariant RegisterModel::data(const QModelIndex &i, int role) const
     case Qt::ToolTipRole: {
         QString text = about.toHtmlEscaped();
         if (!r)
-            return QStringLiteral("<p>%1</p><p>%2</p>").arg(text, hex(peripheral.base, 8));
+            return QStringLiteral("<p>%1</p><p>%2</p><p>%3</p>").arg(text, hex(peripheral.base, 8), canKeep(p.peripheral) ? tr("Tick it to keep its registers in snapshots, except those that reading may change.") : tr("Snapshots leave it out, as reading it can hang the chip."));
         if (i.column() == Value && f && f->values >= 0) { // what the value now stands for
             const auto it = m_values.find(r->address);
             if (it != m_values.end() && it->second.value)
@@ -278,6 +338,8 @@ Qt::ItemFlags RegisterModel::flags(const QModelIndex &i) const
 {
     const Place p = place(i);
     auto flags = QAbstractItemModel::flags(i);
+    if (p.peripheral >= 0 && p.reg < 0 && i.column() == Name && canKeep(p.peripheral))
+        flags |= Qt::ItemIsUserCheckable;
     if (m_live && p.reg >= 0 && i.column() == Value) {
         const auto &r = m_map->peripherals[size_t(p.peripheral)].registers[size_t(p.reg)];
         if (r.writable && (p.field < 0 || r.fields[size_t(p.field)].writable))
@@ -289,6 +351,15 @@ Qt::ItemFlags RegisterModel::flags(const QModelIndex &i) const
 bool RegisterModel::setData(const QModelIndex &i, const QVariant &value, int role)
 {
     const Place p = place(i);
+    if (role == Qt::CheckStateRole && i.column() == Name && p.peripheral >= 0 && p.reg < 0 && canKeep(p.peripheral)) {
+        const QString &name = m_map->peripherals[size_t(p.peripheral)].name;
+        m_kept.removeAll(name);
+        if (value.toInt() == Qt::Checked)
+            m_kept << name;
+        emit dataChanged(i, i, {Qt::CheckStateRole});
+        emit keptChanged();
+        return true;
+    }
     if (role != Qt::EditRole || i.column() != Value || p.reg < 0)
         return false;
     const auto &r = m_map->peripherals[size_t(p.peripheral)].registers[size_t(p.reg)];
@@ -442,7 +513,7 @@ void RegisterPanel::showMenu(const QPoint &pos)
         menu.addAction(tr("Change value…"), this, [this, at] { m_tree->edit(m_filter->mapFromSource(at)); });
     if (const QString text = at.data().toString(); !text.isEmpty())
         menu.addAction(tr("Copy value"), this, [text] { QApplication::clipboard()->setText(text); });
-    if (r->readable && m_model->onRequest(*r)) {
+    if (r->readable && !m_model->recorded() && m_model->onRequest(*r)) {
         const uint32_t address = r->address, size = r->size;
         menu.addAction(tr("Read it once"), this, [this, address, size] { emit readRequested(address, size); });
         auto *keep = menu.addAction(tr("Keep reading it"));

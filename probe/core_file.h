@@ -34,6 +34,7 @@ struct CoreFile {
 struct CaptureProgress {
     std::atomic<uint32_t> bytes = 0;
     std::atomic<bool> cancel = false;
+    std::atomic<int> group = -1; // that captureRegisters() is reading
 };
 
 // Reads the registers, what `segments` cover, the RAM around those that are written to and
@@ -41,6 +42,15 @@ struct CaptureProgress {
 // as reading some of them has side effects. What cannot be read is left out. Writes nothing.
 // Throws if the core is running.
 CoreFile capture(Memory &memory, RunControl &core, std::span<const Program::Segment> segments, CaptureProgress &progress);
+
+// Peripheral registers, read at their own size and once unless that fails.
+struct RegisterGroup {
+    std::string name;
+    std::vector<std::pair<uint32_t, uint32_t>> registers; // address and size
+};
+// Adds what can be read to `file`, and returns how many could not be. Throws BusStuck if one of
+// them hangs the bus, and then `file` has those before it.
+size_t captureRegisters(Memory &memory, std::span<const RegisterGroup> groups, CoreFile &file, CaptureProgress &progress);
 
 Bytes writeCoreFile(const CoreFile &core);
 CoreFile readCoreFile(const std::string &path); // throws

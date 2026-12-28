@@ -1550,6 +1550,19 @@ private slots:
         progress.cancel = true;
         QVERIFY_THROWS_EXCEPTION(std::runtime_error, capture(chip, chip, segments, progress));
 
+        // Peripheral registers: at their own size, and those that are not there cost no others.
+        progress.cancel = false;
+        CoreFile more;
+        more.memory = {{0x10000000, Bytes(16)}, {0xE000ED00, Bytes(8)}};
+        const uint32_t in = 0x20000400; // the fake chip has only memory
+        const std::vector<RegisterGroup> groups{{"A", {{in, 4}, {in + 4, 4}, {in + 0x10, 2}, {in + 0x13, 1}}}, {"B", {{0x40000000, 4}, {in + 0x20, 4}}}, {"C", {{in + 4, 1}, {in + 0x20, 4}, {0x10000004, 4}}}};
+        QCOMPARE(captureRegisters(chip, groups, more, progress), size_t(1));
+        const auto ram = [&](uint32_t from, uint32_t to) { return Bytes(chip.ram.begin() + ptrdiff_t(from - 0x20000000), chip.ram.begin() + ptrdiff_t(to - 0x20000000)); };
+        QCOMPARE(more.memory.size(), size_t(6));
+        QVERIFY(part(more, in) == ram(in, in + 8) && part(more, in + 0x10) == ram(in + 0x10, in + 0x12) && part(more, in + 0x13).size() == 1 && part(more, in + 0x20) == ram(in + 0x20, in + 0x24));
+        QVERIFY(part(more, 0x10000000) == Bytes(16) && std::is_sorted(more.memory.begin(), more.memory.end(), [](const auto &a, const auto &b) { return a.address < b.address; }));
+        QCOMPARE(int(progress.group), -1);
+
         file.reason = RunControl::Reason::Watchpoint;
         file.reasonAddress = 0x20000010;
         file.taken = "2026-12-29 12:00:00";

@@ -276,7 +276,11 @@ changed then. **Stop** closes it.
   **Start** and **Program** go back to your own ELF.
 - An ELF that was built again *before* you save the snapshot cannot be copied, and the app says so. It also has no
   copy of the source files, but marks those that are newer than the program.
-- Peripheral registers are not saved, since reading some of them changes something or hangs the chip.
+- **Peripheral registers** are left out unless you tick their peripheral in *Machine > Peripherals*, since reading some
+  changes something or hangs the chip. The choice is kept per chip and works with the panel closed. Even then,
+  registers that reading may change are skipped, unless *Keep reading it* is on for them. They are read last: if one hangs the chip, the
+  snapshot has everything before it and the app says which it was. The core is halted, but timers may go on
+  until they are read. Do not tick peripherals that hold keys if you pass the file on.
 - **The last 10 seconds before the halt** are in it: what was plotted, the stream, the tasks' timeline, and the events if
   their panel was open. The table and messages of the events cover all the time since the start or **Start over**.
   Opening it shows what was plotted then; your own choice of variables comes back with **Start**. Only variables that were

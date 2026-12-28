@@ -206,6 +206,10 @@ MainWindow::MainWindow()
     connect(m_registers, &RegisterPanel::readRequested, this, [this](uint32_t address, uint32_t size) { readRegisters({{address, size}}); });
     connect(m_registers->model(), &RegisterModel::edited, this, &MainWindow::writeRegister);
     connect(m_registers->model(), &RegisterModel::message, this, [this](const QString &text) { statusBar()->showMessage(text, 8000); });
+    connect(m_registers->model(), &RegisterModel::keptChanged, this, [this] {
+        if (m_registersOf)
+            QSettings().setValue(QStringLiteral("snapshotRegisters/") + m_registersOf->name, m_registers->model()->kept());
+    });
     m_registersTimer.setInterval(50);
     connect(&m_registersTimer, &QTimer::timeout, this, [this] {
         if (!m_registersLoading.valid() || m_registersLoading.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
@@ -213,7 +217,8 @@ MainWindow::MainWindow()
         m_registersTimer.stop();
         try {
             m_registers->setMap(m_registersLoading.get());
-            m_registers->model()->setRisky(riskyRegisters());
+            m_registers->model()->setRisky(riskyRegisters(m_registersOf->name));
+            m_registers->model()->setKept(keptRegisters(m_registersOf->name));
         } catch (const std::exception &e) {
             m_registers->setNote(tr("No registers: %1").arg(QString::fromLocal8Bit(e.what())), true);
         }
@@ -1103,6 +1108,8 @@ void MainWindow::updateValues(const probe::LiveSampler::Status &status)
     const bool elsewhere = !m_running.isEmpty() && m_running != m_elfPath;
     m_tasks->setLive(live && !elsewhere);
     m_registers->setLive(live);
+    if (live)
+        m_registers->model()->setRecorded(status.recorded);
     m_memory->view()->setLive(live);
     if (!live) {
         m_fault.clear();
@@ -1943,13 +1950,13 @@ void MainWindow::loadRegisters()
     m_registersTimer.start();
 }
 
-QStringList MainWindow::riskyRegisters() const
+QStringList MainWindow::keptRegisters(const QString &chip) { return QSettings().value(QStringLiteral("snapshotRegisters/") + chip).toStringList(); }
+
+QStringList MainWindow::riskyRegisters(const QString &chip)
 {
-    if (!m_registersOf)
-        return {};
-    QStringList all = QSettings().value(QStringLiteral("hangingRegisters/") + m_registersOf->name).toStringList();
+    QStringList all = QSettings().value(QStringLiteral("hangingRegisters/") + chip).toStringList();
     // Found by trying: without a clock, these never answer.
-    if (m_registersOf->name.startsWith(QLatin1String("MCXN")))
+    if (chip.startsWith(QLatin1String("MCXN")))
         all << QStringLiteral("RTC0") << QStringLiteral("RTC_SUBSYSTEM0");
     return all;
 }
@@ -1957,30 +1964,35 @@ QStringList MainWindow::riskyRegisters() const
 void MainWindow::busStuck()
 {
     std::vector<uint32_t> suspects;
-    if (m_registerWritten && m_registerTimer.elapsed() < 5000)
+    QStringList names;
+    const int group = m_capturing ? m_capturing->progress.group.load() : -1;
+    if (group >= 0)
+        names << QString::fromStdString(m_capturing->registers[size_t(group)].name);
+    else if (m_registerWritten && m_registerTimer.elapsed() < 5000)
         suspects = {*m_registerWritten};
-    if (suspects.empty()) {
+    if (group < 0 && suspects.empty()) {
         suspects = m_registers->untried();
         if (!m_smallReads.empty())
             if (const auto &read = *m_smallReads.front().first; read.values.size() < read.all.size()) // they are read one by one
                 suspects.push_back(read.all[read.values.size()].first);
     }
-    QStringList names;
     for (const uint32_t address : suspects)
         names << m_registers->model()->peripheralsAt(address);
     if (names.isEmpty())
         if (const auto memory = m_memory->view()->untried(); !memory.empty())
             m_stuckAt = tr("memory at 0x%1").arg(memory.front(), 8, 16, QLatin1Char('0'));
     names.removeDuplicates();
-    if (names.isEmpty() || !m_registersOf)
+    const QString chip = group >= 0 ? m_capturing->chip : m_registersOf ? m_registersOf->name : QString();
+    if (names.isEmpty() || chip.isEmpty())
         return;
     m_stuckAt = names.join(tr(" or "));
-    const QString key = QStringLiteral("hangingRegisters/") + m_registersOf->name;
+    const QString key = QStringLiteral("hangingRegisters/") + chip;
     QSettings settings;
     QStringList all = settings.value(key).toStringList() + names;
     all.removeDuplicates();
     settings.setValue(key, all);
-    m_registers->model()->setRisky(riskyRegisters());
+    if (m_registersOf && m_registersOf->name == chip)
+        m_registers->model()->setRisky(riskyRegisters(chip));
 }
 
 void MainWindow::updateRegisters()

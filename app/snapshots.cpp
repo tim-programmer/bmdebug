@@ -151,8 +151,29 @@ bool MainWindow::saveSnapshot(const QString &path)
     }
     if (!recording.empty())
         c->recording = std::move(recording);
+    c->connection = status.connection;
+    const auto ofChip = chip();
+    QStringList kept, risky;
+    std::shared_ptr<const RegisterMap> map;
+    if (ofChip) {
+        c->chip = ofChip->name;
+        kept = keptRegisters(c->chip);
+        risky = riskyRegisters(c->chip);
+        if (m_registersOf == ofChip) // or else it is read first
+            map = m_registers->model()->sharedMap();
+        if (map)
+            risky = m_registers->model()->risky();
+    }
+    const auto describe = [ofChip, kept, map, risky, byHand = m_registers->model()->polledByHand()] {
+        return kept.isEmpty() ? std::vector<probe::RegisterGroup>() : RegisterModel::groups(map ? *map : readRegisterMap(registerDescription(*ofChip)), kept, risky, byHand);
+    };
     try {
-        m_captured = m_sampler.post([c](probe::Memory &memory, probe::RunControl &core) {
+        m_captured = m_sampler.post([c, describe](probe::Memory &memory, probe::RunControl &core) {
+            try {
+                c->registers = describe();
+            } catch (const std::exception &e) {
+                c->noRegisters = QString::fromLocal8Bit(e.what());
+            }
             c->result = probe::capture(memory, core, c->segments, c->progress);
             if (const auto last = std::exchange(c->recording, {})) {
                 const QByteArray packed = last->pack();
@@ -171,6 +192,13 @@ bool MainWindow::saveSnapshot(const QString &path)
                 }
                 const QByteArray packed = qCompress(content);
                 p.copy.assign(packed.begin(), packed.end());
+            }
+            try { // last, as one that hangs the chip must not cost the rest
+                c->unreadable = probe::captureRegisters(memory, c->registers, c->result, c->progress);
+            } catch (const probe::BusStuck &) {
+                if (const int group = c->progress.group; group >= 0)
+                    c->hung = QString::fromStdString(c->registers[size_t(group)].name);
+                throw; // nothing more can be read
             }
         });
     } catch (const std::exception &e) {
@@ -191,10 +219,15 @@ void MainWindow::checkCapture()
         return;
     const auto c = std::exchange(m_capturing, {});
     try {
-        m_captured.get();
+        try {
+            m_captured.get();
+        } catch (const std::exception &) {
+            if (c->hung.isEmpty())
+                throw;
+        }
         c->result.programs = c->programs;
         c->result.tasks = c->tasks;
-        c->result.connection = m_sampler.status().connection;
+        c->result.connection = c->connection;
         c->result.taken = QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd HH:mm:ss")).toStdString();
         const probe::Bytes bytes = probe::writeCoreFile(c->result);
         QSaveFile out(c->path);
@@ -203,8 +236,19 @@ void MainWindow::checkCapture()
             out.write(reinterpret_cast<const char *>(bytes.data()), qint64(bytes.size())) != qint64(bytes.size()) || !out.commit())
             throw std::runtime_error(tr("could not write %1: %2").arg(c->path, out.errorString()).toLocal8Bit().toStdString());
         const QString saved = tr("Saved %L1 KB to %2").arg((bytes.size() + 1023) / 1024).arg(QDir::toNativeSeparators(c->path));
-        statusBar()->showMessage(c->without.isEmpty() ? tr("%1. It holds the program and all of the target's RAM, which can include keys and passwords").arg(saved)
-                                     : tr("%1, but without %2, which was changed since it was opened. Keep the version that is in the target").arg(saved, c->without.join(QStringLiteral(", "))), 20000);
+        QStringList problems;
+        if (!c->without.isEmpty())
+            problems << tr("without %1, which was changed since it was opened. Keep the version that is in the target").arg(c->without.join(QStringLiteral(", ")));
+        if (!c->hung.isEmpty())
+            problems << tr("reading %1 hung the chip, so its registers and those after it are missing").arg(c->hung);
+        if (!c->noRegisters.isEmpty())
+            problems << tr("there are no peripheral registers: %1").arg(c->noRegisters);
+        if (c->unreadable)
+            problems << tr("%Ln peripheral register(s) could not be read. Their clocks may be off", nullptr, int(c->unreadable));
+        if (!problems.isEmpty())
+            statusBar()->showMessage(tr("%1, but %2").arg(saved, problems.join(QStringLiteral("; "))), 20000);
+        else
+            statusBar()->showMessage(tr("%1. It holds the program and all of the target's RAM, which can include keys and passwords").arg(saved), 20000);
     } catch (const std::exception &e) {
         m_snapshotError = QString::fromLocal8Bit(e.what());
         statusBar()->showMessage(tr("No snapshot: %1").arg(m_snapshotError), 15000);

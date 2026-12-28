@@ -322,6 +322,84 @@ CoreFile capture(Memory &memory, RunControl &core, std::span<const Program::Segm
     return file;
 }
 
+size_t captureRegisters(Memory &memory, std::span<const RegisterGroup> groups, CoreFile &file, CaptureProgress &progress)
+{
+    std::map<uint32_t, uint8_t> bytes; // peripherals can share registers, also at different sizes
+    const auto held = [&](uint32_t address) {
+        return bytes.contains(address) || std::any_of(file.memory.begin(), file.memory.end(), [&](const Segment &s) {
+            return address >= s.address && address - s.address < s.data.size();
+        });
+    };
+    const auto keep = [&](uint32_t address, uint32_t size, uint32_t value) {
+        for (uint32_t i = 0; i < size; i++)
+            if (!held(address + i))
+                bytes[address + i] = uint8_t(value >> (8 * i));
+        progress.bytes += size;
+    };
+    const auto finish = [&] {
+        for (const auto &[address, value] : bytes) {
+            if (file.memory.empty() || uint64_t(file.memory.back().address) + file.memory.back().data.size() != address || address == 0 || !bytes.contains(address - 1))
+                file.memory.push_back({address, {}});
+            file.memory.back().data.push_back(value);
+        }
+        std::sort(file.memory.begin(), file.memory.end(), [](const Segment &a, const Segment &b) { return a.address < b.address; });
+        progress.group = -1;
+    };
+    size_t failed = 0;
+    const auto one = [&](uint32_t address, uint32_t size) {
+        try {
+            keep(address, size, memory.readUnit(address, size));
+        } catch (const BusStuck &) {
+            throw;
+        } catch (const std::exception &) {
+            memory.clearErrors();
+            memory.read32(CPUID); // throws if it is the connection that failed
+            failed++;
+        }
+    };
+    constexpr size_t kAtOnce = 32;
+    try {
+        for (size_t g = 0; g < groups.size(); g++) {
+            progress.group = int(g);
+            std::vector<Memory::Op> words;
+            const auto flush = [&] {
+                if (progress.cancel)
+                    throw std::runtime_error("cancelled");
+                if (words.empty())
+                    return;
+                std::vector<uint32_t> values;
+                try {
+                    values = memory.batch(words);
+                } catch (const BusStuck &) {
+                    throw;
+                } catch (const std::exception &) {
+                    memory.clearErrors();
+                }
+                for (size_t i = 0; i < words.size(); i++)
+                    values.empty() ? one(words[i].address, 4) : keep(words[i].address, 4, values.at(i));
+                words.clear();
+            };
+            for (const auto &[address, size] : groups[g].registers) {
+                if (size == 4)
+                    words.push_back({address});
+                if (words.size() == kAtOnce)
+                    flush();
+            }
+            flush();
+            for (const auto &[address, size] : groups[g].registers)
+                if (size < 4)
+                    one(address, size);
+        }
+    } catch (const BusStuck &) {
+        const int at = progress.group;
+        finish();
+        progress.group = at; // which it was
+        throw;
+    }
+    finish();
+    return failed;
+}
+
 Bytes writeCoreFile(const CoreFile &core)
 {
     const auto reg = [&](uint8_t number) {
