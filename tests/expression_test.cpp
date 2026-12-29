@@ -4,6 +4,7 @@
 #include "app/plot_widget.h"
 #include "app/spectrum_widget.h"
 
+#include <QAction>
 #include <QApplication>
 #include <QFile>
 #include <QLineEdit>
@@ -157,6 +158,22 @@ int main(int argc, char **argv)
     emit w.plot()->changeRequested(size_t(names().indexOf("g_counter + 1")));
     enter("g_counter + 5");
     CHECK(names().size() == 8 && names().contains("g_counter + 5") && !names().contains("g_counter + 1"));
+
+    std::puts("-- the plot starts over");
+    {
+        auto *clear = w.plot()->actions().value(0);
+        CHECK(clear && clear->isEnabled());
+        const double last = w.history().time(w.history().end() - 1);
+        const auto plotted = names();
+        w.plot()->setPaused(true);
+        clear->trigger();
+        CHECK(w.history().empty() || w.history().time(w.history().begin()) > last);
+        CHECK(!w.plot()->isVisible() || !w.plot()->paused());
+        WAIT(w.history().end() > 2000);
+        CHECK(w.history().time(w.history().begin()) > last && names() == plotted);
+        QTest::qWait(1500);
+        CHECK(w.sampleRate() > 1000 && w.sampleRate() < 100000);
+    }
 
     std::puts("-- saved, and kept for the same program");
     QString error;

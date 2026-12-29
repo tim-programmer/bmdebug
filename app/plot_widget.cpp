@@ -663,13 +663,20 @@ void PlotWidget::contextMenuEvent(QContextMenuEvent *e)
     const auto lanes = lanesOf(m_histories);
     const QRectF area = laneArea();
     const double lane = (e->pos().y() - area.top()) / area.height() * double(lanes.size());
-    if (lanes.empty() || lane < 0 || lane >= double(lanes.size()))
-        return;
-    const size_t index = size_t(lane);
+    const bool onLane = !lanes.empty() && lane >= 0 && lane < double(lanes.size());
+    const size_t index = onLane ? size_t(lane) : 0;
     QMenu menu(this);
-    const QString name = QString::fromStdString(lanes[index].variable().name).replace(QLatin1Char('&'), QStringLiteral("&&"));
-    const QAction *remove = menu.addAction(tr("Stop plotting %1").arg(name));
-    const QAction *change = lanes[index].variable().type == probe::Type::F64 ? menu.addAction(tr("Change the expression…")) : nullptr;
+    menu.setToolTipsVisible(true);
+    const QAction *remove = nullptr, *change = nullptr;
+    if (onLane) {
+        const QString name = QString::fromStdString(lanes[index].variable().name).replace(QLatin1Char('&'), QStringLiteral("&&"));
+        remove = menu.addAction(tr("Stop plotting %1").arg(name));
+        change = lanes[index].variable().type == probe::Type::F64 ? menu.addAction(tr("Change the expression…")) : nullptr;
+        menu.addSeparator();
+    }
+    menu.addActions(actions());
+    if (menu.isEmpty())
+        return;
     const QAction *chosen = menu.exec(e->globalPos());
     if (!chosen || index >= lanesOf(m_histories).size())
         return;

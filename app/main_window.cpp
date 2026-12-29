@@ -444,6 +444,10 @@ MainWindow::MainWindow()
     m_pause->setToolTip(tr("Hold the plot still while sampling goes on (F6)"));
     connect(m_pause, &QAction::toggled, m_plot, &PlotWidget::setPaused);
     connect(m_plot, &PlotWidget::pausedChanged, m_pause, &QAction::setChecked);
+    m_clearPlot = new QAction(QIcon::fromTheme(QStringLiteral("edit-clear-history")), tr("Reset the plot's data"), this);
+    m_clearPlot->setToolTip(tr("Forgets all samples so far. Sampling goes on, and what is plotted stays"));
+    connect(m_clearPlot, &QAction::triggered, this, &MainWindow::clearPlot);
+    m_plot->addAction(m_clearPlot); // for its context menu
     auto *spectrum = spectrumDock->toggleViewAction();
     spectrum->setIcon(QIcon::fromTheme(QStringLiteral("view-object-histogram-linear"), QIcon::fromTheme(QStringLiteral("office-chart-line"), drawnIcon(Drawn::Spectrum))));
     spectrum->setShortcut(Qt::Key_F7);
@@ -783,6 +787,7 @@ void MainWindow::setUpMenus(QAction *openAction, QMenu *programMenu)
     auto *view = menuBar()->addMenu(tr("&View"));
     view->setToolTipsVisible(true);
     view->addAction(m_pause);
+    view->addAction(m_clearPlot);
     view->addSeparator();
     view->addAction(m_sourceAction);
     // In the order of their names. What the source view consists of comes and goes with it.
@@ -1861,6 +1866,7 @@ void MainWindow::begin(probe::LiveSampler::Config config)
     m_eventLog.clear();
     m_eventPanel->clear();
     m_plot->setResets({});
+    m_clearedAt = -1;
     m_plot->setPaused(false);
     m_plot->setEmptyText(config.endpoint.kind == probe::Endpoint::Kind::File ? tr("This snapshot was saved without a plot.") : QString());
     m_counted.clear();
@@ -2137,6 +2143,26 @@ void MainWindow::stop(bool leaveHalted)
     m_sampler.stop(leaveHalted);
     tick(); // collect the last samples
     updateGdb();
+}
+
+void MainWindow::clearPlot()
+{
+    if (m_recording) // the plot is all there is of it
+        return;
+    collectSamples();
+    if (const auto range = m_plot->recorded())
+        m_clearedAt = range->second;
+    for (auto *h : {&m_history, &m_streamHistory, &m_taskHistory})
+        h->clear();
+    m_eventLog.forgetBefore(m_eventLog.end());
+    m_rateFrom = 0;
+    m_rateTimer.restart();
+    m_ran.clear();
+    m_tasks->setLoad({});
+    m_plot->setResets({});
+    m_plot->setPaused(false);
+    m_plot->update();
+    statusBar()->showMessage(tr("The plot starts over from here."), 3000);
 }
 
 void MainWindow::collectSamples()
@@ -2634,6 +2660,7 @@ void MainWindow::showStatus(const probe::LiveSampler::Status &status)
     const bool hasData = holds(m_history) || holds(m_streamHistory);
     m_exportView->setEnabled(hasData);
     m_exportAll->setEnabled(hasData);
+    m_clearPlot->setEnabled(!m_recording && m_plot->recorded());
 
     switch (status.state) {
     case State::Stopped: m_state->setText(tr("Not connected")); break;
@@ -2652,7 +2679,10 @@ void MainWindow::showStatus(const probe::LiveSampler::Status &status)
                          streamText(status));
         if (!halted && !m_others.empty() && !m_running.isEmpty())
             m_state->setText(m_state->text() + QStringLiteral("  ·  ") + tr("in %1").arg(nameOf(m_running)));
-        m_plot->setResets(m_recording ? m_recording->resets : status.restartTimes);
+        auto resets = m_recording ? m_recording->resets : status.restartTimes;
+        if (!m_recording)
+            std::erase_if(resets, [this](double t) { return t <= m_clearedAt; });
+        m_plot->setResets(std::move(resets));
         if (halted)
             m_state->setText(QStringLiteral("%1  ·  %2").arg(QString::fromStdString(status.connection), haltText(status)));
         else if (!status.liveReads)

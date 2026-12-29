@@ -55,6 +55,7 @@ signals:
     void pausedChanged(bool paused);
     void removeRequested(size_t lane);
     void changeRequested(size_t lane); // for an expression
+    // The context menu also has the widget's own actions().
     void viewMoved(); // by the user, not by new samples
 
 protected:

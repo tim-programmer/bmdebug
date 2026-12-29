@@ -92,6 +92,7 @@ public:
     // Keeps the open programs and how the window is set up for them in a file, and goes back to that.
     bool saveProject(const QString &path, QString *error = nullptr);
     bool openProject(const QString &path);
+    void clearPlot(); // forgets the samples so far, and goes on
     void setProjectPath(const QString &path); // what Save writes to
     const QString &projectPath() const { return m_projectPath; }
     // Takes the registers from this file instead of the chip's pack. Empty: from the pack.
@@ -460,6 +461,8 @@ private:
     void collectSamples();
     void letGoOfGdb();
     void saveSettings();
+    double m_clearedAt = -1; // no marks of resets before that
+    QAction *m_clearPlot;
     QStringList plottedNames() const;
     void showTitle();
     void askSaveProject(bool anew);

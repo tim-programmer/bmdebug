@@ -66,6 +66,8 @@ failed, resets, halts, and everything the status bar said, with times. **Copy al
 your system along, which is what a bug report needs. File names and the probe's serial number are in it, so look through it before you
 pass it on.
 
+Right-click the plot and choose **Reset the plot's data** (also in *View*) to forget all samples so far, while sampling goes on.
+
 ### Expressions
 
 Below the variables, type something like `(g_a - g_b) * 0.1` or `(g_flags & 4) != 0` and press Enter to plot it.
