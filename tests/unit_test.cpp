@@ -65,6 +65,8 @@ struct FakeChip final : probe::Memory, probe::RunControl {
     std::vector<std::string> calls;
     bool halted = false;
     uint32_t failAt = 0, hangAt = 0; // addresses
+    probe::FlashServer *server = nullptr;
+    probe::FlashServer *flashServer() override { return server; }
     bool deaf = false, restless = false; // the RAM: keeps what it had, or changes by itself
     uint32_t vtor = 0;
     int resetCount = 0;
@@ -1181,6 +1183,27 @@ private slots:
         QVERIFY(fails([](auto &) {}).contains("knows no flash"));
         image.segments[0].address = 0xE400;
 
+        // SEGGER's, without knowing the chip.
+        for (const size_t packet : {size_t(0x400), size_t(0x4000)}) {
+            FakeGdbServer server;
+            server.segger = server.plainReset = true;
+            server.packetSize = packet;
+            Bytes wanted = server.flash;
+            std::copy(code.begin(), code.end(), wanted.begin() + 0xE400);
+            ProgramProgress progress;
+            QCOMPARE(run(server, progress), "5 of 5"); // of 4 KB
+            QVERIFY(server.flash == wanted && server.ram[0x100] == 0x42);
+            QCOMPARE(server.written.load(), 0x5000);
+            QVERIFY(server.complaints.empty() && server.done == 0 && server.erased == 0);
+            FakeGdbServer again;
+            again.segger = true;
+            again.flash = wanted;
+            QCOMPARE(run(again, progress), "0 of 5");
+            QCOMPARE(again.written.load(), 0);
+        }
+        QVERIFY(fails([](auto &s) { s.segger = s.refusing = true; }).contains("could not write the flash at 0x0000e000 (E01)"));
+        QVERIFY(fails([](auto &s) { s.segger = s.lying = true; }).contains("does not hold it"));
+
         // Cancelled: what was sent so far must not turn up in the next attempt.
         FakeGdbServer server;
         server.puttingOff = true;
@@ -1638,6 +1661,22 @@ private slots:
         const int resets = chip.resetCount;
         QVERIFY(why(wrong).contains("0x0801fff0"));
         QVERIFY(chip.flash == before && chip.resetCount == resets);
+        // A server that takes the program and does nothing with it: then our own routines do it.
+        struct Useless final : FlashServer {
+            int written = 0;
+            std::vector<Region> flashRegions() override { return {}; }
+            void eraseFlash(uint32_t, uint32_t) override { }
+            void writeFlash(uint32_t, std::span<const uint8_t> data, const std::function<void(size_t)> &) override { written += int(data.size()); }
+            void finishFlash() override { }
+            bool takesPlainWrites() const override { return true; }
+        } useless;
+        chip.server = &useless;
+        image.segments[0].data[5] ^= 1;
+        expected[5] ^= 1;
+        QCOMPARE(programTarget(chip, chip, algorithms, image, AfterProgram::Run, progress).written, 1u);
+        QVERIFY(useless.written > 0 && chip.flash == expected);
+        chip.server = nullptr;
+        const auto after = chip.flash;
         // RAM that is not what it should be. Again nothing is touched.
         image.segments[0].data[0] ^= 1;
         std::fill(chip.ram.begin(), chip.ram.end(), 0);
@@ -1649,7 +1688,7 @@ private slots:
         chip.restless = true;
         QVERIFY(why(image).contains("changes by itself"));
         chip.restless = false;
-        QVERIFY(chip.flash == before);
+        QVERIFY(chip.flash == after);
         // Errors of the routines.
         chip.failAt = 0x08000000;
         // Both preparing and erasing get that address, so either may be blamed.

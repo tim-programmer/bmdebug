@@ -32,6 +32,7 @@ public:
     void eraseFlash(uint32_t address, uint32_t size) override;
     void writeFlash(uint32_t address, std::span<const uint8_t> data, const std::function<void(size_t)> &written) override;
     void finishFlash() override;
+    bool takesPlainWrites() const override { return m_segger; }
 
     State state() override;
     Reason reason(uint32_t *address) override;
@@ -77,6 +78,7 @@ private:
     std::unique_ptr<Socket> m_second; // for memory, if `m_control` is deaf while the core runs
     size_t m_packetSize = 400;
     bool m_live = false, m_running = false;
+    bool m_segger = false;
     bool m_told = false; // the server said that the core stopped, which has not been checked
     std::string m_stop;
     std::optional<Reason> m_asked; // what we did that makes the next stop expected

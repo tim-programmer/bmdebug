@@ -53,7 +53,9 @@ Start the server yourself and give its address, such as `localhost:3333`.
 **Programming flash** through a server uses its own flash support, with GDB's standard commands (`vFlashErase` and so on). The app
 still compares first, has only changed sectors written, keeps the rest of those sectors, and reads everything back.
 
-- If a server offers no flash, the app's own routines run through it, provided that a chip was chosen in the menu of **Program** before.
+- SEGGER's server does not offer its flash that way, but programs whatever is written there. The app does that, which needs no chip to be
+  chosen here, only the server's own `-device`. If the flash does not have the program after a reset, the app's own routines are tried.
+- If another server offers no flash, the app's own routines run through it, provided that a chip was chosen in the menu of **Program** before.
 - NXP LinkServer erases the *whole* chip by default when something is loaded at address 0. The app switches that off first.
 - Cancelling waits until the server has finished what it already has.
 
@@ -62,7 +64,8 @@ still compares first, has only changed sectors written, keeps the rest of those 
 | NXP LinkServer | works, but only once: on this chip it fails at every later write, with plain GDB too. Restart it for the next one |
 | pyOCD 0.46.1 | fails in its own flash routine (`flash init failure`), also with `pyocd load`. The app says so |
 | One without flash support | works with our routines. Tested with this app's own server |
-| OpenOCD, SEGGER's | not tried: OpenOCD has no flash driver for this chip, and we have no J-Link |
+| OpenOCD | not tried: it has no flash driver for this chip |
+| SEGGER's | only tested with an imitation, as we have no J-Link |
 
 `server_flash_test` checks this on the board; how to run it is at the top of `tests/server_flash_test.cpp`.
 

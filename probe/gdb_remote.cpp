@@ -169,6 +169,8 @@ std::unique_ptr<GdbRemote::Socket> GdbRemote::open()
     const std::string features = ask(*s, "qSupported:swbreak+;hwbreak+;vContSupported+;xmlRegisters=arm");
     if (const size_t at = features.find("PacketSize="); at != std::string::npos)
         m_packetSize = std::clamp<size_t>(std::strtoul(&features[at + 11], nullptr, 16), 64, 16384);
+    // It says outright that it has no map of the flash. Others leave that out, or have one.
+    m_segger = features.find("qXfer:memory-map:read-") != std::string::npos;
     if (features.find("QStartNoAckMode+") != std::string::npos && ask(*s, "QStartNoAckMode") == "OK")
         s->noAck = true;
     s->sendPacket("?");
@@ -752,11 +754,20 @@ constexpr int kFlashTimeoutMs = 120'000; // for as much as a server does at a ti
 
 void GdbRemote::eraseFlash(uint32_t address, uint32_t size)
 {
+    if (m_segger) // it does that when needed
+        return;
     expectOk(ask(*m_control, text("vFlashErase:%x,%x", address, size), kFlashTimeoutMs), text("erase the flash at 0x%08x", address));
 }
 
 void GdbRemote::writeFlash(uint32_t address, std::span<const uint8_t> data, const std::function<void(size_t)> &written)
 {
+    while (m_segger && !data.empty()) {
+        const size_t n = std::min(data.size(), (m_packetSize - 32) / 2 & ~size_t(255));
+        expectOk(ask(*m_control, text("M%x,%zx:", address, n) + rsp::hex(data.first(n)), kFlashTimeoutMs), text("write the flash at 0x%08x", address));
+        address += uint32_t(n);
+        data = data.subspan(n);
+        written(n);
+    }
     while (!data.empty()) {
         std::string packet = text("vFlashWrite:%x:", address);
         size_t n = 0;
@@ -776,6 +787,8 @@ void GdbRemote::writeFlash(uint32_t address, std::span<const uint8_t> data, cons
 
 void GdbRemote::finishFlash()
 {
+    if (m_segger)
+        return;
     const std::string reply = ask(*m_control, "vFlashDone", kFlashTimeoutMs);
     // NXP's does this at every time but the first.
     expectOk(reply, std::string("program the flash") + (reply == "E22" ? ". Restarting the server may help" : ""));

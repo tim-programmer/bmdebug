@@ -427,6 +427,14 @@ ProgramResult programTarget(Memory &memory, RunControl &core, std::span<const Fl
         regions.push_back({&a, {}});
     for (const auto &a : algorithms)
         regions.push_back({&a, {}});
+    // It knows the chip itself, so what we know only tells the sectors apart. Without that, any will do.
+    const bool plain = offered.empty() && server && server->takesPlainWrites();
+    FlashAlgorithm anywhere;
+    if (plain) {
+        anywhere.size = 0x20000000;
+        anywhere.sectors = {{0, 0x1000}};
+        regions.push_back({&anywhere, {}});
+    }
     std::vector<const Segment *> ram;
     for (const Segment &s : image.segments) {
         result.bytes += uint32_t(s.data.size());
@@ -552,9 +560,25 @@ ProgramResult programTarget(Memory &memory, RunControl &core, std::span<const Fl
         for (const Sector *s : changed)
             bytes += s->size;
         const FlashAlgorithm &a = *r.algorithm;
-        if (a.code.empty()) {
-            programByServer(*server, changed, bytes, progress);
-            continue;
+        if (a.code.empty() || plain) {
+            if (plain)
+                log("Programming by writing to the flash through the GDB server, as SEGGER's takes that");
+            try {
+                programByServer(*server, changed, bytes, progress);
+                if (!plain)
+                    continue;
+                resetIfPossible(); // it may put things off until then
+                const auto wrong = std::find_if(changed.begin(), changed.end(), [&](const Sector *s) { return memory.readBytes(s->address, s->size) != s->wanted; });
+                if (wrong == changed.end())
+                    continue;
+                throw std::runtime_error("the GDB server took the program, but the flash at " + hex((*wrong)->address) + " does not hold it. Was it started with the name of the chip?");
+            } catch (const std::exception &e) {
+                if (a.code.empty() || progress.cancel)
+                    throw;
+                logProblem(std::string("That did not work: ") + e.what() + ". Trying our own routines");
+                memory.clearErrors();
+                resetIfPossible();
+            }
         }
         log("Programming with the routines for " + a.name + " in the RAM at " + hex(a.ramStart) + (server ? ", as the GDB server offers no flash there" : ""));
         Routines flash(memory, core, a);

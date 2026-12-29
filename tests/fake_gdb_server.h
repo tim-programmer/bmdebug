@@ -22,6 +22,7 @@ struct FakeGdbServer {
     uint32_t counter = 0;  // the address of a word in RAM that goes up at each read while it runs
     // As SEGGER's with -nohalt: takes the core for halted while it runs. Does "monitor halt" help?
     std::atomic<bool> loose = false;
+    bool segger = false;     // has no map, but programs what is written to flash, at the next reset
     bool plainReset = false; // only knows "reset", and says OK to "reset halt" too
     uint32_t pc = 0, resetTo = 0; // the latter: where a reset takes it
     bool halts = true, resets = true; // the latter: a reset stops it
@@ -64,7 +65,7 @@ private:
         namespace rsp = probe::rsp;
         unsigned a = 0, n = 0;
         if (p.starts_with("qSupported"))
-            return [&] { char s[60]; std::snprintf(s, sizeof s, "PacketSize=%zx;QStartNoAckMode+", packetSize); return std::string(s); }();
+            return [&] { char s[100]; std::snprintf(s, sizeof s, "PacketSize=%zx;QStartNoAckMode+%s", packetSize, segger ? ";qXfer:memory-map:read-" : ""); return std::string(s); }();
         if (p == "QStartNoAckMode")
             return "OK";
         if (p == "?")
@@ -73,13 +74,17 @@ private:
             const std::string all = "<memory-map><memory type=\"ram\" start=\"0x20000000\" length=\"0x10000\"/>\n"
                                     "<memory type='flash' start='0x10000' length='0x10000'><property name='blocksize'>0x2000</property></memory>"
                                     "<memory type=\"flash\" start=\"0\" length=\"65536\"> <property name=\"blocksize\">4096</property></memory></memory-map>";
-            if (!map)
+            if (!map || segger)
                 return "";
             return (a + n < all.size() ? "m" : "l") + all.substr(std::min<size_t>(a, all.size()), n);
         }
         if (p.starts_with("qRcmd,")) {
             const auto text = rsp::unhex(p.substr(6));
             commands.emplace_back(text.begin(), text.end());
+            if (commands.back().starts_with("reset") && segger)
+                for (const auto &[address, value] : std::exchange(m_waiting, {}))
+                    if (!lying)
+                        flash[address] = value;
             if (commands.back() == "halt" && halts)
                 loose = false;
             if (commands.back().starts_with("reset") && (!plainReset || commands.back() == "reset")) {
@@ -100,9 +105,17 @@ private:
             return data ? rsp::hex({data, n}) : "E01";
         }
         if (std::sscanf(p.c_str(), "M%x,%x:", &a, &n) == 2) {
+            const auto data = rsp::unhex(p.substr(p.find(':') + 1));
+            if (a < flash.size() && segger) {
+                if (refusing)
+                    return "E01";
+                for (size_t i = 0; i < data.size(); i++)
+                    m_waiting[a + uint32_t(i)] = data[i];
+                written += int(data.size());
+                return "OK";
+            }
             if (a < flash.size())
                 complaints.push_back("a plain write to flash");
-            const auto data = rsp::unhex(p.substr(p.find(':') + 1));
             if (a == 0xE000EDF0 && data == probe::Bytes{0x03, 0x00, 0x5F, 0xA0})
                 loose = false;
             if (uint8_t *to = at(a, n))

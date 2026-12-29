@@ -65,6 +65,9 @@ public:
     virtual void eraseFlash(uint32_t address, uint32_t size) = 0;
     virtual void writeFlash(uint32_t address, std::span<const uint8_t> data, const std::function<void(size_t)> &written) = 0;
     virtual void finishFlash() = 0;
+    // Does not say where its flash is, but programs what is simply written there, as SEGGER's does.
+    // The three above do that then. A reset makes it finish.
+    virtual bool takesPlainWrites() const { return false; }
 };
 
 enum class AfterProgram { Run, StopAtMain };
