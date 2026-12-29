@@ -15,6 +15,8 @@ constexpr uint8_t kAp = 1, kRead = 2; // as in DAP_Transfer
 constexpr uint8_t ABORT = 0x0, CTRL_STAT = 0x4, RDBUFF = 0xC | kRead;
 constexpr size_t kMaxBits = 16000; // a J-Link has room for 16384
 constexpr unsigned kMaxExtra = 4096;
+// About as many clock cycles as a WAIT costs, with its trips over USB.
+constexpr size_t kWaitCost = 8000;
 
 struct Bits {
     Bytes drive, out;
@@ -179,8 +181,10 @@ Bytes SwdBits::transfer(std::span<const uint8_t> r)
                     retries = m_retries;
                 }
                 const bool stuck = retries == 0;
+                const unsigned again = m_retries - retries; // how often this one was refused before
                 Bits clear;
-                clear.transfer(ABORT, stuck ? 0x1F : 0x1E, 8); // the 1 ends the access that never does by itself
+                // The 1 ends the access that never does by itself. A long one gets more and more time.
+                clear.transfer(ABORT, stuck ? 0x1F : 0x1E, again ? std::min(8u << std::min(again, 9u), kMaxExtra) : 8);
                 shift(clear.drive, clear.out, clear.count);
                 if (stuck) {
                     m_extra = 0;
@@ -189,8 +193,12 @@ Bytes SwdBits::transfer(std::span<const uint8_t> r)
                     break;
                 }
                 retries--;
-                m_extra = std::min(std::max(8u, 2 * m_extra), kMaxExtra);
-                m_smooth = 0;
+                // Not for one that is refused repeatedly: that says nothing about the others.
+                if (!again) {
+                    if (m_spent < kWaitCost)
+                        m_extra = std::min(std::max(8u, 2 * m_extra), kMaxExtra);
+                    m_spent = 0;
+                }
                 // Or it should have been. If the chip has gone on, its address has too.
                 bool wentOn = false, wrote = false;
                 for (size_t j = k + 1; j < starts.size(); j++) {
@@ -203,6 +211,8 @@ Bytes SwdBits::transfer(std::span<const uint8_t> r)
                 if (wentOn) {
                     if (!std::exchange(m_laxTold, true))
                         logProblem("The chip carried out transfers after it had answered WAIT to an earlier one, so they are repeated");
+                    if (again) // it starts over each time, so it only gets through without any WAIT
+                        m_extra = std::min(std::max(8u, 2 * m_extra), kMaxExtra);
                     size_t from = next;
                     while (from > 0 && steps[from].reg != (kAp | 0x4)) // back to where the address was set
                         from--;
@@ -229,9 +239,10 @@ Bytes SwdBits::transfer(std::span<const uint8_t> r)
                 break;
             }
             next++;
-            if (++m_smooth >= 5000 && m_extra) {
+            m_spent += m_extra + 1;
+            if (m_spent >= 8 * kWaitCost && m_extra) { // see whether less will do
                 m_extra -= std::max(1u, m_extra / 8);
-                m_smooth = 0;
+                m_spent = kWaitCost; // so that a WAIT now does not double it
             }
         }
     }

@@ -144,6 +144,24 @@ std::string MemAp::condition()
     } catch (const std::exception &) {
         text += ", status unreadable";
     }
+    try {
+        // NXP's Kinetis tell more on a port of their own, also while the memory cannot be reached.
+        constexpr uint32_t kMdmAp = 1u << 24, kMdmApId = 0x001C0000;
+        if (!m_v6) {
+            writeReg(DP_ABORT, 0x1E);
+            writeReg(DP_SELECT, kMdmAp | 0xF0);
+            if ((readReg(AP_IDR) & ~0xFFu) == kMdmApId) {
+                writeReg(DP_SELECT, kMdmAp);
+                const uint32_t chip = readReg(AP_CSW); // register 0, here the status
+                text += ", MDM-AP status " + hex(chip);
+                for (const auto &[bit, name] : {std::pair(2, "secured"), {8, "very low power mode"}, {16, "core halted"}, {17, "deep sleep"}, {18, "sleeping"}})
+                    if (chip >> bit & 1)
+                        text += std::string(", ") + name;
+            }
+            writeReg(DP_SELECT, m_port.main);
+        }
+    } catch (const std::exception &) { // there is no such port
+    }
     return text;
 }
 

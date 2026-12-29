@@ -1,4 +1,5 @@
 #include "probe/flash.h"
+#include "probe/log.h"
 #include "probe/elf_format.h"
 #include "probe/pause.h"
 
@@ -203,6 +204,8 @@ void begin(ProgramProgress &p, ProgramProgress::Step step, size_t total)
     p.done = 0;
     p.total = uint32_t(total);
     p.step = step;
+    static const char *const names[] = {"comparing", "erasing", "writing", "checking"};
+    log(std::string("Programming: ") + names[int(step)] + " " + std::to_string(total) + " bytes");
 }
 
 // The flash that a server offers, in the form that our own routines have.

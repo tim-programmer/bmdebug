@@ -2020,6 +2020,7 @@ void MainWindow::tick()
     followCore(status);
     if (m_hover && m_hover())
         m_hover = {};
+    const bool programming = bool(m_programming);
     checkProgramming();
     checkCapture();
     // The source debugger connects by itself only if there is something for it to show or do.
@@ -2035,7 +2036,7 @@ void MainWindow::tick()
     updateProfile();
     updateEvents();
     readLimits(status);
-    showStatus(status);
+    showStatus(programming && !m_programming ? m_sampler.status() : status); // or it still has the old program's mismatch
 }
 
 std::optional<probe::Node> MainWindow::globalNamed(const std::string &expression) const

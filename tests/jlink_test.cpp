@@ -4,6 +4,7 @@
 
 #include <libusb.h>
 
+#include <array>
 #include <bit>
 #include <cstdio>
 
@@ -23,6 +24,7 @@ struct Target {
     uint8_t ack = 1;
     int waits = 0; // how many times it answers WAIT first
     size_t busy = 0; // clocks that an access through an access port takes, or for ever if huge
+    size_t accesses = 0, stallAt = 0, stallEvery = 0, stall = 0; // some take this much longer
     bool lax = false; // takes what follows a WAIT, which it should not
     size_t clock = 0, ready = 0; // now, and when the access is through
     bool overrun = false, aborted = false;
@@ -116,7 +118,8 @@ struct Target {
                     written.push_back(written32);
                     tar += 4;
                 }
-                ready = clock + i + 46 + busy;
+                accesses++;
+                ready = clock + i + 46 + busy + (accesses == stallAt || (stallEvery && accesses % stallEvery == 0) ? stall : 0);
             }
             i += 46;
         }
@@ -233,7 +236,7 @@ int main()
             }
             CHECK(right);
             std::printf("      %d refusals\n", target.refusals);
-            CHECK(lax || target.refusals < 60); // it learns to leave more time
+            CHECK(target.refusals < (lax ? 5000 : 200)); // of 5000 transfers: it learns to leave more time
             if (!lax) {
                 target.written.clear();
                 Bytes request{0x05, 0, 200};
@@ -249,6 +252,36 @@ int main()
             }
         }
     {
+        std::puts("-- some accesses take much longer");
+        for (const auto &[busy, at, every, stall] : {std::array<size_t, 4>{20, 50, 0, 80000}, {100, 50, 0, 80000}, {1, 0, 1000, 2000}, {100, 0, 3000, 20000}}) {
+            Target target;
+            target.busy = busy;
+            target.stallAt = at;
+            target.stallEvery = every;
+            target.stall = stall;
+            FakeJLink fake;
+            size_t clocks = 0;
+            fake.shift = [&](const Bytes &a, const Bytes &b, size_t n) { return clocks += n, target.shift(a, b, n); };
+            fakeJLinks = {&fake};
+            JLink link;
+            const uint8_t config[] = {0x04, 2, 100, 0, 0, 0};
+            link.command(config);
+            bool right = true;
+            for (uint32_t from = 0; from < 0x40000; from += 0x400) {
+                Bytes request{0x05, 0, 254, 0x5};
+                for (int b = 0; b < 4; b++)
+                    request.push_back(uint8_t(from >> 8 * b));
+                request.insert(request.end(), 253, 0xF);
+                const Bytes r = link.command(request);
+                right = right && r[2] == 1 && r.size() == 3 + 4 * 253;
+                for (uint32_t i = 0; right && i < 253; i++)
+                    for (int b = 0; b < 4; b++)
+                        right = right && r[3 + 4 * i + size_t(b)] == uint8_t(3 * (from + 4 * i) >> 8 * b);
+            }
+            std::printf("      %zu clocks, %zu trips over USB\n", clocks, fake.transfers);
+            CHECK(right);
+            CHECK(clocks < 20'000'000 && fake.transfers < 2000);
+        }
         std::puts("-- an access that never ends");
         Target target;
         target.busy = size_t(1) << 60;
