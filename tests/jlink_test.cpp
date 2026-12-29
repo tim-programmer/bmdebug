@@ -22,6 +22,12 @@ struct Target {
     std::vector<uint32_t> written;
     uint8_t ack = 1;
     int waits = 0; // how many times it answers WAIT first
+    size_t busy = 0; // clocks that an access through an access port takes, or for ever if huge
+    bool lax = false; // takes what follows a WAIT, which it should not
+    size_t clock = 0, ready = 0; // now, and when the access is through
+    bool overrun = false, aborted = false;
+    uint32_t tar = 0, result = 0; // the access port increments the address with every read
+    int refusals = 0;
 
     static uint32_t value(unsigned head) { return 0x9E3779B1u * (head + 1); }
     Bytes shift(const Bytes &drive, const Bytes &out, size_t bits)
@@ -32,6 +38,8 @@ struct Target {
             for (int i = 0; i < n; i++, at++)
                 in[at / 8] = uint8_t((in[at / 8] & ~(1u << at % 8)) | unsigned(v >> i & 1) << (at % 8));
         };
+        if (busy)
+            return shiftSlowly(drive, out, bits);
         bool refusing = false;
         for (size_t i = 0; i + 54 <= bits;) {
             if (!bit(out, i) || !bit(drive, i) || bit(out, i + 6) || !bit(out, i + 7)) {
@@ -58,6 +66,61 @@ struct Target {
             }
             i += 46;
         }
+        return in;
+    }
+
+    // Memory in which each word holds its own address, times three.
+    Bytes shiftSlowly(const Bytes &drive, const Bytes &out, size_t bits)
+    {
+        const auto bit = [](const Bytes &b, size_t i) { return b[i / 8] >> (i % 8) & 1; };
+        Bytes in = out;
+        const auto put = [&](size_t at, uint64_t v, int n) {
+            for (int i = 0; i < n; i++, at++)
+                in[at / 8] = uint8_t((in[at / 8] & ~(1u << at % 8)) | unsigned(v >> i & 1) << (at % 8));
+        };
+        for (size_t i = 0; i + 46 <= bits;) {
+            if (!bit(out, i) || !bit(drive, i) || bit(out, i + 6) || !bit(out, i + 7)) {
+                i++;
+                continue;
+            }
+            unsigned head = 0;
+            for (unsigned k = 0; k < 4; k++)
+                head |= unsigned(bit(out, i + 1 + k)) << k;
+            uint32_t written32 = 0;
+            for (size_t k = 0; !(head & 2) && k < 32; k++)
+                written32 |= uint32_t(bit(out, i + 13 + k)) << k;
+            const bool abort = head == 0, status = head == 6 || head == 2 || head == 4;
+            unsigned answer = 1;
+            if (abort) {
+                if (written32 & 1)
+                    ready = 0, aborted = true;
+                if (written32 & 0x10)
+                    overrun = false;
+            } else if (!status && overrun && !lax) {
+                answer = 4;
+            } else if (!status && clock + i < ready) {
+                answer = 2;
+                overrun = true;
+                refusals++;
+            }
+            put(i + 9, answer, 3);
+            if (head & 2)
+                put(i + 12, result | uint64_t(std::popcount(result) & 1) << 32, 33);
+            if (answer == 1 && (head & 1)) {
+                if (head == 5) { // TAR
+                    tar = written32;
+                } else if (head == 15) { // reading DRW
+                    result = 3 * tar;
+                    tar += 4;
+                } else if (head == 13) { // writing DRW
+                    written.push_back(written32);
+                    tar += 4;
+                }
+                ready = clock + i + 46 + busy;
+            }
+            i += 46;
+        }
+        clock += bits;
         return in;
     }
 };
@@ -137,6 +200,66 @@ int main()
                 for (const auto &c : fake.complaints)
                     std::printf("      %s\n", c.c_str());
             }
+
+    // A chip that runs slowly answers WAIT to whatever comes too soon, which can be everything.
+    for (const bool lax : {false, true})
+        for (const size_t busy : {1, 20, 300, 2000}) {
+            std::printf("-- an access takes %zu clocks%s\n", busy, lax ? ", and the target goes on after a WAIT" : "");
+            Target target;
+            target.busy = busy;
+            target.lax = lax;
+            FakeJLink fake;
+            fake.shift = [&](const Bytes &a, const Bytes &b, size_t n) { return target.shift(a, b, n); };
+            fakeJLinks = {&fake};
+            JLink link;
+            const uint8_t config[] = {0x04, 2, 100, 0, 0, 0};
+            link.command(config);
+            bool right = true;
+            for (int round = 0; round < 20; round++) {
+                Bytes request{0x05, 0, 254};
+                for (const uint32_t from : {0x20000000u, 0x20000400u}) {
+                    request.push_back(0x5);
+                    for (int b = 0; b < 4; b++)
+                        request.push_back(uint8_t(from >> 8 * b));
+                    request.insert(request.end(), 126, 0xF);
+                }
+                const Bytes r = link.command(request);
+                right = right && r.size() == 3 + 4 * 252 && r[2] == 1;
+                for (uint32_t i = 0; right && i < 252; i++) {
+                    const uint32_t v = 3 * (i < 126 ? 0x20000000 + 4 * i : 0x20000400 + 4 * (i - 126));
+                    for (int b = 0; b < 4; b++)
+                        right = right && r[3 + 4 * i + size_t(b)] == uint8_t(v >> 8 * b);
+                }
+            }
+            CHECK(right);
+            std::printf("      %d refusals\n", target.refusals);
+            CHECK(lax || target.refusals < 60); // it learns to leave more time
+            if (!lax) {
+                target.written.clear();
+                Bytes request{0x05, 0, 200};
+                std::vector<uint32_t> expected;
+                for (uint32_t i = 0; i < 100; i++) {
+                    request.push_back(0x5);
+                    request.insert(request.end(), {uint8_t(4 * i), uint8_t(4 * i >> 8), 0, 0x20});
+                    request.push_back(0xD);
+                    request.insert(request.end(), {uint8_t(i), 1, 2, 3});
+                    expected.push_back(i | 0x03020100);
+                }
+                CHECK(link.command(request)[2] == 1 && target.written == expected);
+            }
+        }
+    {
+        std::puts("-- an access that never ends");
+        Target target;
+        target.busy = size_t(1) << 60;
+        FakeJLink fake;
+        fake.shift = [&](const Bytes &a, const Bytes &b, size_t n) { return target.shift(a, b, n); };
+        fakeJLinks = {&fake};
+        JLink link;
+        const uint8_t config[] = {0x04, 2, 100, 0, 0, 0}, read[] = {0x05, 0, 1, 0xF};
+        link.command(config);
+        CHECK(link.command(read)[2] == 2 && target.aborted);
+    }
 
     std::puts("-- choosing one");
     Target target;

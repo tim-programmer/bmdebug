@@ -3,7 +3,9 @@
 #include "probe/log.h"
 
 #include <bit>
+#include <algorithm>
 #include <cstdio>
+#include <utility>
 #include <string>
 
 namespace probe {
@@ -12,6 +14,7 @@ namespace {
 constexpr uint8_t kAp = 1, kRead = 2; // as in DAP_Transfer
 constexpr uint8_t ABORT = 0x0, CTRL_STAT = 0x4, RDBUFF = 0xC | kRead;
 constexpr size_t kMaxBits = 16000; // a J-Link has room for 16384
+constexpr unsigned kMaxExtra = 4096;
 
 struct Bits {
     Bytes drive, out;
@@ -25,7 +28,7 @@ struct Bits {
                 out.push_back(0);
             }
             drive.back() = uint8_t(drive.back() | unsigned(driven) << (count % 8));
-            out.back() = uint8_t(out.back() | unsigned(driven && value >> i & 1) << (count % 8));
+            out.back() = uint8_t(out.back() | unsigned(driven && i < 64 && value >> i & 1) << (count % 8));
         }
     }
     // Every transfer has a data phase, whatever the target answers: CTRL/STAT.ORUNDETECT
@@ -152,27 +155,64 @@ Bytes SwdBits::transfer(std::span<const uint8_t> r)
 
     std::vector<uint32_t> values(entries);
     uint8_t status = 1, done = entries;
-    unsigned retries = m_retries;
+    unsigned retries = m_retries; // of one transfer, as a slow chip can refuse each of them once
+    size_t refused = steps.size();
     for (size_t next = 0; next < steps.size() && status == 1;) {
         Bits b;
         std::vector<size_t> starts;
         size_t end = next;
-        for (; end < steps.size() && b.count < kMaxBits - 64; end++) {
+        for (; end < steps.size() && b.count + 64 + m_idle + m_extra < kMaxBits; end++) {
             starts.push_back(b.count);
-            b.transfer(steps[end].reg, steps[end].value, m_idle);
+            b.transfer(steps[end].reg, steps[end].value, m_idle + m_extra);
         }
         b.put(0, 8, true); // the target needs some clocks to finish
         const Bytes in = shift(b.drive, b.out, b.count);
         if (steps.size() == 1 && steps[0].reg == kRead)
             align(in);
-        for (const size_t start : starts) {
+        for (size_t k = 0; k < starts.size(); k++) {
+            const size_t start = starts[k];
             const Step &s = steps[next];
             const auto ack = uint8_t(field(in, start + size_t(9 + m_skew), 3));
-            if (ack == 2 && retries > 0) { // WAIT: the rest was refused too, so go on from here
-                retries--;
+            if (ack == 2) { // WAIT: the rest was refused too, so go on from here
+                if (refused != next) {
+                    refused = next;
+                    retries = m_retries;
+                }
+                const bool stuck = retries == 0;
                 Bits clear;
-                clear.transfer(ABORT, 0x1E, 8);
+                clear.transfer(ABORT, stuck ? 0x1F : 0x1E, 8); // the 1 ends the access that never does by itself
                 shift(clear.drive, clear.out, clear.count);
+                if (stuck) {
+                    m_extra = 0;
+                    status = ack;
+                    done = s.entry;
+                    break;
+                }
+                retries--;
+                m_extra = std::min(std::max(8u, 2 * m_extra), kMaxExtra);
+                m_smooth = 0;
+                // Or it should have been. If the chip has gone on, its address has too.
+                bool wentOn = false, wrote = false;
+                for (size_t j = k + 1; j < starts.size(); j++) {
+                    const uint8_t reg = steps[next + j - k].reg;
+                    if ((reg & kAp || reg == RDBUFF) && field(in, starts[j] + size_t(9 + m_skew), 3) == 1) {
+                        wentOn = true;
+                        wrote |= reg == (kAp | 0xC);
+                    }
+                }
+                if (wentOn) {
+                    if (!std::exchange(m_laxTold, true))
+                        logProblem("The chip carried out transfers after it had answered WAIT to an earlier one, so they are repeated");
+                    size_t from = next;
+                    while (from > 0 && steps[from].reg != (kAp | 0x4)) // back to where the address was set
+                        from--;
+                    if (steps[from].reg == (kAp | 0x4))
+                        next = from;
+                    if (wrote) { // perhaps to the wrong address
+                        status = 8;
+                        done = s.entry;
+                    }
+                }
                 break;
             }
             if (ack == 1 && s.reg & kRead) {
@@ -189,6 +229,10 @@ Bytes SwdBits::transfer(std::span<const uint8_t> r)
                 break;
             }
             next++;
+            if (++m_smooth >= 5000 && m_extra) {
+                m_extra -= std::max(1u, m_extra / 8);
+                m_smooth = 0;
+            }
         }
     }
 

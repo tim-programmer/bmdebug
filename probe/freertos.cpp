@@ -387,7 +387,9 @@ private:
             return false;
 
         RtosTask &t = task.info;
-        const auto number = m_number ? word(s, tcb + m_number->offset) : std::nullopt;
+        auto number = m_number ? word(s, tcb + m_number->offset) : std::nullopt;
+        if (number == 0u) // they start at 1, so it was read while the task was being created
+            number.reset();
         if (number != t.number) { // another task, in the memory of one that is gone
             t = {};
             task.stack = 0;

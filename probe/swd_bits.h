@@ -22,6 +22,10 @@ private:
     bool align(const Bytes &in);
 
     unsigned m_idle = 2, m_retries = 100;
+    // More idle cycles after each transfer, for a chip that is too slow for the clock. Each WAIT
+    // costs a trip over USB or two, so they grow with those, and shrink while there are none.
+    unsigned m_extra = 0, m_smooth = 0; // the latter: transfers since the last change
+    bool m_laxTold = false;
     int m_skew = 0; // how many cycles later than expected the probe returns the bits
 };
 
