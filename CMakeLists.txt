@@ -72,6 +72,14 @@ endif()
 add_executable(bmdebug app/main.cpp)
 set_target_properties(bmdebug PROPERTIES WIN32_EXECUTABLE ON) # no console
 target_link_libraries(bmdebug PRIVATE gui)
+# Drawn in bmdebug.svg. The others are made from it, so that nothing needs Qt SVG.
+foreach(size 16 24 32 48 64 128 256)
+    list(APPEND icons app/icon/${size}.png)
+endforeach()
+qt_add_resources(bmdebug icon PREFIX / BASE app FILES ${icons})
+if(WIN32)
+    target_sources(bmdebug PRIVATE cmake/icon.rc)
+endif()
 
 option(BUILD_TESTING "Build the tests" ON)
 if(NOT BUILD_TESTING)

@@ -3,6 +3,7 @@
 #include <QApplication>
 #include <QCommandLineParser>
 #include <QFileInfo>
+#include <QIcon>
 #include <QSettings>
 
 int main(int argc, char **argv)
@@ -11,6 +12,11 @@ int main(int argc, char **argv)
     QApplication::setApplicationName(QStringLiteral("bmdebug"));
     QApplication::setOrganizationName(QStringLiteral("bmdebug"));
     QApplication::setDesktopFileName(QStringLiteral("bmdebug"));
+
+    QIcon icon;
+    for (const int size : {16, 24, 32, 48, 64, 128, 256})
+        icon.addFile(QStringLiteral(":/icon/%1.png").arg(size));
+    QApplication::setWindowIcon(icon);
 
     QCommandLineParser args;
     args.setApplicationDescription(QStringLiteral("Live plots of Cortex-M variables over CMSIS-DAP."));

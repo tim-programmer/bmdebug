@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="metal" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#a9b6c2"/>
+      <stop offset="1" stop-color="#6b7b8a"/>
+    </linearGradient>
+    <linearGradient id="body" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#33475a"/>
+      <stop offset="1" stop-color="#1b2733"/>
+    </linearGradient>
+  </defs>
+  <!-- Pins that are legs, and antennae -->
+  <g fill="none" stroke="url(#metal)" stroke-width="8" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M34 52H18L8 40M34 73H6M34 94H18L8 106"/>
+    <path d="M94 52H110L120 40M94 73H122M94 94H110L120 106"/>
+    <path d="M50 24L40 8M78 24L88 8"/>
+  </g>
+  <!-- Head -->
+  <path d="M42 38a22 20 0 0 1 44 0z" fill="url(#metal)"/>
+  <!-- The chip -->
+  <rect x="28" y="34" width="72" height="84" rx="14" fill="url(#body)" stroke="#aebac5" stroke-width="4"/>
+  <circle cx="42" cy="48" r="4" fill="#aebac5"/>
+  <path d="M36 78H48L56 58L70 98L79 78H92" fill="none" stroke="#3ddc97" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
