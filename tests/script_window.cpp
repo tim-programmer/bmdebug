@@ -66,6 +66,7 @@ int main(int argc, char **argv)
     if (argc < 3)
         return 2;
     QSettings().clear();
+    QSettings().setValue("whenHalted", "run"); // nobody is there to be asked
     MainWindow window;
     window.show();
     if (std::string(argv[2]) == "cmsis-dap")

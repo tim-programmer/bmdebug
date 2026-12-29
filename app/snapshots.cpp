@@ -260,7 +260,7 @@ void MainWindow::askOpenSnapshot()
 {
     const QString path = QFileDialog::getOpenFileName(this, tr("Open a snapshot"), QSettings().value(QStringLiteral("snapshotFolder"), QDir::homePath()).toString(),
                                                       tr("Snapshots (*.core);;All files (*)"));
-    if (!path.isEmpty())
+    if (!path.isEmpty() && askStop())
         openSnapshot(path);
 }
 

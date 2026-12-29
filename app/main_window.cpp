@@ -37,6 +37,10 @@
 #include <QLineEdit>
 #include <QMenu>
 #include <QMessageBox>
+#include <QPushButton>
+#include <QCloseEvent>
+#include <QCheckBox>
+#include <QActionGroup>
 #include <QSaveFile>
 #include <QSettings>
 #include <QSignalBlocker>
@@ -364,7 +368,7 @@ MainWindow::MainWindow()
     open->setShortcut(QKeySequence::Open);
     connect(open, &QAction::triggered, this, [this] {
         const QString path = askElf(tr("Open firmware ELF"));
-        if (!path.isEmpty() && openElf(path))
+        if (!path.isEmpty() && askStop() && openElf(path))
             setProjectPath({}); // Save must not write over one of something else
     });
     auto *exportButton = new QToolButton;
@@ -410,7 +414,7 @@ MainWindow::MainWindow()
     m_run->setShortcut(Qt::Key_F5);
     connect(m_run, &QAction::triggered, this, [this] {
         const State s = m_sampler.status().state;
-        s == State::Running || s == State::Connecting ? stop() : start();
+        s == State::Running || s == State::Connecting ? void(askStop()) : start();
     });
     m_pause = bar->addAction(QIcon::fromTheme(QStringLiteral("media-playback-pause"),
                                               style()->standardIcon(QStyle::SP_MediaPause)), tr("Freeze view"));
@@ -725,6 +729,20 @@ void MainWindow::setUpMenus(QAction *openAction, QMenu *programMenu)
     connect(target, &QMenu::aboutToShow, this, [this, pack] { pack->setVisible(!svdFile().isEmpty()); });
     target->addSeparator();
     target->addActions({m_serve, m_allowScripts});
+    auto *whenHalted = target->addMenu(tr("On disconnecting while halted"));
+    whenHalted->menuAction()->setObjectName(QStringLiteral("whenHaltedMenu"));
+    auto *choices = new QActionGroup(whenHalted);
+    for (const auto &[text, value] : {std::pair{tr("Ask"), ""}, {tr("Let it run"), "run"}, {tr("Leave it halted"), "leave"}}) {
+        auto *a = whenHalted->addAction(text, this, [v = QString::fromLatin1(value)] { QSettings().setValue(QStringLiteral("whenHalted"), v); });
+        a->setCheckable(true);
+        a->setData(QString::fromLatin1(value));
+        choices->addAction(a);
+    }
+    connect(whenHalted, &QMenu::aboutToShow, this, [choices] {
+        const QString now = QSettings().value(QStringLiteral("whenHalted")).toString();
+        for (auto *a : choices->actions())
+            a->setChecked(a->data().toString() == now);
+    });
 
     auto *debug = menuBar()->addMenu(tr("&Debug"));
     debug->setToolTipsVisible(true);
@@ -1894,16 +1912,62 @@ QString MainWindow::haltText(const probe::LiveSampler::Status &status)
     }
 }
 
-void MainWindow::stop()
+void MainWindow::closeEvent(QCloseEvent *event)
+{
+    const auto status = m_sampler.status();
+    if (status.core == probe::RunControl::State::Halted && !askStop())
+        event->ignore();
+    else
+        QMainWindow::closeEvent(event);
+}
+
+bool MainWindow::askStop()
+{
+    const auto status = m_sampler.status();
+    if (status.state != State::Running || status.recorded || status.core != probe::RunControl::State::Halted || m_programming || m_capturing) {
+        stop();
+        return true;
+    }
+    const QString known = QSettings().value(QStringLiteral("whenHalted")).toString();
+    bool leave = known == QLatin1String("leave");
+    if (!leave && known != QLatin1String("run")) {
+        QMessageBox box(QMessageBox::Question, tr("The core is halted"), tr("The core is halted. What should happen to it when bmdebug disconnects?"), QMessageBox::NoButton, this);
+        box.setObjectName(QStringLiteral("whenHalted"));
+        QString more = tr("If it runs, the program goes on from where it is now, without a reset. Breakpoints are taken out of the chip either way.");
+        if (m_kind->currentData().toInt() == int(probe::Endpoint::Kind::GdbServer))
+            more += QStringLiteral("\n\n") + tr("This is a connection through another GDB server, which may let it run by itself.");
+        box.setInformativeText(more);
+        auto *run = box.addButton(tr("Let it run"), QMessageBox::AcceptRole);
+        auto *halted = box.addButton(tr("Leave it halted"), QMessageBox::AcceptRole);
+        box.addButton(QMessageBox::Cancel);
+        box.setDefaultButton(halted); // nothing starts to move because of an Enter too many
+        auto *always = new QCheckBox(tr("Do this from now on, without asking"));
+        box.setCheckBox(always);
+        box.exec();
+        const auto *clicked = box.clickedButton();
+        if (clicked != run && clicked != halted)
+            return false;
+        leave = clicked == halted;
+        if (always->isChecked())
+            QSettings().setValue(QStringLiteral("whenHalted"), leave ? QStringLiteral("leave") : QStringLiteral("run"));
+    }
+    stop(leave);
+    statusBar()->showMessage(leave ? tr("Disconnected. The core was left halted.") : tr("Disconnected. The core runs."), 8000);
+    return true;
+}
+
+void MainWindow::stop(bool leaveHalted)
 {
     if (m_programming) // the sampler waits for it to end
         m_programming->progress.cancel = true;
     if (m_capturing)
         m_capturing->progress.cancel = true;
-    // Ending the server removes the breakpoints from the chip and lets the core run.
+    // Ending the server removes the breakpoints from the chip, and lets the core run unless told not to.
+    if (m_ownGdb && leaveHalted)
+        m_ownGdb->leaveHalted();
     m_ownGdb.reset();
     m_debugger->gdb().disconnected();
-    m_sampler.stop();
+    m_sampler.stop(leaveHalted);
     tick(); // collect the last samples
     updateGdb();
 }

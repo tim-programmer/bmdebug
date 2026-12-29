@@ -333,7 +333,18 @@ and the plot shows a gap.
 keeps the debugger out for a moment, so a breakpoint is set there until the core has stopped.
 
 Attaching to a probe does not halt, reset or resume the core. If an earlier debugger left
-breakpoints in the chip, attaching removes them. Stop removes our own and lets the core run.
+breakpoints in the chip, attaching removes them. Stop removes our own.
+
+**Disconnecting while the core is halted**, by Stop, closing the window, or opening another ELF, project or snapshot, asks what
+to do with it:
+
+- **Let it run:** the program goes on from where it is, without a reset. Mind what the hardware does then.
+- **Leave it halted:** it stays there without the debugger, and connecting again finds it at the same place. A reset or a
+  watchdog that goes on counting ends that.
+
+*Target > On disconnecting while halted* sets one of them for good, or goes back to asking. Another GDB server may let the core run
+by itself. If bmdebug is killed or the probe unplugged, nothing is cleaned up: the core most likely stays halted, with
+breakpoints in the chip.
 
 ## Using GDB along with the plots
 

@@ -31,6 +31,7 @@ public:
     void clearWatchpoint(uint32_t address, uint32_t size, Access access) override;
     void catchFaults(bool on) override;
     bool catchResets(bool on) override;
+    void leaveHalted() override;
     void detach() override;
     uint32_t haltFlagAddress() const override;
     void noteRestart() override;

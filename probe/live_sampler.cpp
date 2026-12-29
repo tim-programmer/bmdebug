@@ -95,11 +95,12 @@ void LiveSampler::start(Config config)
     m_thread = std::thread([this, c = std::move(config)] { run(c); });
 }
 
-void LiveSampler::stop()
+void LiveSampler::stop(bool leaveHalted)
 {
     {
         const std::lock_guard lock(m_mutex);
         m_stop = true;
+        m_leaveHalted = leaveHalted;
     }
     m_wake.notify_all();
     if (m_thread.joinable())
@@ -536,6 +537,7 @@ void LiveSampler::sampleUntilError(Connection &connection, TimeLine &time)
                     return m_stop || !m_jobs.empty() || (!halted && live && (!m_variables->empty() || m_stream || due()));
                 });
             if (m_stop) {
+                const bool leave = m_leaveHalted;
                 lock.unlock();
                 if (events && live) { // so that the firmware does not go on with it for nobody
                     try {
@@ -544,7 +546,10 @@ void LiveSampler::sampleUntilError(Connection &connection, TimeLine &time)
                         mem.clearErrors();
                     }
                 }
-                core.detach();
+                if (leave && core.state() == RunControl::State::Halted)
+                    core.leaveHalted();
+                else
+                    core.detach();
                 return;
             }
             jobs.swap(m_jobs);

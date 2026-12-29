@@ -73,7 +73,11 @@ public:
     const EventLog &events() const { return m_eventLog; }
     EventPanel *eventPanel() const { return m_eventPanel; }
     void start(bool pinReset = false);
-    void stop();
+    // Lets a halted core run, unless it is to be left as it is.
+    void stop(bool leaveHalted = false);
+    // The same for the user, who is asked what to do with a halted core. Returns false if it is
+    // to stay connected after all.
+    bool askStop();
 
     // Keeps what the halted target holds in a file. It takes a moment, see savingSnapshot().
     bool saveSnapshot(const QString &path);
@@ -143,6 +147,7 @@ public:
     double sampleRate() const { return m_rate; }
 
 protected:
+    void closeEvent(QCloseEvent *event) override;
     void changeEvent(QEvent *event) override;
 
 private:

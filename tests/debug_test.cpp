@@ -9,7 +9,11 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QLabel>
+#include <QAbstractButton>
+#include <QCheckBox>
 #include <QMenu>
+#include <QMessageBox>
+#include <QTimer>
 #include <QSettings>
 #include <QStandardPaths>
 #include <QStatusBar>
@@ -338,6 +342,70 @@ int main(int argc, char **argv)
     WAIT(gdb.state() == State::Off);
     WAIT(gdb.state() == State::Offline && gdb.breakpoints().size() == 1);
     w.toggleHalt();
+    WAIT(halted());
+    w.stop();
+
+    // The user is asked what to do with a halted core.
+    int asked = 0;
+    const auto answer = [&](const char *button, bool always = false) {
+        QTimer::singleShot(300, &w, [&, button, always] {
+            auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+            if (!box)
+                return;
+            asked++;
+            if (asked == 1)
+                box->grab().save(shots + "/when-halted.png");
+            box->checkBox()->setChecked(always);
+            for (auto *b : box->buttons())
+                if (b->text().remove('&') == button)
+                    return b->click();
+            std::printf("FAIL  no button %s\n", button), failures++;
+            box->reject();
+        });
+    };
+    const auto running = [&] { return w.sampler().status().state == probe::LiveSampler::State::Running; };
+    const auto pressStop = [&] {
+        std::printf("      active: %d\n", w.isActiveWindow());
+        w.activateWindow(); // a question can leave it without the focus here
+        (void)QTest::qWaitForWindowActive(&w, 1000);
+        QTest::keyClick(&w, Qt::Key_F5);
+    };
+    const auto haltIt = [&] {
+        w.start();
+        (void)QTest::qWaitFor([&] { return running() && gdb.state() == State::Running; }, 4000);
+        w.toggleHalt();
+        return QTest::qWaitFor(halted, 4000);
+    };
+    CHECK(haltIt());
+    answer("Cancel");
+    pressStop();
+    CHECK(asked == 1 && running() && halted());
+    answer("Cancel");
+    CHECK(!w.close() && w.isVisible() && asked == 2 && running());
+    const uint32_t stoppedAt = frame(0).address;
+    answer("Leave it halted");
+    pressStop();
+    CHECK(asked == 3 && !running());
+    QTest::qWait(1000);
+    w.start();
+    WAIT(halted() && frame(0).address == stoppedAt); // as if nothing had happened
+    answer("Let it run", true);
+    pressStop();
+    CHECK(asked == 4 && !running());
+    w.start();
+    WAIT(gdb.state() == State::Running);
+    pressStop(); // nothing to ask while it runs
+    CHECK(asked == 4 && !running() && haltIt());
+    pressStop(); // and it is remembered
+    CHECK(asked == 4 && !running());
+    QSettings().remove("whenHalted");
+    w.start();
+    WAIT(gdb.state() == State::Running);
+    CHECK(haltIt());
+    answer("Leave it halted");
+    CHECK(w.close() && asked == 5 && !running());
+    w.show();
+    w.start();
     WAIT(halted());
     w.stop();
 

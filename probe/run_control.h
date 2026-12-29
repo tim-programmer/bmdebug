@@ -64,6 +64,8 @@ public:
     // may take a breakpoint, see setEntry(). Returns false if the connection cannot do it.
     virtual bool catchResets(bool on) { return !on; }
 
+    // Removes everything set here, but a halted core stays halted.
+    virtual void leaveHalted() = 0;
     // Removes everything set here, and lets the core run if it is halted.
     virtual void detach() = 0;
 

@@ -321,7 +321,7 @@ void MainWindow::askOpenProject()
     const QString start = m_projectPath.isEmpty() ? m_elfPath : m_projectPath;
     const QString path = QFileDialog::getOpenFileName(this, tr("Open a project"), start.isEmpty() ? QDir::homePath() : QFileInfo(start).path(),
                                                       tr("Projects (*.bmdebug);;All files (*)"));
-    if (!path.isEmpty())
+    if (!path.isEmpty() && askStop())
         openProject(path);
 }
 
@@ -364,6 +364,6 @@ void MainWindow::fillRecentProjects(QMenu *menu)
 {
     menu->clear();
     for (const QString &p : QSettings().value(key("recentProjects")).toStringList())
-        menu->addAction(QDir::toNativeSeparators(p), this, [this, p] { openProject(p); })->setEnabled(QFileInfo::exists(p));
+        menu->addAction(QDir::toNativeSeparators(p), this, [this, p] { askStop() && openProject(p); })->setEnabled(QFileInfo::exists(p));
     menu->setEnabled(!menu->isEmpty());
 }

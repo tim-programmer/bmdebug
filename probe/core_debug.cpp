@@ -442,13 +442,18 @@ bool CoreDebug::catchResets(bool on)
     return true;
 }
 
-void CoreDebug::detach()
+void CoreDebug::leaveHalted()
 {
     if (std::exchange(m_guardHold, false) || m_catchingResets)
         catchResets(false);
     clearAll();
     if (m_catching)
         catchFaults(false);
+}
+
+void CoreDebug::detach()
+{
+    leaveHalted();
     resume();
     if (m_mem.read32(DHCSR) & kDebugEn)
         m_mem.write32(DHCSR, kKey); // or a BKPT instruction would halt it with nobody there

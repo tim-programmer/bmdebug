@@ -260,6 +260,7 @@ public:
     void setWatchpoint(uint32_t, uint32_t, Access) override { refuse(); }
     void clearWatchpoint(uint32_t, uint32_t, Access) override { }
     void catchFaults(bool) override { }
+    void leaveHalted() override { }
     void detach() override { }
 
 private:

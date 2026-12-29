@@ -725,7 +725,7 @@ void GdbRemote::clearWatchpoint(uint32_t address, uint32_t size, Access access)
         point('z', w[0], address, size);
 }
 
-void GdbRemote::detach()
+void GdbRemote::leaveHalted()
 {
     if (!m_breakpoints.empty() || !m_watchpoints.empty())
         halt(); // a running target may not take requests
@@ -733,6 +733,11 @@ void GdbRemote::detach()
         clearBreakpoint(m_breakpoints.begin()->first);
     for (const std::string &w : std::exchange(m_watchpoints, {}))
         ask(*m_control, "z" + w);
+}
+
+void GdbRemote::detach()
+{
+    leaveHalted();
     resume();
 }
 

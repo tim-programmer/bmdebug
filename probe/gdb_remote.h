@@ -46,6 +46,7 @@ public:
     void setWatchpoint(uint32_t address, uint32_t size, Access access) override;
     void clearWatchpoint(uint32_t address, uint32_t size, Access access) override;
     void catchFaults(bool) override { } // up to the server
+    void leaveHalted() override;
     void detach() override;
 
 private:

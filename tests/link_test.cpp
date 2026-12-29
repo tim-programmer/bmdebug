@@ -310,6 +310,27 @@ int main(int argc, char **argv)
                 for (const auto &complaint : fake.complaints)
                     std::printf("      %s\n", complaint.c_str());
                 CHECK(fake.complaints.empty() && fake.opened == 0);
+            } else if (what == "leave") { // halted, over the end of a connection
+                uint32_t pc = 0, n = 0;
+                {
+                    const auto c = connect({});
+                    c->core().halt();
+                    c->core().catchFaults(true);
+                    c->core().setBreakpoint(program.codeAddress + 0x100);
+                    pc = c->core().readRegister(15);
+                    n = c->memory().read32(program.find("g_counter")->address);
+                    c->core().leaveHalted();
+                }
+                pause(1500);
+                {
+                    const auto c = connect({});
+                    CHECK(c->core().state() == RunControl::State::Halted && c->core().readRegister(15) == pc);
+                    CHECK(c->memory().read32(program.find("g_counter")->address) == n);
+                    CHECK((c->memory().read32(0xE000EDFC) & 0x7F1) == 0); // DEMCR: catches no faults
+                    c->core().detach();
+                }
+                pause(100);
+                CHECK(connect({})->memory().read32(program.find("g_counter")->address) > n);
             } else if (what == "loop") {
                 LiveSampler sampler;
                 sampler.setVariables({*program.find("g_counter")});

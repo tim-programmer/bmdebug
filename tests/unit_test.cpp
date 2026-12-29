@@ -121,6 +121,7 @@ struct FakeChip final : probe::Memory, probe::RunControl {
     void setWatchpoint(uint32_t, uint32_t, Access) override { }
     void clearWatchpoint(uint32_t, uint32_t, Access) override { }
     void catchFaults(bool) override { }
+    void leaveHalted() override { }
     void detach() override { }
     void resume() override
     {
