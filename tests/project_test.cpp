@@ -3,6 +3,7 @@
 #include "app/log_panel.h"
 #include "app/code_lists.h"
 #include "app/main_area.h"
+#include "app/expression_list.h"
 #include "app/main_window.h"
 #include "app/path_map.h"
 #include "app/plot_widget.h"
@@ -32,6 +33,7 @@
 #include <QTextLayout>
 #include <QTextBlock>
 #include <QTimer>
+#include <QToolBar>
 #include <QToolButton>
 #include <QTreeView>
 
@@ -108,6 +110,7 @@ int main(int argc, char **argv)
         CHECK(!w.saveProject(project, &error) && error.contains("ELF") && !QFile::exists(project));
         CHECK(w.openElf(elf) && w.addProgram(a + "/build/boot.elf"));
         CHECK(w.setPlotted("xTickCount", true) && w.setPlotted("xTickCount * 2 + 1", true));
+        CHECK(w.setPlotted("xTickCount + 5", true) && w.setPlotted("xTickCount + 5", false)); // stays in the list
         CHECK(w.setWatched("queue", true) && w.setWatched("tcb[0].uxPriority", true));
         w.setEndpoint(Kind::JLink);
         w.findChild<ProbeBox *>("probe")->choose("12345678", "J-Link – 12345678");
@@ -209,6 +212,36 @@ int main(int argc, char **argv)
         qputenv("PATH", programs);
     }
 
+    std::puts("== every button of the tool bars has an icon, and they are equally high");
+    {
+        MainWindow w;
+        w.resize(2400, 900); // so that all fit
+        w.show();
+        CHECK(w.openElf(elf));
+        QTest::qWait(100);
+        for (const auto *bar : w.findChildren<QToolBar *>()) {
+            QSet<int> heights;
+            int buttons = 0;
+            for (const auto *button : bar->findChildren<QToolButton *>()) {
+                if (!button->isVisible() || button->objectName() == "qt_toolbar_ext_button")
+                    continue;
+                buttons++;
+                heights << button->height();
+                const QImage icon = button->icon().pixmap(button->iconSize()).toImage();
+                bool drawn = false;
+                for (int y = 0; y < icon.height(); y++)
+                    for (int x = 0; x < icon.width(); x++)
+                        drawn |= icon.pixelColor(x, y).alpha() > 100;
+                if (!drawn)
+                    std::printf("FAIL  %s has no icon\n", qPrintable(button->text())), failures++;
+            }
+            std::printf("      %s: %d buttons\n", qPrintable(bar->windowTitle()), buttons);
+            CHECK(buttons >= 7 && heights.size() == 1);
+        }
+        if (argc > 2)
+            w.grab().copy(0, 0, 1500, 130).save(QString(argv[2]) + "/bars.png");
+    }
+
     std::puts("== the source is in the middle");
     {
         QSettings().remove("mainArea");
@@ -302,6 +335,8 @@ int main(int argc, char **argv)
         write(b + "/bad.bmdebug", R"({"format": 1, "program": "bad.bmdebug"})");
         CHECK(refused(w, b + "/bad.bmdebug").contains("bad.bmdebug"));
         CHECK(w.projectPath() == there && w.history().variables().size() == 2);
+        CHECK(w.expressions()->topLevelItemCount() == 2 && w.expressions()->topLevelItem(1)->text(0) == "xTickCount + 5" &&
+              w.expressions()->topLevelItem(0)->checkState(0) == Qt::Checked && w.expressions()->topLevelItem(1)->checkState(0) == Qt::Unchecked);
         CHECK(w.findChild<QPlainTextEdit *>("logText")->toPlainText().contains("Cannot open the project"));
         // Wrong types and missing things do no harm.
         write(b + "/odd.bmdebug", R"({"format": 1, "program": "build/app.elf", "plotted": ["gone", 5, "xTickCount"], "watched": 7, "breakpoints": [1, {}],

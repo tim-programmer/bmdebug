@@ -13,6 +13,7 @@
 #include "app/event_panel.h"
 #include "app/plot_widget.h"
 #include "app/expression_list.h"
+#include "app/icons.h"
 #include "app/spectrum_widget.h"
 #include "app/variable_model.h"
 #include "app/chip_dialog.h"
@@ -99,12 +100,24 @@ MainWindow::MainWindow()
     m_expression->setPlaceholderText(tr("Plot an expression, e.g. (a - b) * 0.1"));
     m_expression->setClearButtonEnabled(true);
     m_expression->setToolTip(tr("Calculated for each sample, with real numbers: + - * / % & | ^ << >> and comparisons,\n"
-                                "abs, sqrt, sin, cos, exp, log10, floor, min, max, atan2. Press Enter to plot it"));
+                                "abs, sqrt, sin, cos, exp, log, log2, log10, floor, min, max, atan2, pow(x, y). Press Enter to plot it"));
     connect(m_expression, &QLineEdit::returnPressed, this, &MainWindow::plotExpression);
     connect(m_expression, &QLineEdit::textChanged, this, [this](const QString &text) {
         if (text.isEmpty())
             m_changing.clear();
     });
+    m_expressionList = new ExpressionList;
+    connect(m_expressionList, &ExpressionList::toggled, this, [this](const QString &text, bool on) {
+        QString error;
+        if (m_expressionTexts.contains(text) && !setPlotted(text, on, &error)) {
+            if (!error.isEmpty())
+                statusBar()->showMessage(tr("Cannot plot that: %1").arg(error), 15000);
+            showExpressions(); // without the tick
+        }
+    });
+    connect(m_expressionList, &ExpressionList::changeRequested, this, &MainWindow::changeExpression);
+    connect(m_expressionList, &ExpressionList::removeRequested, this, &MainWindow::removeExpression);
+    variablesColumn->addWidget(m_expressionList);
     variablesColumn->addWidget(m_expression);
     dock->setWidget(variablesSide);
     addDockWidget(Qt::LeftDockWidgetArea, dock);
@@ -139,11 +152,8 @@ MainWindow::MainWindow()
     });
 
     connect(m_plot, &PlotWidget::changeRequested, this, [this](size_t i) {
-        if (i >= m_selected.size())
-            return;
-        m_expression->setText(QString::fromStdString(m_selected[i].name));
-        m_changing = m_expression->text();
-        m_expression->setFocus();
+        if (i < m_selected.size())
+            changeExpression(QString::fromStdString(m_selected[i].name));
     });
 
     m_spectrum = new SpectrumWidget({&m_history, &m_streamHistory});
@@ -377,7 +387,7 @@ MainWindow::MainWindow()
     });
     auto *exportButton = new QToolButton;
     exportButton->setText(tr("Export CSV"));
-    exportButton->setIcon(QIcon::fromTheme(QStringLiteral("document-export"), style()->standardIcon(QStyle::SP_DialogSaveButton)));
+    exportButton->setIcon(QIcon::fromTheme(QStringLiteral("document-export"), drawnIcon(Drawn::Export)));
     exportButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     exportButton->setPopupMode(QToolButton::InstantPopup);
     auto *exportMenu = new QMenu(exportButton);
@@ -428,12 +438,12 @@ MainWindow::MainWindow()
     connect(m_pause, &QAction::toggled, m_plot, &PlotWidget::setPaused);
     connect(m_plot, &PlotWidget::pausedChanged, m_pause, &QAction::setChecked);
     auto *spectrum = spectrumDock->toggleViewAction();
-    spectrum->setIcon(QIcon::fromTheme(QStringLiteral("view-object-histogram-linear"), QIcon::fromTheme(QStringLiteral("office-chart-line"))));
+    spectrum->setIcon(QIcon::fromTheme(QStringLiteral("view-object-histogram-linear"), QIcon::fromTheme(QStringLiteral("office-chart-line"), drawnIcon(Drawn::Spectrum))));
     spectrum->setShortcut(Qt::Key_F7);
     spectrum->setToolTip(tr("Show the frequency spectrum of a plotted variable (F7)"));
     bar->addAction(spectrum);
     auto *tasks = m_tasksDock->toggleViewAction();
-    tasks->setIcon(QIcon::fromTheme(QStringLiteral("view-list-details"), style()->standardIcon(QStyle::SP_FileDialogDetailedView)));
+    tasks->setIcon(QIcon::fromTheme(QStringLiteral("view-list-details"), drawnIcon(Drawn::Tasks)));
     tasks->setToolTip(tr("Show the tasks of the program's RTOS"));
     bar->addAction(tasks);
     // Remember it when the user closes the panel, but not when a program without an RTOS does.
@@ -441,7 +451,7 @@ MainWindow::MainWindow()
         if (m_rtos && isVisible())
             QSettings().setValue(QStringLiteral("showTasks"), on);
     });
-    m_sourceAction = bar->addAction(QIcon::fromTheme(QStringLiteral("format-text-code"), QIcon::fromTheme(QStringLiteral("text-x-csrc"))),
+    m_sourceAction = bar->addAction(QIcon::fromTheme(QStringLiteral("format-text-code"), QIcon::fromTheme(QStringLiteral("text-x-csrc"), drawnIcon(Drawn::Source))),
                                     tr("Source"));
     m_sourceAction->setCheckable(true);
     m_sourceAction->setShortcut(Qt::Key_F4);
@@ -454,18 +464,18 @@ MainWindow::MainWindow()
     auto *registers = m_registersDock->toggleViewAction();
     registers->setToolTip(tr("The chip's peripheral registers"));
     auto *profile = m_profileDock->toggleViewAction();
-    profile->setIcon(QIcon::fromTheme(QStringLiteral("office-chart-bar"), QIcon::fromTheme(QStringLiteral("view-statistics"))));
+    profile->setIcon(QIcon::fromTheme(QStringLiteral("office-chart-bar"), QIcon::fromTheme(QStringLiteral("view-statistics"), drawnIcon(Drawn::Profile))));
     profile->setShortcut(Qt::ALT | Qt::Key_5);
     profile->setToolTip(tr("Which functions take the time (Alt+5)"));
     connect(profile, &QAction::toggled, this, &MainWindow::updateProfile, Qt::QueuedConnection);
     auto *terminal = m_terminalDock->toggleViewAction();
-    terminal->setIcon(QIcon::fromTheme(QStringLiteral("utilities-terminal")));
+    terminal->setIcon(QIcon::fromTheme(QStringLiteral("utilities-terminal"), drawnIcon(Drawn::Terminal)));
     terminal->setShortcut(Qt::ALT | Qt::Key_4);
     terminal->setToolTip(tr("What the firmware prints through SEGGER RTT (Alt+4)"));
     bar->addAction(terminal);
     bar->addAction(profile);
     auto *events = m_eventDock->toggleViewAction();
-    events->setIcon(QIcon::fromTheme(QStringLiteral("view-calendar-timeline"), QIcon::fromTheme(QStringLiteral("view-list-details"))));
+    events->setIcon(QIcon::fromTheme(QStringLiteral("view-calendar-timeline"), drawnIcon(Drawn::Events)));
     events->setShortcut(Qt::ALT | Qt::Key_6);
     events->setToolTip(tr("Tasks, interrupts and messages that the firmware records with SEGGER SystemView (Alt+6)"));
     connect(events, &QAction::toggled, this, &MainWindow::updateEvents, Qt::QueuedConnection);
@@ -476,7 +486,7 @@ MainWindow::MainWindow()
     bar->addAction(events);
     auto *machine = new QToolButton;
     machine->setText(tr("Machine"));
-    machine->setIcon(QIcon::fromTheme(QStringLiteral("cpu"), style()->standardIcon(QStyle::SP_ComputerIcon)));
+    machine->setIcon(QIcon::fromTheme(QStringLiteral("cpu"), drawnIcon(Drawn::Chip)));
     machine->setToolTip(tr("Memory, instructions and registers"));
     machine->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     machine->setPopupMode(QToolButton::InstantPopup);
@@ -493,7 +503,7 @@ MainWindow::MainWindow()
     machine->setMenu(machineMenu);
     bar->addWidget(machine);
     auto *breaks = m_breaksDock->toggleViewAction();
-    breaks->setIcon(QIcon::fromTheme(QStringLiteral("breakpoint"), QIcon::fromTheme(QStringLiteral("media-record"))));
+    breaks->setIcon(QIcon::fromTheme(QStringLiteral("breakpoint"), drawnIcon(Drawn::Breakpoint)));
     breaks->setShortcut(Qt::CTRL | Qt::Key_B);
     breaks->setToolTip(tr("Show the breakpoints, and add some for code or data (Ctrl+B)"));
     bar->addAction(breaks);
@@ -545,7 +555,7 @@ MainWindow::MainWindow()
     m_halt->setToolTip(tr("Halt the core or let it continue (F8). Plots pause while it is halted."));
     connect(m_halt, &QAction::triggered, this, &MainWindow::toggleHalt);
     m_step = debug->addAction(QIcon::fromTheme(QStringLiteral("debug-step-instruction"),
-                                               style()->standardIcon(QStyle::SP_ArrowRight)), tr("Instruction"));
+                                               drawnIcon(Drawn::Instruction)), tr("Instruction"));
     m_step->setShortcut(Qt::CTRL | Qt::Key_F10);
     m_step->setToolTip(tr("Execute one machine instruction (Ctrl+F10)"));
     connect(m_step, &QAction::triggered, this, [this] {
@@ -554,17 +564,17 @@ MainWindow::MainWindow()
         else
             request([](probe::RunControl &c) { c.step(); });
     });
-    const auto addStep = [&](const char *icon, const QString &text, const QKeySequence &key, const QString &tip, void (GdbSession::*f)()) {
-        auto *a = new QAction(QIcon::fromTheme(QLatin1String(icon)), text, this);
+    const auto addStep = [&](const char *icon, Drawn drawn, const QString &text, const QKeySequence &key, const QString &tip, void (GdbSession::*f)()) {
+        auto *a = new QAction(QIcon::fromTheme(QLatin1String(icon), drawnIcon(drawn)), text, this);
         a->setShortcut(key);
         a->setToolTip(QStringLiteral("%1 (%2)").arg(tip, key.toString(QKeySequence::NativeText)));
         debug->insertAction(m_step, a);
         connect(a, &QAction::triggered, this, [this, f] { (m_debugger->gdb().*f)(); });
         return a;
     };
-    m_stepOver = addStep("debug-step-over", tr("Over"), Qt::Key_F10, tr("Go to the next line, running calls in between"), &GdbSession::stepOver);
-    m_stepInto = addStep("debug-step-into", tr("Into"), Qt::Key_F11, tr("Go to the next line, stepping into calls"), &GdbSession::stepInto);
-    m_stepOut = addStep("debug-step-out", tr("Out"), Qt::SHIFT | Qt::Key_F11, tr("Run until the function returns"), &GdbSession::stepOut);
+    m_stepOver = addStep("debug-step-over", Drawn::Over, tr("Over"), Qt::Key_F10, tr("Go to the next line, running calls in between"), &GdbSession::stepOver);
+    m_stepInto = addStep("debug-step-into", Drawn::Into, tr("Into"), Qt::Key_F11, tr("Go to the next line, stepping into calls"), &GdbSession::stepInto);
+    m_stepOut = addStep("debug-step-out", Drawn::Out, tr("Out"), Qt::SHIFT | Qt::Key_F11, tr("Run until the function returns"), &GdbSession::stepOut);
     m_toggleBreak = new QAction(this);
     m_toggleBreak->setShortcut(Qt::Key_F9);
     addAction(m_toggleBreak);
@@ -611,7 +621,7 @@ MainWindow::MainWindow()
     debug->addWidget(resetButton);
     auto *snapshotButton = new QToolButton;
     snapshotButton->setText(tr("Snapshot"));
-    snapshotButton->setIcon(QIcon::fromTheme(QStringLiteral("camera-photo"), style()->standardIcon(QStyle::SP_DriveFDIcon)));
+    snapshotButton->setIcon(QIcon::fromTheme(QStringLiteral("camera-photo"), drawnIcon(Drawn::Snapshot)));
     snapshotButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     snapshotButton->setPopupMode(QToolButton::InstantPopup);
     auto *snapshotMenu = new QMenu(snapshotButton);
@@ -623,7 +633,7 @@ MainWindow::MainWindow()
     snapshotButton->setMenu(snapshotMenu);
     debug->addWidget(snapshotButton);
     debug->addSeparator();
-    m_serve = debug->addAction(QIcon::fromTheme(QStringLiteral("network-connect"), style()->standardIcon(QStyle::SP_ComputerIcon)),
+    m_serve = debug->addAction(QIcon::fromTheme(QStringLiteral("network-connect"), drawnIcon(Drawn::Serve)),
                                tr("Serve GDB"));
     m_serve->setCheckable(true);
     connect(m_serve, &QAction::toggled, this, [this](bool on) { serveGdb(on); });
@@ -878,6 +888,7 @@ bool MainWindow::openElf(const QString &path, bool quiet)
     m_selected.clear();
     m_expressions.clear();
     m_slots.clear();
+    m_expressionTexts = QSettings().value(QStringLiteral("expressions")).toMap().value(m_elfPath).toStringList();
 
     m_debugger->setElf(m_elfPath);
     QStringList gone;
@@ -933,7 +944,14 @@ bool MainWindow::setPlotted(const QString &name, bool on, QString *error)
         const auto known = std::find_if(m_expressions.begin(), m_expressions.end(), [&](const auto &x) { return x.result() == result; });
         if (on && known == m_expressions.end())
             m_expressions.push_back(std::move(e));
-        return select(result, on);
+        const bool done = select(result, on);
+        const QString text = QString::fromStdString(result.name);
+        if (on && done && !m_expressionTexts.contains(text)) {
+            m_expressionTexts << text;
+            saveExpressions();
+            showExpressions();
+        }
+        return done;
     } catch (const std::exception &e) {
         if (error)
             *error = QString::fromUtf8(e.what());
@@ -959,9 +977,43 @@ void MainWindow::plotExpression()
         return;
     }
     if (!old.isEmpty() && old != m_expression->text().simplified())
-        setPlotted(old, false);
+        removeExpression(old);
     statusBar()->clearMessage();
     m_expression->clear();
+}
+
+void MainWindow::changeExpression(const QString &text)
+{
+    m_expression->setText(text);
+    m_changing = m_expression->text();
+    m_expression->setFocus();
+}
+
+void MainWindow::removeExpression(const QString &text)
+{
+    setPlotted(text, false);
+    m_expressionTexts.removeAll(text);
+    saveExpressions();
+    showExpressions();
+}
+
+void MainWindow::saveExpressions() const
+{
+    QSettings settings;
+    auto all = settings.value(QStringLiteral("expressions")).toMap();
+    if (m_expressionTexts.isEmpty())
+        all.remove(m_elfPath);
+    else
+        all[m_elfPath] = m_expressionTexts;
+    settings.setValue(QStringLiteral("expressions"), all);
+}
+
+void MainWindow::showExpressions()
+{
+    std::map<QString, QColor> plotted;
+    for (size_t i = 0; i < m_selected.size() && i < m_slots.size(); i++)
+        plotted[QString::fromStdString(m_selected[i].name)] = PlotWidget::color(m_slots[i], palette());
+    m_expressionList->show(m_expressionTexts, plotted);
 }
 
 void MainWindow::updateTimeline()
@@ -1258,6 +1310,7 @@ void MainWindow::showMarks()
         colors.push_back(PlotWidget::color(slot, palette()));
     for (auto *panel : {m_variables, m_watch})
         panel->setMarked(m_selected, colors);
+    showExpressions();
 }
 
 bool MainWindow::setWatched(const QString &path, bool on)
@@ -2521,7 +2574,7 @@ void MainWindow::showStatus(const probe::LiveSampler::Status &status)
     m_log->collect();
     m_programAction->setText(m_programming ? tr("Cancel") : tr("Program"));
     m_programAction->setIcon(m_programming ? QIcon::fromTheme(QStringLiteral("process-stop"), style()->standardIcon(QStyle::SP_BrowserStop))
-                                     : QIcon::fromTheme(QStringLiteral("run-build-install"), style()->standardIcon(QStyle::SP_ArrowDown)));
+                                     : QIcon::fromTheme(QStringLiteral("run-build-install"), drawnIcon(Drawn::Program)));
     m_programAction->setToolTip(m_programming ? tr("Stop programming. The flash is not complete then")
                                         : tr("Write the program to the target's flash, or RAM if it is made for that, and start it (Ctrl+P)"));
     const bool active = status.state == State::Running || status.state == State::Connecting;
