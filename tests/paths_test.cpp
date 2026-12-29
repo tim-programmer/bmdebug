@@ -27,6 +27,7 @@ static int failures = 0;
 
 int main(int argc, char **argv)
 {
+    std::setvbuf(stdout, nullptr, _IONBF, 0); // so that nothing is lost in a crash
     QStandardPaths::setTestModeEnabled(true);
     QApplication app(argc, argv);
     QApplication::setOrganizationName("bmdebug-test");
@@ -39,7 +40,9 @@ int main(int argc, char **argv)
     const QString one = temp.path() + "/one", two = temp.path() + "/two";
     CHECK(QDir().mkpath(one + "/Src") && QDir().mkpath(two));
     CHECK(QFile::copy(data + "/src/main.c", one + "/Src/Main.c") && QFile::copy(data + "/other/helper.c", two + "/helper.c"));
+#ifndef Q_OS_WIN // where it is the same file
     CHECK(QDir().mkpath(one + "/src") && QFile::copy(data + "/src/main.c", one + "/src/main.c"));
+#endif
 
     struct Case { const char *elf, *src, *other; };
     for (const Case &c : {Case{"wsl", "/home/dev/fw/src", "/home/dev/fw/other"},

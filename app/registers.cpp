@@ -1,6 +1,7 @@
 #include "app/registers.h"
 
 #include <QCollator>
+#include <QLocale>
 #include <QCoreApplication>
 #include <QHash>
 #include <QSet>
@@ -92,7 +93,7 @@ public:
         for (const Raw &p : peripherals)
             for (const auto &[name, offset] : repeated(p.name, p.repeat))
                 add(p, name, offset, device);
-        QCollator order;
+        QCollator order(QLocale(QLocale::English)); // the language of the system may be "C", which knows no numbers
         order.setNumericMode(true);
         std::stable_sort(m_map.peripherals.begin(), m_map.peripherals.end(), [&](const auto &a, const auto &b) { return order.compare(a.name, b.name) < 0; });
         return std::move(m_map);

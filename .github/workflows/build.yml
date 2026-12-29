@@ -15,11 +15,19 @@ jobs:
     runs-on: ubuntu-latest
     container: archlinux:latest # for libdwarf 0.12 or later
     steps:
-      - run: pacman -Syu --noconfirm --needed git gcc cmake ninja pkgconf qt6-base libusb zlib libdwarf syntax-highlighting arm-none-eabi-gdb
+      - run: pacman -Syu --noconfirm --needed git gcc cmake ninja pkgconf qt6-base libusb zlib libdwarf syntax-highlighting arm-none-eabi-gdb gdb
       - uses: actions/checkout@v4
       - run: cmake --preset default
       - run: cmake --build --preset default -- -k 0 # all errors at once
       - run: ctest --preset default
+      - name: Where a test crashed
+        if: failure()
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          for i in 1 2 3; do
+            gdb -q -batch -ex "set debuginfod enabled off" -ex run -ex "thread apply all bt 25" --args build/paths_test /tmp 2>&1 | tail -80
+          done
 
   windows:
     runs-on: windows-latest
@@ -46,6 +54,9 @@ jobs:
       - run: cmake --preset default
       - run: cmake --build --preset default -- -k 0 # all errors at once
       - run: ctest --preset default
+      - name: What the unit tests say
+        if: failure()
+        run: grep -v ^PASS build/unit_test.txt
       - run: python tools/windows_zip.py build "$MINGW_PREFIX" bmdebug-windows.zip
       - uses: actions/upload-artifact@v4
         with:

@@ -1,0 +1,2 @@
+# Some tests look at where things are in these files, so they stay as they are on Windows too.
+tests/data/** -text
