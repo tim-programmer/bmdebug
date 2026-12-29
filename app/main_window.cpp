@@ -12,6 +12,7 @@
 #include "app/debugger.h"
 #include "app/event_panel.h"
 #include "app/plot_widget.h"
+#include "app/expression_list.h"
 #include "app/spectrum_widget.h"
 #include "app/variable_model.h"
 #include "app/chip_dialog.h"

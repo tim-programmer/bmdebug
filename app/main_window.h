@@ -72,6 +72,7 @@ public:
     // cannot be plotted. Also takes an expression, and `error` says what is wrong with it.
     bool setPlotted(const QString &name, bool on, QString *error = nullptr);
     QLineEdit *expression() const { return m_expression; }
+    class ExpressionList *expressions() const { return m_expressionList; }
     const EventLog &events() const { return m_eventLog; }
     EventPanel *eventPanel() const { return m_eventPanel; }
     void start(bool pinReset = false);
@@ -344,6 +345,12 @@ private:
     const probe::Program &runningProgramData() const;
     void updateEvents();
     void nameInterrupts();
+    QStringList m_expressionTexts; // all that are listed, whether plotted or not
+    class ExpressionList *m_expressionList;
+    void showExpressions();
+    void saveExpressions() const;
+    void removeExpression(const QString &text);
+    void changeExpression(const QString &text);
     QString m_changing; // the expression that the next one replaces
     void plotExpression();
     std::vector<int> m_slots; // colour of each selected variable

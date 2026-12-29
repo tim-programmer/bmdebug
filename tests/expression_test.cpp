@@ -1,4 +1,5 @@
 // Plots of expressions, on the board running the PoC program: expression_test POC_ELF SCREENSHOT_DIR
+#include "app/expression_list.h"
 #include "app/main_window.h"
 #include "app/plot_widget.h"
 #include "app/spectrum_widget.h"
@@ -114,6 +115,37 @@ int main(int argc, char **argv)
     emit w.plot()->removeRequested(0);
     CHECK(!names().contains("g_sine * 2 + 1") && names().size() == 5);
 
+    std::puts("-- listed, and switched off and on there");
+    auto &list = *w.expressions();
+    const auto item = [&](const char *text) { return list.findItems(text, Qt::MatchExactly).value(0); };
+    const auto click = [&](const char *text) {
+        list.scrollToItem(item(text));
+        const QRect at = list.visualItemRect(item(text));
+        QTest::mouseClick(list.viewport(), Qt::LeftButton, {}, {at.left() + 10, at.center().y()});
+        QTest::qWait(50);
+    };
+    // The one that was taken off the plot is still there. The one that was changed is not.
+    CHECK(list.isVisible() && list.topLevelItemCount() == 4 && item("g_sine * 2 + 1") && !item("g_counter & 7"));
+    CHECK(item("g_sine * 2 + 1")->checkState(0) == Qt::Unchecked && item("g_counter & 3")->checkState(0) == Qt::Checked);
+    click("g_sine * 2 + 1");
+    CHECK(names().contains("g_sine * 2 + 1") && item("g_sine * 2 + 1")->checkState(0) == Qt::Checked);
+    click("g_counter & 3");
+    CHECK(!names().contains("g_counter & 3") && item("g_counter & 3") && item("g_counter & 3")->checkState(0) == Qt::Unchecked);
+    QTest::qWait(300);
+    w.grab().save(shots + "/expression-list.png");
+    click("g_counter & 3");
+    click("g_sine * 2 + 1");
+    CHECK(names().contains("g_counter & 3") && !names().contains("g_sine * 2 + 1"));
+    enter("g_sine * 2 + 1"); // typing it again does not list it twice
+    CHECK(list.topLevelItemCount() == 4 && names().contains("g_sine * 2 + 1"));
+    emit list.changeRequested("g_sine * 2 + 1");
+    CHECK(w.expression()->text() == "g_sine * 2 + 1");
+    enter("pow(g_sine, 2)");
+    CHECK(list.topLevelItemCount() == 4 && !item("g_sine * 2 + 1") && names().contains("pow(g_sine, 2)"));
+    list.setCurrentItem(item("pow(g_sine, 2)"));
+    QTest::keyClick(&list, Qt::Key_Delete);
+    CHECK(list.topLevelItemCount() == 3 && !names().contains("pow(g_sine, 2)") && names().size() == 5);
+
     std::puts("-- at most as many as there are colours");
     enter("g_counter + 1");
     enter("g_counter + 2");
@@ -132,7 +164,14 @@ int main(int argc, char **argv)
     QFile csv(shots + "/expressions.csv");
     CHECK(csv.open(QIODevice::ReadOnly) && csv.readLine().contains(",g_counter + g_motor.negative,"));
     const auto before = names();
-    CHECK(w.openElf(argv[1]) && names() == before);
+    click("g_counter + 3");
+    CHECK(names().size() == 7);
+    const auto less = names();
+    const int listed = list.topLevelItemCount();
+    CHECK(w.openElf(argv[1]) && names() == less && list.topLevelItemCount() == listed && item("g_counter + 3")->checkState(0) == Qt::Unchecked);
+    QTest::qWait(50);
+    CHECK(names() == less);
+    CHECK(before.size() == 8);
     w.stop();
     CHECK(!w.setPlotted("g_counter / nothing", true, &error) && error.contains("nothing"));
     CHECK(!w.setPlotted("g_motor", true) && !w.setPlotted("g_motor.wide * 2", true));

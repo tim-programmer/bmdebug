@@ -42,7 +42,7 @@ private:
     };
     static constexpr Function kFunctions[] = {
         {"abs", 1, Op::Abs}, {"sqrt", 1, Op::Sqrt}, {"sin", 1, Op::Sin}, {"cos", 1, Op::Cos}, {"exp", 1, Op::Exp},
-        {"log10", 1, Op::Log10}, {"floor", 1, Op::Floor}, {"min", 2, Op::Min}, {"max", 2, Op::Max}, {"atan2", 2, Op::Atan2}};
+        {"log", 1, Op::Log}, {"log2", 1, Op::Log2}, {"log10", 1, Op::Log10}, {"floor", 1, Op::Floor}, {"min", 2, Op::Min}, {"max", 2, Op::Max}, {"atan2", 2, Op::Atan2}, {"pow", 2, Op::Pow}};
 
     [[noreturn]] void fail(const std::string &why) const
     {
@@ -225,6 +225,8 @@ double Expression::evaluate(std::span<const double> values) const
         case Op::Sin: r = std::sin(b); continue;
         case Op::Cos: r = std::cos(b); continue;
         case Op::Exp: r = std::exp(b); continue;
+        case Op::Log: r = std::log(b); continue;
+        case Op::Log2: r = std::log2(b); continue;
         case Op::Log10: r = std::log10(b); continue;
         case Op::Floor: r = std::floor(b); continue;
         default: break;
@@ -240,6 +242,7 @@ double Expression::evaluate(std::span<const double> values) const
         case Op::Min: a = std::isnan(a) || std::isnan(b) ? kNaN : std::min(a, b); break;
         case Op::Max: a = std::isnan(a) || std::isnan(b) ? kNaN : std::max(a, b); break;
         case Op::Atan2: a = std::atan2(a, b); break;
+        case Op::Pow: a = std::isnan(a) || std::isnan(b) ? kNaN : std::pow(a, b); break; // which has 1 for pow(NaN, 0)
         case Op::And: case Op::Or: case Op::Xor: case Op::Left: case Op::Right: {
             const auto x = whole(a), y = whole(b);
             const bool shift = step.op == Op::Left || step.op == Op::Right;

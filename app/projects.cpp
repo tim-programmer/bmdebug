@@ -143,6 +143,7 @@ bool MainWindow::saveProject(const QString &path, QString *error)
         o["registersInSnapshots"] = QJsonArray::fromStringList(keptRegisters(c->name));
     o["programming"] = QJsonObject{{"stopAtMain", m_stopAtMain->isChecked()}, {"writeOtherPrograms", m_programAll->isChecked()}};
     o["plotted"] = QJsonArray::fromStringList(plottedNames());
+    o["expressions"] = QJsonArray::fromStringList(m_expressionTexts);
     o["timeSpan"] = m_plot->span();
     o["stream"] = QJsonObject{{"name", m_stream->currentIndex() > 0 ? m_stream->currentText() : QString()}, {"format", m_streamFormat->text()}};
     o["spectrum"] = QJsonObject{{"points", m_spectrum->points()}, {"decibels", m_spectrum->decibels()}};
@@ -225,6 +226,7 @@ bool MainWindow::openProject(const QString &path)
                                              std::clamp(b["kind"].toInt(), 0, int(GdbSession::Breakpoint::Kind::Access)), b["expression"].toString()});
     }
     setOfElf("breakpoints", elf, breakpoints);
+    setOfElf("expressions", elf, strings(o["expressions"]));
     const QJsonObject c = o["chip"].toObject();
     setOfElf("chips", elf, c.isEmpty() ? QStringList() : QStringList{c["name"].toString(), c["vendor"].toString(), fromFile(folder, c["pack"].toString())});
     const QString svd = fromFile(folder, o["svd"].toString());

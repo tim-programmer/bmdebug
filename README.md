@@ -69,11 +69,12 @@ pass it on.
 ### Expressions
 
 Below the variables, type something like `(g_a - g_b) * 0.1` or `(g_flags & 4) != 0` and press Enter to plot it.
-It works like any other line in the plot: spectrum, CSV export, and it is remembered. Right-click it to change it, or right-click a
+It works like any other line in the plot: spectrum and CSV export. Your expressions are listed there too, with a box to tick each
+on and off. Double-click one to change it, and press Delete to remove it. They are remembered for each program. Right-click a
 variable for **Use in an expression**. It can take any variables that can be plotted themselves, ticked or not.
 
-- There are `+ - * / % & | ^ << >>`, comparisons (1 or 0), and `abs sqrt sin cos exp log10 floor min max atan2`, with
-  the order of C. So `a & 4 == 4` means `a & (4 == 4)`, as in C.
+- There are `+ - * / % & | ^ << >>`, comparisons (1 or 0), and `abs sqrt sin cos exp log log2 log10 floor min max atan2 pow`, with
+  the order of C. `pow(g_a, 2)` is a square: `^` is exclusive or, and `log` is the natural logarithm. So `a & 4 == 4` means `a & (4 == 4)`, as in C.
 - It calculates with real numbers, unlike C: `1 / 2` is 0.5, and an unsigned `1 - 2` is -1.
 - Where there is no result, such as after a division by zero, the line has a gap.
 - **The variables are read one after the other**, some 20 µs apart. If they change together and fast, some samples mix old

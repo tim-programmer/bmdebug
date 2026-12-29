@@ -27,7 +27,7 @@ private:
     friend class ExpressionParser;
     enum class Op { Number, Input, Negate, Add, Subtract, Multiply, Divide, Remainder, And, Or, Xor, Left, Right,
                     Less, LessEqual, Greater, GreaterEqual, Equal, NotEqual,
-                    Abs, Sqrt, Sin, Cos, Exp, Log10, Floor, Min, Max, Atan2 };
+                    Abs, Sqrt, Sin, Cos, Exp, Log, Log2, Log10, Floor, Min, Max, Atan2, Pow };
     struct Step { // works on a stack
         Op op;
         double number = 0;
