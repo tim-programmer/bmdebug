@@ -206,8 +206,9 @@ int main(int argc, char **argv)
     std::puts("-- the firmware starts over");
     const auto notedBefore = log.stats().at(timerKey).count;
     CHECK(read("g_timer_count") > 2000);
-    w.sampler().call([&](Memory &, RunControl &c) {
+    w.sampler().call([&](Memory &m, RunControl &c) {
         c.halt();
+        clearInterrupts(m); // or one that it is in now would never come again
         c.writeRegister(20, 0); // on the main stack
         c.writeRegister(16, 1 << 24);
         c.writeRegister(15, readImage(argv[1]).entry & ~1u);
