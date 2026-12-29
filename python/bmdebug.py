@@ -13,17 +13,22 @@ Needs Python 3.9 or later, and nothing else but the program bmdebug-cli.
 import array
 import base64
 import csv
+import errno
+import getpass
+import io
 import json
 import math
 import os
 import pathlib
 import re
 import shutil
+import socket
 import subprocess
 import sys
+import tempfile
 import time
 
-__all__ = ["connect", "probes", "Target", "Recording", "State", "Error", "ConnectionLost", "Timeout", "Halted"]
+__all__ = ["connect", "window", "probes", "Target", "Window", "Recording", "State", "Error", "ConnectionLost", "Timeout", "Halted"]
 
 
 class Error(Exception):
@@ -86,8 +91,42 @@ def _encode(value):
     raise TypeError(f"cannot send a {type(value).__name__} to the target")
 
 
-class _Helper:
+class _Link:
+    """Asks something that carries out requests: one line of JSON each, and one for the answer."""
+
     def __init__(self):
+        self._count = 0
+        self._open = True
+
+    def ask(self, what, **values):
+        if not self._open:
+            raise ConnectionLost("the connection has been closed")
+        self._count += 1
+        request = {"id": self._count, "do": what, **{k: v for k, v in values.items() if v is not None}}
+        try:
+            self._write(json.dumps(request, allow_nan=False).encode() + b"\n")
+        except OSError:
+            pass  # the missing answer tells
+        while True:
+            try:
+                line = self._read()
+            except OSError:
+                line = b""
+            if not line:
+                self._open = False
+                raise self._ended()
+            answer = json.loads(line, object_hook=_decode)
+            # Not one that Ctrl+C kept from being read. One without a number is about the connection.
+            if answer.get("id", self._count) == self._count:
+                break
+        if "error" in answer:
+            raise _KINDS.get(answer.get("kind"), Error)(answer["error"])
+        return answer.get("result")
+
+
+class _Helper(_Link):
+    def __init__(self):
+        super().__init__()
         flags = {}
         if os.name == "nt":
             flags["creationflags"] = subprocess.CREATE_NO_WINDOW
@@ -97,35 +136,24 @@ class _Helper:
             self._process = subprocess.Popen([_helper()], stdin=subprocess.PIPE, stdout=subprocess.PIPE, **flags)
         except OSError as e:
             raise Error(f"bmdebug-cli could not be started: {e}") from None
-        self._count = 0
 
-    def ask(self, what, **values):
-        if self._process is None:
-            raise ConnectionLost("the connection has been closed")
-        self._count += 1
-        request = {"id": self._count, "do": what, **{k: v for k, v in values.items() if v is not None}}
-        try:
-            self._process.stdin.write(json.dumps(request, allow_nan=False).encode() + b"\n")
-            self._process.stdin.flush()
-        except OSError:
-            pass  # the missing answer tells
-        while True:
-            line = self._process.stdout.readline()
-            if not line:
-                code = self._process.wait()
-                self._process = None
-                if code == 0xC0000135:  # what Windows says for a missing DLL
-                    raise Error("bmdebug-cli does not find its DLLs. Add MSYS2's folder with them to PATH, usually "
-                                r"C:\msys64\ucrt64\bin, or use the zip file made by tools/windows_zip.py")
-                raise ConnectionLost(f"bmdebug-cli has ended unexpectedly, with exit code {code}")
-            answer = json.loads(line, object_hook=_decode)
-            if answer.get("id") == self._count:  # not one that Ctrl+C kept from being read
-                break
-        if "error" in answer:
-            raise _KINDS.get(answer.get("kind"), Error)(answer["error"])
-        return answer.get("result")
+    def _write(self, line):
+        self._process.stdin.write(line)
+        self._process.stdin.flush()
+
+    def _read(self):
+        return self._process.stdout.readline()
+
+    def _ended(self):
+        code = self._process.wait()
+        self._process = None
+        if code == 0xC0000135:  # what Windows says for a missing DLL
+            return Error("bmdebug-cli does not find its DLLs. Add MSYS2's folder with them to PATH, usually "
+                         r"C:\msys64\ucrt64\bin, or use the zip file made by tools/windows_zip.py")
+        return ConnectionLost(f"bmdebug-cli has ended unexpectedly, with exit code {code}")
 
     def close(self):
+        self._open = False
         process, self._process = self._process, None
         if process is None:
             return
@@ -139,6 +167,66 @@ class _Helper:
             process.kill()
             process.wait()
         process.stdout.close()
+
+
+def _window_name():
+    """Where the window listens. It is ScriptServer::defaultName() that decides."""
+    chosen = os.environ.get("BMDEBUG_SOCKET")
+    if chosen:
+        return chosen
+    if os.name == "nt":
+        return "\\\\.\\pipe\\bmdebug-" + os.environ.get("USERNAME", "")
+    folder = os.environ.get("XDG_RUNTIME_DIR") or os.path.join(tempfile.gettempdir(), "runtime-" + getpass.getuser())
+    return os.path.join(folder, "bmdebug.socket")
+
+
+class _WindowLink(_Link):
+    def __init__(self):
+        super().__init__()
+        self._socket = None
+        end = time.monotonic() + 2
+        while True:
+            try:
+                if os.name == "nt":  # a named pipe
+                    self._raw = open(_window_name(), "r+b", buffering=0)
+                else:
+                    self._socket = socket.socket(socket.AF_UNIX)
+                    self._socket.connect(_window_name())
+                    self._raw = self._socket.makefile("rwb", buffering=0)
+                break
+            except OSError as e:
+                if self._socket:
+                    self._socket.close()
+                if getattr(e, "winerror", None) == 231 or (os.name == "nt" and e.errno == errno.EINVAL):  # all of it is busy
+                    if time.monotonic() < end:
+                        time.sleep(0.02)
+                        continue
+                raise ConnectionLost("there is no window of bmdebug that scripts can control. "
+                                     "Open one, and switch on Target > Allow scripts in it") from None
+        self._reader = io.BufferedReader(self._raw, 1 << 16)
+
+    def _write(self, line):
+        left = memoryview(line)
+        while left:
+            left = left[self._raw.write(left):]
+
+    def _read(self):
+        return self._reader.readline()
+
+    def _ended(self):
+        self.close()
+        return ConnectionLost("the window has been closed, or does not allow scripts any more")
+
+    def close(self):
+        if self._open:
+            try:  # the next script may follow at once, so wait until this one has let go
+                self.ask("close")
+            except Error:
+                pass
+        self._open = False
+        self._reader.close()
+        if self._socket:
+            self._socket.close()
 
 
 def probes(probe=None):
@@ -162,6 +250,18 @@ def connect(elf=None, *, probe="cmsis-dap", serial=None, server=None, speed=None
     catch_faults  halt when the program crashes, so that waiting for something fails with the reason
     """
     return Target(elf, probe=probe, serial=serial, server=server, speed=speed, pin_reset=pin_reset, catch_faults=catch_faults)
+
+
+def window(elf=None, *, catch_faults=True):
+    """Controls the window of bmdebug that is open, instead of connecting by itself. Everything of
+    connect() works, and the window shows it. It needs Target > Allow scripts there.
+
+    elf           the program to open in the window. Without it, the one that is open
+    catch_faults  as for connect()
+
+    The window connects with its own settings, unless it is connected already, and stays connected
+    afterwards. The core is left as it is then, so that one can look at what happened."""
+    return Window(elf, catch_faults=catch_faults)
 
 
 class State:
@@ -281,7 +381,7 @@ class Target:
         self.breakpoints = set()  # their addresses
         self.watchpoints = set()  # names and accesses
         self._seen = ""
-        self._helper = _Helper()
+        self._helper = self._link()
         try:
             result = self._ask("connect", elf=None if elf is None else os.path.abspath(os.fspath(elf)), **how)
         except BaseException:
@@ -290,6 +390,8 @@ class Target:
         self.name = result["name"]
         self.matches = result["matches"]  # whether the target runs the program of the ELF
         self.live = result["live"]        # whether memory can be read while the core runs
+
+    _link = _Helper
 
     def _ask(self, what, **values):
         return self._helper.ask(what, **values)
@@ -447,3 +549,21 @@ class Target:
     def send(self, text, channel=0):
         """Sends text to the program."""
         self._ask("send", text=text, channel=channel)
+
+
+class Window(Target):
+    """The window of bmdebug, and the target it is connected to. Made by window()."""
+
+    _link = _WindowLink
+
+    def plot(self, *names):
+        """Adds variables or expressions to the plot, where they stay."""
+        self._ask("plot", names=names)
+
+    def unplot(self, *names):
+        """Takes them off again."""
+        self._ask("plot", names=names, on=False)
+
+    def close(self):
+        """Removes the script's breakpoints. The window stays connected, and the core as it is."""
+        self._helper.close()

@@ -1,11 +1,13 @@
 // Projects, SVD files and the menus in the window. Needs no hardware: project_test FOLDER
 #include "app/debugger.h"
 #include "app/log_panel.h"
+#include "app/main_area.h"
 #include "app/main_window.h"
 #include "app/path_map.h"
 #include "app/plot_widget.h"
 #include "app/probe_box.h"
 #include "app/register_panel.h"
+#include "app/source_view.h"
 #include "app/spectrum_widget.h"
 #include "app/variable_model.h"
 #include "app/variable_panel.h"
@@ -23,9 +25,11 @@
 #include <QPlainTextEdit>
 #include <QSettings>
 #include <QStandardPaths>
+#include <QTabBar>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QTimer>
+#include <QToolButton>
 #include <QTreeView>
 
 static int failures = 0;
@@ -128,6 +132,47 @@ int main(int argc, char **argv)
         CHECK(menus.join(' ') == "&File &Target &Debug &View &Help");
         if (argc > 2)
             w.grab().save(QString(argv[2]) + "/project.png");
+    }
+
+    std::puts("== the source is in the middle");
+    {
+        QSettings().remove("mainArea");
+        MainWindow w;
+        w.show();
+        CHECK(w.openElf(elf));
+        auto *area = w.area();
+        auto *plot = static_cast<QWidget *>(w.plot());
+        auto *source = static_cast<QWidget *>(w.debugger()->source());
+        QAction *action = nullptr;
+        for (auto *x : w.findChildren<QAction *>())
+            if (x->shortcut() == QKeySequence(Qt::Key_F4))
+                action = x;
+        CHECK(plot->isVisible() && !source->isVisible() && !area->tabs()->isVisible());
+        action->trigger();
+        CHECK(!plot->isVisible() && source->isVisible() && area->tabs()->isVisible() && action->isChecked());
+        area->tabs()->setCurrentIndex(0);
+        CHECK(plot->isVisible() && !source->isVisible());
+        action->trigger(); // it is behind the plot, so it comes to the front
+        CHECK(source->isVisible() && action->isChecked());
+        area->sideButton()->click();
+        CHECK(plot->isVisible() && source->isVisible() && plot->width() > 100 && source->width() > 100);
+        if (argc > 2)
+            w.grab().save(QString(argv[2]) + "/side.png");
+        const QByteArray set = area->save();
+        action->trigger();
+        CHECK(plot->isVisible() && !source->isVisible() && !action->isChecked());
+        area->restore(set);
+        CHECK(plot->isVisible() && source->isVisible());
+        area->restore("nonsense");
+        CHECK(plot->isVisible() && !source->isVisible());
+        w.showSource(true);
+        CHECK(!plot->isVisible() && source->isVisible());
+    }
+    {
+        MainWindow w; // the next time it is the same
+        w.show();
+        CHECK(w.area()->isSourceShown() && !w.area()->sideBySide());
+        w.showSource(false);
     }
 
     std::puts("== open it with nothing remembered, in another folder");

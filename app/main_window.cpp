@@ -1,5 +1,6 @@
 #include "app/main_window.h"
 #include "app/log_panel.h"
+#include "app/main_area.h"
 #include "app/cpu_panel.h"
 #include "app/disassembly_panel.h"
 #include "app/memory_panel.h"
@@ -122,7 +123,6 @@ MainWindow::MainWindow()
     }
 
     m_plot = new PlotWidget({&m_history, &m_streamHistory});
-    setCentralWidget(m_plot);
     connect(m_plot, &PlotWidget::removeRequested, this, [this](size_t i) {
         if (i < m_selected.size()) {
             const probe::Variable v = m_selected[i]; // select() changes the list
@@ -180,12 +180,12 @@ MainWindow::MainWindow()
         m_sourceDocks.push_back(d);
         return d;
     };
-    auto *sourceDock = addDock(tr("Source"), "source", m_debugger->source(), Qt::RightDockWidgetArea);
+    m_area = new MainArea(m_plot, m_debugger->source());
+    setCentralWidget(m_area);
     auto *stackDock = addDock(tr("Call stack"), "stack", m_debugger->stackPanel(), Qt::RightDockWidgetArea);
     auto *localsDock = addDock(tr("Local variables"), "locals", m_debugger->locals(), Qt::RightDockWidgetArea);
-    splitDockWidget(stackDock, localsDock, Qt::Horizontal);
-    resizeDocks({sourceDock, stackDock}, {420, 180}, Qt::Vertical);
-    resizeDocks({sourceDock}, {560}, Qt::Horizontal);
+    splitDockWidget(stackDock, localsDock, Qt::Vertical);
+    resizeDocks({stackDock}, {300}, Qt::Horizontal);
     connect(m_debugger, &Debugger::message, this, [this](const QString &text) { statusBar()->showMessage(text, 8000); });
     m_breaksDock = new QDockWidget(tr("Breakpoints"));
     m_breaksDock->setObjectName(QStringLiteral("breakpoints"));
@@ -306,7 +306,7 @@ MainWindow::MainWindow()
     connect(m_debugger, &Debugger::sourceWanted, this, [this] { showSource(true); });
     connect(&m_debugger->gdb(), &GdbSession::framesChanged, this, [this] {
         const auto &gdb = m_debugger->gdb();
-        if (gdb.state() == GdbSession::State::Halted && gdb.stopBreakpoint() && !gdb.frames().empty() && !m_sourceAction->isChecked())
+        if (gdb.state() == GdbSession::State::Halted && (gdb.stopBreakpoint() || (gdb.faulted() && m_sourceAction->isChecked())) && !gdb.frames().empty())
             showSource(true); // to show where that is
     });
     for (auto *panel : {m_variables, m_watch})
@@ -424,8 +424,12 @@ MainWindow::MainWindow()
                                     tr("Source"));
     m_sourceAction->setCheckable(true);
     m_sourceAction->setShortcut(Qt::Key_F4);
-    m_sourceAction->setToolTip(tr("Show source, call stack and local variables (F4)"));
-    connect(m_sourceAction, &QAction::toggled, this, &MainWindow::showSource);
+    m_sourceAction->setToolTip(tr("Show source, call stack and local variables (F4). The source is in the middle, next to the plot"));
+    connect(m_sourceAction, &QAction::triggered, this, [this](bool on) {
+        // If it is behind the plot, then it is wanted in front, not gone.
+        const bool behind = m_area->sourceOn() && !m_area->isSourceShown();
+        showSource(on || behind);
+    });
     auto *registers = m_registersDock->toggleViewAction();
     registers->setToolTip(tr("The chip's peripheral registers"));
     auto *profile = m_profileDock->toggleViewAction();
@@ -653,14 +657,12 @@ MainWindow::MainWindow()
     restoreState(settings.value(QStringLiteral("windowState")).toByteArray(), kLayout);
     m_tasksDock->hide(); // until a program has tasks
 
-    for (const auto *d : m_sourceDocks)
-        if (!d->isHidden()) {
-            m_sourceAction->setChecked(true);
-            break;
-        }
+    m_area->restore(settings.value(QStringLiteral("mainArea")).toByteArray());
+    m_sourceAction->setChecked(m_area->sourceOn());
     updateGdb();
     m_timer.setInterval(33);
     connect(&m_timer, &QTimer::timeout, this, &MainWindow::tick);
+    setUpScripts();
     setUpMenus(open, programMenu);
     showStatus(m_sampler.status());
 }
@@ -709,7 +711,7 @@ void MainWindow::setUpMenus(QAction *openAction, QMenu *programMenu)
     auto *pack = target->addAction(tr("Registers from the CMSIS pack again"), this, [this] { setSvdFile({}); });
     connect(target, &QMenu::aboutToShow, this, [this, pack] { pack->setVisible(!svdFile().isEmpty()); });
     target->addSeparator();
-    target->addAction(m_serve);
+    target->addActions({m_serve, m_allowScripts});
 
     auto *debug = menuBar()->addMenu(tr("&Debug"));
     debug->setToolTipsVisible(true);
@@ -748,6 +750,7 @@ void MainWindow::setUpMenus(QAction *openAction, QMenu *programMenu)
 
 MainWindow::~MainWindow()
 {
+    endScripts();
     stop();
     leaveRecording();
     saveSettings();
@@ -758,6 +761,7 @@ void MainWindow::saveSettings()
     QSettings settings;
     settings.setValue(QStringLiteral("geometry"), saveGeometry());
     settings.setValue(QStringLiteral("windowState"), saveState(kLayout));
+    settings.setValue(QStringLiteral("mainArea"), m_area->save());
     settings.setValue(QStringLiteral("swdHz"), m_clock->currentData());
     settings.setValue(QStringLiteral("connection"), m_kind->currentData());
     settings.setValue(QStringLiteral("gdbServer"), m_address->text());
@@ -1061,6 +1065,7 @@ void MainWindow::applySelection()
         add(e.inputs());
     for (const auto *extra : {&m_taskHistory, &m_codeHistory})
         add(extra->variables());
+    add(m_scriptVariables);
     if (!sampled.empty() && !m_others.empty()) // tells with each sample which program it is from
         sampled.push_back(kVectors);
     m_sampler.setVariables(sampled);
@@ -1443,7 +1448,7 @@ void MainWindow::checkRtt(const probe::Snapshot &snapshot)
     for (const auto &b : m_rtt->down)
         if (!down && b.size)
             down = b;
-    const bool news = written && taken && *written != *taken, send = down && !m_rttOut.isEmpty();
+    const bool news = !m_scriptText && written && taken && *written != *taken, send = down && !m_rttOut.isEmpty();
     m_rttBusy = news || send;
     if (!news && !send)
         return;
@@ -1726,8 +1731,12 @@ void MainWindow::showSource(bool on)
         const QSignalBlocker block(m_sourceAction);
         m_sourceAction->setChecked(on);
     }
-    for (auto *d : m_sourceDocks)
-        d->setVisible(on);
+    if (on != m_area->sourceOn()) // or leave those closed that the user has closed
+        for (auto *d : m_sourceDocks)
+            d->setVisible(on);
+    m_area->setSourceOn(on);
+    if (on)
+        m_area->showSource(true);
     updateGdb();
     showStatus(m_sampler.status());
 }
@@ -1773,6 +1782,10 @@ bool MainWindow::attachDebugger(bool thenContinue)
     m_attachTried = true;
     if (m_debugger->gdb().state() != GdbSession::State::Offline || m_sampler.status().state != State::Running)
         return false;
+    if (m_scripted) {
+        statusBar()->showMessage(tr("Breakpoints and stepping by line wait until the script has ended."), 8000);
+        return false;
+    }
     if (m_gdb && m_gdb->connected()) {
         statusBar()->showMessage(tr("Another GDB is connected through Serve GDB. Disconnect it first."), 8000);
         return false;
@@ -1882,10 +1895,10 @@ void MainWindow::stop()
     updateGdb();
 }
 
-void MainWindow::tick()
+void MainWindow::collectSamples()
 {
-    const auto status = m_sampler.status(); // before poll(), so nothing sent by then is missed
     for (auto &batch : m_sampler.poll()) {
+        giveSamples(batch);
         blankOthers(batch);
         m_taskHistory.append(*batch.variables, batch.rows);
         m_codeHistory.append(*batch.variables, batch.rows);
@@ -1893,6 +1906,12 @@ void MainWindow::tick()
         addResults(m_expressions, variables, batch.rows);
         m_history.append(variables, batch.rows);
     }
+}
+
+void MainWindow::tick()
+{
+    const auto status = m_sampler.status(); // before poll(), so nothing sent by then is missed
+    collectSamples();
     if (m_stream->currentIndex() > 0)
         for (const auto &batch : m_sampler.pollStream()) {
             setStreamChannels(*batch.variables);
@@ -1928,7 +1947,7 @@ void MainWindow::tick()
     checkCapture();
     // The source debugger connects by itself only if there is something for it to show or do.
     const bool halted = status.core == probe::RunControl::State::Halted;
-    if (status.state == State::Running && !m_programming && !m_attachTried && !(m_gdb && m_gdb->connected()) &&
+    if (status.state == State::Running && !m_programming && !m_attachTried && !m_scripted && !(m_gdb && m_gdb->connected()) &&
         m_debugger->gdb().state() == GdbSession::State::Offline && (halted || m_debugger->hasBreakpoints()))
         attachDebugger(!halted);
     if (!m_plot->paused())
@@ -2263,7 +2282,7 @@ void MainWindow::program()
         statusBar()->showMessage(tr("Cannot program: %1").arg(m_programError), 15000);
         return;
     }
-    p->after = m_stopAtMain->isChecked() ? probe::AfterProgram::StopAtMain : probe::AfterProgram::Run;
+    p->after = m_programAfter ? *m_programAfter : m_stopAtMain->isChecked() ? probe::AfterProgram::StopAtMain : probe::AfterProgram::Run;
     if (m_sampler.status().state != State::Running)
         start();
     statusBar()->clearMessage(); // it would hide the progress
@@ -2302,6 +2321,7 @@ void MainWindow::checkProgramming()
     const auto p = std::exchange(m_programming, {});
     try {
         m_programmed.get();
+        m_programResult = p->result;
         m_sampler.programLoaded(p->all);
         m_checkPlaces = true;
         statusBar()->showMessage(!p->flash ? tr("Loaded %L1 bytes into RAM").arg(p->result.bytes)

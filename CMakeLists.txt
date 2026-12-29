@@ -35,7 +35,7 @@ endif()
 add_executable(sampler tools/sampler.cpp)
 target_link_libraries(sampler PRIVATE probe)
 
-find_package(Qt6 REQUIRED COMPONENTS Widgets Test)
+find_package(Qt6 REQUIRED COMPONENTS Network Widgets Test)
 qt_standard_project_setup()
 find_package(ZLIB REQUIRED) # CMSIS packs are zip files
 # What scripts need too, without a window.
@@ -43,11 +43,11 @@ add_library(core STATIC app/expression.cpp app/packs.cpp app/zip_file.cpp app/sc
 target_link_libraries(core PUBLIC probe Qt6::Core PRIVATE ZLIB::ZLIB)
 add_executable(bmdebug-cli tools/bmdebug_cli.cpp)
 target_link_libraries(bmdebug-cli PRIVATE core)
-add_library(gui STATIC app/history.cpp app/event_log.cpp app/recording.cpp app/event_panel.cpp app/plot_widget.cpp app/variable_model.cpp app/variable_panel.cpp app/task_panel.cpp app/task_load.cpp app/path_map.cpp app/path_dialog.cpp app/registers.cpp app/register_panel.cpp app/terminal_panel.cpp app/profile.cpp app/profile_panel.cpp app/probe_box.cpp app/memory_panel.cpp app/disassembly_panel.cpp app/cpu_panel.cpp app/programs.cpp app/snapshots.cpp app/projects.cpp app/chip_dialog.cpp app/log_panel.cpp app/breakpoint_panel.cpp app/spectrum.cpp app/csv.cpp
+add_library(gui STATIC app/history.cpp app/event_log.cpp app/recording.cpp app/event_panel.cpp app/plot_widget.cpp app/variable_model.cpp app/variable_panel.cpp app/task_panel.cpp app/task_load.cpp app/path_map.cpp app/path_dialog.cpp app/registers.cpp app/register_panel.cpp app/terminal_panel.cpp app/profile.cpp app/profile_panel.cpp app/probe_box.cpp app/memory_panel.cpp app/disassembly_panel.cpp app/cpu_panel.cpp app/programs.cpp app/snapshots.cpp app/projects.cpp app/main_area.cpp app/script_server.cpp app/window_scripts.cpp app/chip_dialog.cpp app/log_panel.cpp app/breakpoint_panel.cpp app/spectrum.cpp app/csv.cpp
             app/spectrum_widget.cpp app/main_window.cpp app/mi.cpp app/gdb_session.cpp app/source_view.cpp
             app/debugger.cpp)
 target_include_directories(gui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(gui PUBLIC core Qt6::Widgets)
+target_link_libraries(gui PUBLIC core Qt6::Network Qt6::Widgets)
 # Which commit this is, for the log. Looked up again after each commit.
 set(BMDEBUG_VERSION "of unknown version")
 find_package(Git QUIET)
@@ -102,10 +102,12 @@ add_test(NAME project COMMAND project_test ${CMAKE_CURRENT_BINARY_DIR})
 set_tests_properties(project PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
 add_executable(script_target tests/script_target.cpp)
 target_link_libraries(script_target PRIVATE probe)
+add_executable(script_window tests/script_window.cpp)
+target_link_libraries(script_window PRIVATE gui)
 find_package(Python3 3.9 COMPONENTS Interpreter QUIET)
 if(Python3_FOUND AND NOT CMAKE_CROSSCOMPILING)
-    add_test(NAME script COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/script_test.py $<TARGET_FILE:script_target>)
-    set_tests_properties(script PROPERTIES ENVIRONMENT "BMDEBUG_CLI=$<TARGET_FILE:bmdebug-cli>;PYTHONDONTWRITEBYTECODE=1")
+    add_test(NAME script COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/script_test.py $<TARGET_FILE:script_target> $<TARGET_FILE:script_window>)
+    set_tests_properties(script PROPERTIES ENVIRONMENT "BMDEBUG_CLI=$<TARGET_FILE:bmdebug-cli>;PYTHONDONTWRITEBYTECODE=1;QT_QPA_PLATFORM=offscreen")
 endif()
 # Needs the board running the PoC program, so it is not registered with ctest.
 add_executable(board_test tests/board_test.cpp)

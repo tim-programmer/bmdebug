@@ -27,6 +27,7 @@
 #include <memory>
 
 class LogPanel;
+class MainArea;
 class CpuPanel;
 class DisassemblyPanel;
 class MemoryPanel;
@@ -89,6 +90,9 @@ public:
     void setSvdFile(const QString &path);
     QString svdFile() const;
 
+    // Lets scripts of this user control the window. Returns whether they can now.
+    bool allowScripts(bool on);
+
     // What start() connects to. The address is for a GDB server, as HOST:PORT.
     void setEndpoint(probe::Endpoint::Kind kind, const QString &address = {});
     // Lets GDB connect to this program. Port 0 picks a free one. Returns the port, or 0 if
@@ -130,6 +134,7 @@ public:
     TaskPanel *tasks() const { return m_tasks; }
     // Adds a variable, or a part of one, to the watch list or takes it off again.
     bool setWatched(const QString &path, bool on);
+    MainArea *area() const { return m_area; }
     PlotWidget *plot() const { return m_plot; }
     SpectrumWidget *spectrum() const { return m_spectrum; }
     const History &taskHistory() const { return m_taskHistory; }
@@ -394,6 +399,7 @@ private:
     QString m_fault; // what is wrong while the core is in a fault handler, or else empty
     bool m_tasksAsked = false; // whether the round under way is for the tasks as well
     PlotWidget *m_plot;
+    MainArea *m_area; // the plot and the source
     SpectrumWidget *m_spectrum;
     QAction *m_run, *m_pause, *m_exportView, *m_exportAll;
     QAction *m_sourceAction, *m_stepOver, *m_stepInto, *m_stepOut, *m_toggleBreak;
@@ -407,8 +413,22 @@ private:
     QLineEdit *m_streamFormat;
     QAction *m_streamFormatAction;
     QLabel *m_state, *m_warning;
-    static constexpr int kLayout = 6; // of the docks, for saveState()
+    static constexpr int kLayout = 7; // of the docks, for saveState()
     QString m_projectPath;
+    struct Scripts; // see window_scripts.cpp
+    std::shared_ptr<Scripts> m_scripts; // shared only as its type is not known here
+    QAction *m_allowScripts;
+    QLabel *m_scriptNote;
+    bool m_scripted = false;   // a script is in control, and GDB waits until it ends
+    bool m_scriptText = false; // and reads the RTT output
+    std::vector<probe::Variable> m_scriptVariables; // that it records
+    std::optional<probe::AfterProgram> m_programAfter;    // what it wants instead of the user's choice
+    std::optional<probe::ProgramResult> m_programResult; // of the last time, if that went well
+    void setUpScripts();
+    void endScripts();
+    void giveSamples(const probe::LiveSampler::Batch &batch);
+    void collectSamples();
+    void letGoOfGdb();
     void saveSettings();
     QStringList plottedNames() const;
     void showTitle();

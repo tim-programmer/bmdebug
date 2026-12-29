@@ -1,6 +1,8 @@
 // Carries out what scripts ask for: see docs/scripting.md. Needs no window.
 #pragma once
 #include "app/expression.h"
+#include "app/packs.h"
+#include "probe/flash.h"
 #include "probe/live_sampler.h"
 #include "probe/rtt.h"
 #include "probe/source_lines.h"
@@ -12,13 +14,39 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
+#include <tuple>
 #include <vector>
+
+// The window, for a script that controls it: then its connection is used, and it shows what goes
+// on. All of this is called from the script's thread. What goes wrong is thrown.
+class ScriptWindow {
+public:
+    virtual ~ScriptWindow() = default;
+    struct Opened {
+        QString elf;
+        bool server; // rather than a probe
+    };
+    virtual probe::LiveSampler &sampler() = 0;
+    // Gives the script control. Opens the ELF if there is one, and begins to connect if need be.
+    virtual Opened open(const QString &elf) = 0;
+    virtual void release() = 0;
+    virtual void program(const std::optional<Chip> &chip, bool stopAtMain) = 0;
+    virtual std::optional<probe::ProgramResult> programmed(bool cancel) = 0; // nothing: not yet
+    // Samples these as well as what is plotted, until it gets an empty list.
+    virtual void sample(const std::vector<probe::Variable> &variables) = 0;
+    virtual std::vector<probe::LiveSampler::Batch> samples() = 0;
+    virtual void takeText(bool on) = 0; // RTT output is read by the script, and not by the window
+    virtual void showText(int channel, const probe::Bytes &text) = 0;
+    virtual void plot(const QString &name, bool on) = 0;
+};
 
 class ScriptHost {
 public:
     // Set `gone` from another thread when nobody waits for an answer any more.
-    explicit ScriptHost(const std::atomic<bool> &gone) : m_gone(gone) { }
+    explicit ScriptHost(const std::atomic<bool> &gone, ScriptWindow *window = nullptr)
+        : m_gone(gone), m_window(window), m_sampler(window ? window->sampler() : m_own) { }
 
     // One request, and its answer: with "result", or with "error" and "kind". Never throws.
     QJsonObject handle(const QJsonObject &request);
@@ -45,6 +73,8 @@ private:
     QJsonValue waitUntil(const QJsonObject &r);
     QJsonValue saveSnapshot(const QString &path);
     void loadElf();
+    void sample(const std::vector<probe::Variable> &variables);
+    void begun(const probe::LiveSampler::Status &status);
     QJsonValue takeText(const QJsonObject &r);
     void startRecording(const QJsonObject &r);
     QJsonValue stopRecording();
@@ -62,7 +92,11 @@ private:
     void wait(int milliseconds); // and see to samples and text. Throws if nobody is there any more
 
     const std::atomic<bool> &m_gone;
-    probe::LiveSampler m_sampler;
+    ScriptWindow *const m_window; // null: there is none, and the connection is our own
+    probe::LiveSampler m_own;
+    probe::LiveSampler &m_sampler;
+    std::set<uint32_t> m_breakpoints;                                              // set by the script
+    std::set<std::tuple<uint32_t, uint32_t, probe::RunControl::Access>> m_watchpoints; // as well
     QString m_path;
     QByteArray m_hash; // of that file, as it was when it was read
     std::optional<probe::Program> m_program;

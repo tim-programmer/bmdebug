@@ -2,6 +2,7 @@
 // program: break_test POC_ELF SCREENSHOT_DIR
 #include "app/breakpoint_panel.h"
 #include "app/debugger.h"
+#include "app/main_area.h"
 #include "app/main_window.h"
 #include "app/variable_panel.h"
 
@@ -49,7 +50,8 @@ int main(int argc, char **argv)
     GdbSession &gdb = w.debugger()->gdb();
     auto *panel = w.debugger()->breakpointPanel();
     auto *tree = panel->tree();
-    auto *dock = w.findChild<QDockWidget *>("breakpoints"), *source = w.findChild<QDockWidget *>("source");
+    auto *dock = w.findChild<QDockWidget *>("breakpoints"), *source = w.findChild<QDockWidget *>("stack");
+    auto *area = w.area();
     QString said;
     QObject::connect(w.debugger(), &Debugger::message, [&](const QString &m) {
         said = m;
@@ -91,7 +93,7 @@ int main(int argc, char **argv)
     // It stops there, which opens the source.
     w.start();
     WAIT(halted());
-    CHECK(gdb.frames()[0].function == "audio_block" && !source->isHidden());
+    CHECK(gdb.frames()[0].function == "audio_block" && !source->isHidden() && area->isSourceShown());
     WAIT(text("audio_block", Column::Hits) == "1");
     WAIT(row("audio_block") && row("audio_block")->font(0).bold());
     WAIT(panel->usage()->text().contains("1 of the chip's 8") && panel->usage()->text().contains("0 of 4"));

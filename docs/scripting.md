@@ -21,6 +21,30 @@ It needs Python 3.9 or later, `python/bmdebug.py`, which has no dependencies, an
 
 On Windows, `bmdebug-cli.exe` also has to find its DLLs. Either use the folder from the zip file, or add `C:\msys64\ucrt64\bin` to the PATH.
 
+## In the window
+
+A script can also control the window that is open, so that you see what it does: switch on **Target > Allow scripts** there, and use
+`bmdebug.window()` in place of `bmdebug.connect(...)`.
+
+```python
+with bmdebug.window() as t:          # or window("app.elf"), to open that program
+    t.plot("motor.speed", "motor.target - motor.speed")
+    for kp in (0.5, 1.0, 1.5):
+        t["motor.gains.kp"] = kp
+        r = t.record(["motor.speed"], seconds=2)
+        r.save_csv(f"kp-{kp}.csv")
+```
+
+- **It uses the window's connection**, and has the window connect with its own settings if it is not connected yet.
+- **All the rest works the same**, so a test can run with or without the window. Only `plot(names...)` and `unplot(names...)` need one.
+  `record` does not change what is plotted.
+- **At the end** the window stays connected, and the core is left as it is, halted or not. If the program crashed, the source view shows
+  where. Breakpoints of the script are removed.
+- **Your own breakpoints in the window**, and stepping by line, pause while a script is in control. The status bar says when one is.
+- **One script at a time, and one window:** if several are open, the first one that allows scripts gets them.
+- **Who can do this:** any program that runs as you on this computer, and nobody else. It is off until you switch it on, stays on for the
+  next start, and is not part of a project file. There is no network port.
+
 ## With pytest
 
 Put this in `conftest.py`, and each test that takes `target` gets a freshly started program:
@@ -58,11 +82,12 @@ A program made for RAM is gone after a reset: use `board.program()` instead of `
 
 | | |
 |---|---|
-| Connect | `connect(elf, probe=, serial=, server=, speed=, pin_reset=, catch_faults=)`, `close()`, `probes()` |
+| Connect | `window(elf)`, or `connect(elf, probe=, serial=, server=, speed=, pin_reset=, catch_faults=)`, `close()`, `probes()` |
 | Program | `program(chip, pack=, stop_at_main=)`, `reset()`, `reset(halt=True)`, `matches` |
 | Run | `halt()`, `resume()`, `step()` (one instruction), `run_to(place, timeout)`, `breakpoint(place)`, `clear_breakpoint(place)`, `watchpoint(name, access)`, `clear_watchpoint(name, access)` |
 | State | `state()`, `why()` (as a sentence), `wait_halt(timeout)` |
 | Values | `t["name"]`, `t["name"] = 3`, `read(address, size)`, `write(address, data)`, `register("pc")`, `register("r0", 5)` |
+| Plot | `plot(names...)`, `unplot(names...)`, only with `window()` |
 | Record | `record(names, seconds)`, or `with t.recording(names) as r:` to do other things meanwhile |
 | Recording | `r["name"]`, `r.time`, `len(r)`, `r.rate`, `r.lost`, `r.restarts`, `r.save_csv(path)` |
 | Wait | `wait_until("g_state == 3", timeout)` |
@@ -88,22 +113,22 @@ A program made for RAM is gone after a reset: use `board.program()` instead of `
 - **Short events can be missed:** `wait_until` looks about every millisecond or two, not at every change. A recording is quicker, and a
   watchpoint misses nothing.
 - **Lost samples are counted**, in `r.lost`. A recording holds 30 million numbers at most.
-- **One at a time:** a probe can only be used by one program, so disconnect the window first, for now.
+- **One at a time:** a probe can only be used by one program, so press Stop in the window before `connect()`, or use `window()`.
 
 ## How it works
 
     script.py  ── bmdebug.py ──  pipe  ──  bmdebug-cli  ──  probe library  ──  target
 
+    script.py  ── bmdebug.py ──  local socket or named pipe  ──  the window  ──  target
+
 `bmdebug-cli` takes one JSON request per line on its input, such as `{"id": 1, "do": "get", "name": "g_counter"}`, and answers each with a
 line that has either `result`, or `error` and `kind`. No network port is opened. Other languages can use it too, but the requests may
 still change. They are carried out in `app/script_host.cpp`.
 
-Tests: `tests/script_test.py` against an imitation target, also on GitHub, and `tests/script_board_test.py` on the board.
+Tests: `tests/script_test.py` against an imitation target, also on GitHub, and `tests/script_board_test.py` on the board. Both also go
+through a window: `tests/script_window.cpp`.
 
-## Still to come
+## Not planned
 
-**Control of the open window:** the same script drives the window, and you watch the plots. Over a local socket that is off until you
-switch it on, as other programs on the computer could use it too.
-
-Not planned: stepping by source line, call stacks and local variables, since those come from GDB, which has Python scripting itself.
-Events, profile and FreeRTOS tasks can follow later.
+Stepping by source line, call stacks and local variables, since those come from GDB, which has Python scripting itself. Events, profile
+and FreeRTOS tasks can follow later.

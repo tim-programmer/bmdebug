@@ -6,7 +6,7 @@
   sampler. No GUI dependency.
 - `target/bmd_stream.h`: header for firmware that streams data.
 - `tools/sampler.cpp`: command-line sampler that measures the library's speed.
-- `python/bmdebug.py`: for Python scripts that measure and test firmware, through `bmdebug-cli`. See `docs/scripting.md`.
+- `python/bmdebug.py`: for Python scripts that measure and test firmware, through `bmdebug-cli` or in the open window. See `docs/scripting.md`.
 - `poc/`: the original Python proof of concept and the target firmware.
 
 ## Build and run
@@ -135,7 +135,7 @@ The core does not stop for this, and it costs next to no sampling speed.
 The second toolbar chooses the connection (CMSIS-DAP probe, J-Link, or somebody else's GDB
 server) and has Halt/Continue (F8), stepping and Reset. With several probes plugged in, the list next to it
 chooses one. It also shows J-Links that cannot be used, and why. **Source** (F4) opens the source view
-with call stack and local variables, and **Breakpoints** (Ctrl+B) a list of places to stop at,
+in the middle, as a tab next to the plot or side by side with it, with call stack and local variables on the right, and **Breakpoints** (Ctrl+B) a list of places to stop at,
 which can also be "when this variable changes". Hover over a variable in the source for its
 value, and Ctrl+click a name to go to its definition. Both need an ARM GDB. If the program was built
 somewhere else, such as under WSL, **Paths…** says where its source files are now. **Serve GDB** lets

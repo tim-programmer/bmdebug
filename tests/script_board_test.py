@@ -1,6 +1,6 @@
 """Scripting on the board. Loads the PoC program and poc/faults into its RAM, and with a chip the
 flash version of the PoC program into its flash: pytest, with POC_BUILD, FAULTS_ELF and CHIP set
-if they are elsewhere."""
+if they are elsewhere. With SCRIPT_WINDOW set to build/script_window, all of it goes through a window."""
 import math
 import os
 import pathlib
@@ -18,11 +18,43 @@ import bmdebug  # noqa: E402
 POC = ROOT / "poc/firmware/build/poc.elf"
 FLASH = ROOT / "poc/firmware/build/poc-flash.elf"
 FAULTS = ROOT / "poc/faults/build/faults.elf"
+WINDOW = os.environ.get("SCRIPT_WINDOW")
+connect = bmdebug.window if WINDOW else bmdebug.connect
+
+
+class Window:
+    def __init__(self, folder):
+        os.environ["BMDEBUG_SOCKET"] = str(folder / "socket")
+        self.process = subprocess.Popen([WINDOW, str(POC), "cmsis-dap"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        assert self.process.stdout.readline() == "ready\n"
+
+    def tell(self, line):
+        self.process.stdin.write(line + "\n")
+        self.process.stdin.flush()
+        return self.process.stdout.readline().strip()
+
+    def wait(self, line, answer):
+        for _ in range(100):
+            if answer in (last := self.tell(line)):
+                return last
+            time.sleep(0.05)
+        raise AssertionError(f"{line}: {last}")
+
+
+@pytest.fixture(scope="module", autouse=True)
+def window(tmp_path_factory):
+    if not WINDOW:
+        yield None
+        return
+    w = Window(tmp_path_factory.mktemp("window"))
+    yield w
+    w.process.communicate(timeout=20)
+    assert w.process.returncode == 0
 
 
 @pytest.fixture(scope="module")
-def board():
-    with bmdebug.connect(POC) as t:
+def board(window):
+    with connect(POC) as t:
         t.program()
         t.wait_until("g_counter > 100")
         yield t
@@ -175,7 +207,7 @@ def test_reset(t):
 
 def test_faults(board, tmp_path):
     board.close()  # one at a time
-    with bmdebug.connect(FAULTS) as f:
+    with connect(FAULTS) as f:
         f.program()
         f["g_fault"] = 1
         f["g_ready"] = 1
@@ -192,9 +224,9 @@ def test_faults(board, tmp_path):
 
 @pytest.mark.parametrize("how", ["ends", "killed"])
 def test_leaves_it_running(how):
-    with bmdebug.connect(POC) as t:
+    with connect(POC) as t:
         t.program()
-    script = f"import sys; sys.path.insert(0, {str(ROOT / 'python')!r}); import bmdebug, time; t = bmdebug.connect({str(POC)!r}); " \
+    script = f"import sys; sys.path.insert(0, {str(ROOT / 'python')!r}); import bmdebug, time; t = bmdebug.{connect.__name__}({str(POC)!r}); " \
              "print(t.run_to('SysTick_Handler'), flush=True); t.breakpoint('SysTick_Handler'); " + ("time.sleep(60)" if how == "killed" else "1/0")
     p = subprocess.Popen([sys.executable, "-c", script], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     assert b"halted in SysTick_Handler" in p.stdout.readline()
@@ -202,13 +234,49 @@ def test_leaves_it_running(how):
         p.send_signal(signal.SIGKILL)
     p.wait(10)
     time.sleep(1.5)  # for bmdebug-cli to let go
-    with bmdebug.connect(POC) as t:
+    with connect(POC) as t:
+        if WINDOW:  # where one can see how it ended
+            assert t.state().function == "SysTick_Handler"
+            t.resume()
         t.wait_until(f"g_counter > {t['g_counter']} + 100", timeout=2)
+
+
+@pytest.mark.skipif(not WINDOW, reason="needs SCRIPT_WINDOW")
+def test_window(window):
+    """What the window shows meanwhile, and its source debugger, which steps aside for the script."""
+    window.tell("source")
+    with connect(POC) as t:
+        t.program()
+        t.plot("g_sine")
+        assert "g_sine" in window.tell("plotted")
+        r = t.record(["g_counter", "g_sine"], 1)
+        assert len(r) > 500 and r.lost == 0
+        assert int(window.tell("samples")) > 500
+        t.breakpoint("SysTick_Handler")
+        pc = t.wait_halt().pc
+        assert "script" not in window.tell("status")
+    status = window.wait("status", "SysTick_Handler")
+    assert "halted" in status or "breakpoint" in status
+    time.sleep(2)  # GDB connects
+    for _ in range(2):
+        with connect() as t:
+            s = t.state()
+            assert s.halted and s.pc == pc  # and has not let it run on
+        time.sleep(1.5)
+    if "SNAPSHOT_DIR" in os.environ:
+        window.tell("shot " + os.path.join(os.environ["SNAPSHOT_DIR"], "script-window.png"))
+    with connect() as t:
+        t.resume()
+        t.wait_until(f"g_counter > {t['g_counter']} + 100")
+        t.unplot("g_sine")
+    assert "running" not in window.tell("plotted")
+    time.sleep(0.5)
+    assert window.tell("state") == "running running"
 
 
 @pytest.mark.skipif("CHIP" not in os.environ, reason="overwrites the flash: set CHIP=MCXN947")
 def test_flash():
-    with bmdebug.connect(FLASH) as t:
+    with connect(FLASH) as t:
         t.program(chip=os.environ["CHIP"])
         t.wait_until("g_counter > 100")
         assert t.program(chip=os.environ["CHIP"])["written"] == 0  # already there

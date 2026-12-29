@@ -1,6 +1,7 @@
 // The part of the window that keeps how it is set up in a file, and sets it up from one again.
 #include "app/debugger.h"
 #include "app/log_panel.h"
+#include "app/main_area.h"
 #include "app/main_window.h"
 #include "app/path_map.h"
 #include "app/plot_widget.h"
@@ -152,7 +153,8 @@ bool MainWindow::saveProject(const QString &path, QString *error)
     o["sourcePaths"] = paths;
     o["showTasks"] = QSettings().value(key("showTasks"), true).toBool();
     o["taskTimeline"] = QSettings().value(key("timeline"), true).toBool();
-    o["window"] = QJsonObject{{"layout", QString::fromLatin1(saveState(kLayout).toBase64())}, {"geometry", QString::fromLatin1(saveGeometry().toBase64())}};
+    o["window"] = QJsonObject{{"layout", QString::fromLatin1(saveState(kLayout).toBase64())}, {"geometry", QString::fromLatin1(saveGeometry().toBase64())},
+                              {"main", QString::fromLatin1(m_area->save())}};
 
     QSaveFile out(file);
     const QByteArray text = QJsonDocument(o).toJson();
@@ -270,15 +272,14 @@ bool MainWindow::openProject(const QString &path)
         restoreGeometry(geometry);
     if (const QByteArray layout = QByteArray::fromBase64(window["layout"].toString().toLatin1()); !layout.isEmpty())
         restoreState(layout, kLayout);
+    m_area->restore(window["main"].toString().toLatin1());
     m_tasksDock->hide(); // until the program has tasks
 
     settings.setValue(key("showTasks"), o["showTasks"].toBool(true));
     m_registersOf.reset();
     if (!openElf(elf))
         return false;
-    const bool source = std::any_of(m_sourceDocks.begin(), m_sourceDocks.end(), [](const auto *d) { return !d->isHidden(); });
-    const QSignalBlocker block(m_sourceAction);
-    m_sourceAction->setChecked(source);
+    m_sourceAction->setChecked(m_area->sourceOn());
     updateGdb();
 
     QStringList missing;

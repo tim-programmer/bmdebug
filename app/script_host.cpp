@@ -194,6 +194,28 @@ void ScriptHost::close()
     m_text = false;
     m_channels.reset();
     m_collected.clear();
+    if (m_window) {
+        // The window stays connected, and the core as it is, so that it shows how things ended.
+        if (std::exchange(m_open, false)) {
+            try {
+                m_sampler.call([this](Memory &, RunControl &c) {
+                    for (const uint32_t at : m_breakpoints)
+                        c.clearBreakpoint(at);
+                    for (const auto &[at, size, access] : m_watchpoints)
+                        c.clearWatchpoint(at, size, access);
+                    c.catchFaults(false);
+                });
+            } catch (const std::exception &) { // the connection is gone, and all that with it
+            }
+        }
+        m_breakpoints.clear();
+        m_watchpoints.clear();
+        try {
+            m_window->release();
+        } catch (const std::exception &) { // so is the window
+        }
+        return;
+    }
     if (std::exchange(m_open, false) && m_faults) {
         try {
             m_sampler.call([](Memory &, RunControl &c) { c.catchFaults(false); });
@@ -267,6 +289,10 @@ QJsonValue ScriptHost::carryOut(const QString &what, const QJsonObject &r)
         const uint32_t at = place(text(r, "place"));
         const bool on = r["on"].toBool(true);
         call([&](Memory &, RunControl &c) { on ? c.setBreakpoint(at) : c.clearBreakpoint(at); });
+        if (on)
+            m_breakpoints.insert(at);
+        else
+            m_breakpoints.erase(at);
         return qint64(at);
     }
     if (what == "run_to") {
@@ -277,7 +303,10 @@ QJsonValue ScriptHost::carryOut(const QString &what, const QJsonObject &r)
             c.resume();
         });
         QJsonObject s;
-        const auto clear = [&] { call([&](Memory &, RunControl &c) { c.clearBreakpoint(at); }); };
+        const auto clear = [&] {
+            if (!m_breakpoints.contains(at))
+                call([&](Memory &, RunControl &c) { c.clearBreakpoint(at); });
+        };
         try {
             s = waitHalted(r["timeout"].toDouble(5));
         } catch (const std::exception &) {
@@ -298,6 +327,10 @@ QJsonValue ScriptHost::carryOut(const QString &what, const QJsonObject &r)
         const uint32_t size = v->bitSize ? 4 : typeSize(v->type), at = v->bitSize ? v->address & ~3u : v->address;
         const bool on = r["on"].toBool(true);
         call([&](Memory &, RunControl &c) { on ? c.setWatchpoint(at, size, a) : c.clearWatchpoint(at, size, a); });
+        if (on)
+            m_watchpoints.insert({at, size, a});
+        else
+            m_watchpoints.erase({at, size, a});
         return {};
     }
     if (what == "get") {
@@ -366,6 +399,13 @@ QJsonValue ScriptHost::carryOut(const QString &what, const QJsonObject &r)
         });
         return isFloat ? number(double(std::bit_cast<float>(v))) : QJsonValue(qint64(v));
     }
+    if (what == "plot") {
+        if (!m_window)
+            fail(QStringLiteral("there is no window to plot in"));
+        for (const auto &name : r["names"].toArray())
+            m_window->plot(name.toString(), r["on"].toBool(true));
+        return {};
+    }
     if (what == "wait_until")
         return waitUntil(r);
     if (what == "snapshot")
@@ -401,12 +441,39 @@ QJsonValue ScriptHost::carryOut(const QString &what, const QJsonObject &r)
     fail(QStringLiteral("unknown request \"%1\"").arg(what));
 }
 
+void ScriptHost::begun(const LiveSampler::Status &status)
+{
+    if (status.state != State::Running)
+        throw ScriptError("connection", QString::fromStdString(status.error.empty() ? "the window is not connected to a target" : status.error));
+    m_open = true;
+    call([&](Memory &, RunControl &c) { c.catchFaults(m_faults); });
+}
+
 QJsonValue ScriptHost::connect(const QJsonObject &r)
 {
+    m_faults = r["catch_faults"].toBool(true);
     close();
     m_program.reset();
     m_lines.reset();
     m_path = r["elf"].toString();
+    if (m_window) {
+        if (!m_path.isEmpty())
+            m_path = QFileInfo(m_path).absoluteFilePath();
+        try {
+            const auto opened = m_window->open(m_path);
+            m_path = opened.elf;
+            m_server = opened.server;
+            loadElf();
+            while (m_sampler.status().state == State::Connecting)
+                wait(5);
+            begun(m_sampler.status());
+        } catch (...) {
+            close();
+            throw;
+        }
+        const auto status = m_sampler.status();
+        return QJsonObject{{"name", QString::fromStdString(status.connection)}, {"live", status.liveReads}, {"matches", !status.programMismatch}, {"elf", m_path}};
+    }
     LiveSampler::Config config;
     if (!m_path.isEmpty()) {
         m_path = QFileInfo(m_path).absoluteFilePath();
@@ -446,9 +513,7 @@ QJsonValue ScriptHost::connect(const QJsonObject &r)
         m_sampler.stop();
         throw ScriptError("connection", QString::fromStdString(status.error));
     }
-    m_open = true;
-    m_faults = r["catch_faults"].toBool(true);
-    call([&](Memory &, RunControl &c) { c.catchFaults(m_faults); });
+    begun(status);
     return QJsonObject{{"name", QString::fromStdString(status.connection)}, {"live", status.liveReads}, {"matches", !status.programMismatch}};
 }
 
@@ -505,9 +570,12 @@ QJsonValue ScriptHost::program(const QJsonObject &r)
     const ProgramImage image = readImage(m_path.toStdString());
     const bool ram = std::all_of(image.segments.begin(), image.segments.end(), [](const Segment &s) { return s.address >= 0x20000000 && s.address < 0x40000000; });
     std::vector<FlashAlgorithm> algorithms;
+    std::optional<Chip> chosen;
     if (!ram) {
         if (const QString chip = r["chip"].toString(); !chip.isEmpty()) {
-            algorithms = flashAlgorithms(chipFor(chip, r["pack"].toString()));
+            chosen = chipFor(chip, r["pack"].toString());
+            if (!m_window)
+                algorithms = flashAlgorithms(*chosen);
         } else {
             // What was chosen in the window for this program.
             const QStringList known = QSettings().value(QStringLiteral("chips")).toMap().value(m_path).toStringList();
@@ -516,6 +584,17 @@ QJsonValue ScriptHost::program(const QJsonObject &r)
             else if (!m_server)
                 fail(QStringLiteral("say which chip this is, such as chip=\"MCXN947\""));
         }
+    }
+    if (m_window) {
+        m_window->program(chosen, r["stop_at_main"].toBool());
+        std::optional<ProgramResult> result;
+        while (!(result = m_window->programmed(m_gone)))
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        call([&](Memory &, RunControl &c) { c.catchFaults(m_faults); });
+        m_channels.reset();
+        m_filter.reset();
+        m_collected.clear();
+        return QJsonObject{{"bytes", qint64(result->bytes)}, {"sectors", qint64(result->sectors)}, {"written", qint64(result->written)}};
     }
     ProgramProgress progress;
     ProgramResult result;
@@ -677,6 +756,8 @@ QJsonValue ScriptHost::takeText(const QJsonObject &r)
         m_filter.reset();
         m_collected.clear();
         m_text = true;
+        if (m_window)
+            m_window->takeText(true);
     }
     const auto end = Clock::now() + std::chrono::duration<double>(r["timeout"].toDouble());
     for (;;) {
@@ -700,6 +781,7 @@ void ScriptHost::takeRtt()
     if (!m_text || !m_open)
         return;
     const uint32_t control = elf().rttAddress;
+    Bytes taken;
     call([&](Memory &m, RunControl &) {
         try {
             if (!m_channels)
@@ -708,7 +790,8 @@ void ScriptHost::takeRtt()
                 m_channels.reset(); // the firmware may not be that far yet
                 return;
             }
-            const auto part = m_filter.feed(rttTake(m, m_channels->up[size_t(m_channel)]));
+            taken = rttTake(m, m_channels->up[size_t(m_channel)]);
+            const auto part = m_filter.feed(taken);
             m_collected.append(part.text.begin(), part.text.end());
             if (m_collected.size() > kMostText)
                 m_collected.erase(0, m_collected.size() - kMostText);
@@ -717,7 +800,11 @@ void ScriptHost::takeRtt()
             m_filter.reset();
         }
     });
+    if (m_window && !taken.empty())
+        m_window->showText(m_channel, taken);
 }
+
+void ScriptHost::sample(const std::vector<Variable> &variables) { m_window ? m_window->sample(variables) : m_sampler.setVariables(variables); }
 
 void ScriptHost::startRecording(const QJsonObject &r)
 {
@@ -756,8 +843,9 @@ void ScriptHost::startRecording(const QJsonObject &r)
     const auto status = m_sampler.status();
     rec.dropped = status.dropped;
     rec.restarts = status.restarts;
-    (void)m_sampler.poll(); // what is left of the last one
-    m_sampler.setVariables(rec.inputs);
+    if (!m_window)
+        (void)m_sampler.poll(); // what is left of the last one
+    sample(rec.inputs);
     m_recording = std::move(rec);
     // Only then does the script start to count the seconds: right after connecting, the sampler
     // first measures the core's clock.
@@ -766,7 +854,7 @@ void ScriptHost::startRecording(const QJsonObject &r)
         const auto s = m_sampler.status();
         if (s.state != State::Running || Clock::now() > end) {
             m_recording.reset();
-            m_sampler.setVariables({});
+            sample({});
             fail(QStringLiteral("no samples are coming"));
         }
         wait(2);
@@ -775,10 +863,25 @@ void ScriptHost::startRecording(const QJsonObject &r)
 
 void ScriptHost::takeSamples()
 {
-    for (auto &b : m_sampler.poll()) {
-        if (!m_recording || *b.variables != m_recording->inputs)
+    for (auto &b : m_window ? m_window->samples() : m_sampler.poll()) {
+        if (!m_recording)
             continue;
         Recording &rec = *m_recording;
+        if (*b.variables != rec.inputs) { // the window samples what it plots as well
+            std::vector<size_t> from{0};
+            for (const auto &v : rec.inputs)
+                if (const auto it = std::find(b.variables->begin(), b.variables->end(), v); it != b.variables->end())
+                    from.push_back(1 + size_t(it - b.variables->begin()));
+            if (from.size() != rec.inputs.size() + 1)
+                continue;
+            std::vector<double> rows;
+            const size_t all = b.variables->size() + 1;
+            rows.reserve(b.rows.size() / all * from.size());
+            for (size_t i = 0; i + all <= b.rows.size(); i += all)
+                for (const size_t c : from)
+                    rows.push_back(b.rows[i + c]);
+            b.rows = std::move(rows);
+        }
         auto variables = rec.inputs;
         addResults(rec.expressions, variables, b.rows);
         const size_t width = variables.size() + 1, rows = b.rows.size() / width;
@@ -805,7 +908,7 @@ QJsonValue ScriptHost::stopRecording()
 {
     if (!m_recording)
         fail(QStringLiteral("nothing is being recorded"));
-    m_sampler.setVariables({});
+    sample({});
     takeSamples();
     const Recording rec = std::move(*m_recording);
     m_recording.reset();

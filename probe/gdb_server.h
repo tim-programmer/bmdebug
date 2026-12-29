@@ -19,6 +19,9 @@ public:
     GdbServer(const GdbServer &) = delete;
     GdbServer &operator=(const GdbServer &) = delete;
 
+    // When this ends, a halted core stays halted instead of running on.
+    void leaveHalted() { m_leaveHalted = true; }
+
     uint16_t port() const { return m_port; }
     bool connected() const { return m_connected; }
 
@@ -28,7 +31,7 @@ private:
     LiveSampler &m_sampler;
     TcpSocket m_listener;
     uint16_t m_port = 0;
-    std::atomic<bool> m_stop = false, m_connected = false;
+    std::atomic<bool> m_stop = false, m_connected = false, m_leaveHalted = false;
     std::thread m_thread;
 };
 

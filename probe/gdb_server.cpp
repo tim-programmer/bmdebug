@@ -91,10 +91,10 @@ class Session {
 public:
     Session(LiveSampler &sampler, TcpSocket &socket) : m_sampler(sampler), m_socket(socket) { }
 
-    void run(const std::atomic<bool> &stop);
+    void run(const std::atomic<bool> &stop, const std::atomic<bool> &leaveHalted);
 
 private:
-    void loop(const std::atomic<bool> &stop);
+    void loop(const std::atomic<bool> &stop, const std::atomic<bool> &leaveHalted);
     enum class Input { Packet, Break, Nothing, Closed };
     Input receive(std::string &packet, int timeoutMs);
     void send(const std::string &payload);
@@ -382,7 +382,7 @@ std::string Session::handle(std::string_view p)
     }
 }
 
-void Session::run(const std::atomic<bool> &stop)
+void Session::run(const std::atomic<bool> &stop, const std::atomic<bool> &leaveHalted)
 {
     // GDB 17.2 crashes if the connection closes while the core runs, so tell it that the
     // program has ended.
@@ -394,7 +394,7 @@ void Session::run(const std::atomic<bool> &stop)
         }
     };
     try {
-        loop(stop);
+        loop(stop, leaveHalted);
     } catch (const std::exception &) {
         goodbye();
         throw;
@@ -402,7 +402,7 @@ void Session::run(const std::atomic<bool> &stop)
     goodbye();
 }
 
-void Session::loop(const std::atomic<bool> &stop)
+void Session::loop(const std::atomic<bool> &stop, const std::atomic<bool> &leaveHalted)
 {
     // GDB expects a halted target from the start.
     core([&](Memory &, RunControl &c) {
@@ -447,6 +447,10 @@ void Session::loop(const std::atomic<bool> &stop)
             }
         }
     }
+    if (stop && leaveHalted && !m_done && !m_running) { // GDB takes its breakpoints out whenever the core stops
+        core([](Memory &, RunControl &c) { c.catchFaults(false); });
+        return;
+    }
     if (!m_done || m_running) // closed without detaching
         core([](Memory &, RunControl &c) { c.detach(); });
 }
@@ -478,7 +482,7 @@ void GdbServer::run()
             continue;
         m_connected = true;
         try {
-            Session(m_sampler, client).run(m_stop);
+            Session(m_sampler, client).run(m_stop, m_leaveHalted);
         } catch (const std::exception &) { // no target, or GDB vanished
             try {
                 m_sampler.call([](Memory &, RunControl &c) { c.detach(); });

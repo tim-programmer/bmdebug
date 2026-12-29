@@ -1,4 +1,4 @@
-"""python/bmdebug.py and bmdebug-cli against an imitation target: script_test.py SCRIPT_TARGET.
+"""python/bmdebug.py and bmdebug-cli against an imitation target: script_test.py SCRIPT_TARGET SCRIPT_WINDOW.
 With real hardware: script_board_test.py."""
 import math
 import os
@@ -6,6 +6,7 @@ import pathlib
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 
@@ -15,6 +16,7 @@ import bmdebug  # noqa: E402
 
 ELF = ROOT / "tests/data/kernel.elf"
 TARGET = sys.argv.pop(1)
+WINDOW = sys.argv.pop(1)
 TICKS = 0x200005E0  # xTickCount
 
 
@@ -179,6 +181,156 @@ class Scripts(unittest.TestCase):
         time.sleep(1)
         self.assertEqual(self.finish(), ["running"])
 
+
+
+class InWindow(Scripts):
+    """The same through a window that is open."""
+
+    def setUp(self):
+        super().setUp()
+        self.folder = tempfile.TemporaryDirectory()
+        name = f"bmdebug-test-{os.getpid()}"
+        os.environ["BMDEBUG_SOCKET"] = rf"\\.\pipe\{name}" if os.name == "nt" else os.path.join(self.folder.name, name)
+        self.start(ELF)
+
+    def start(self, elf, server=None):
+        self.window = subprocess.Popen([WINDOW, str(elf), server or self.server], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        self.assertEqual(self.window.stdout.readline().strip(), "ready")
+
+    def tell(self, line):
+        """Asks the program with the window, not through the socket."""
+        self.window.stdin.write(line + "\n")
+        self.window.stdin.flush()
+        return self.window.stdout.readline().strip()
+
+    def ends(self):
+        for _ in range(100):
+            if self.tell("script") == "no":
+                return
+            time.sleep(0.05)
+        self.fail("the script has not ended")
+
+    def leave(self):
+        if self.window.poll() is None:
+            self.window.communicate(timeout=20)
+        self.assertEqual(self.window.returncode, 0)
+
+    def finish(self):
+        self.leave()
+        return super().finish()
+
+    def tearDown(self):
+        self.leave()
+        super().tearDown()
+        self.folder.cleanup()
+        os.environ.pop("BMDEBUG_SOCKET", None)
+
+    def connect(self):
+        return bmdebug.window()
+
+    def test_memory(self):  # there is always an ELF
+        with self.connect() as t:
+            t.write(0x20000101, b"abcdefg")
+            self.assertEqual(t.read(0x20000100, 9), b"\0abcdefg\0")
+            with self.assertRaises(bmdebug.Error):
+                t.read(0x30000000, 4)
+
+    def test_rebuilt(self):
+        elf = pathlib.Path(self.folder.name) / "app.elf"
+        elf.write_bytes(ELF.read_bytes())
+        with bmdebug.window(elf) as t:
+            self.assertEqual(self.tell("elf"), "app.elf")
+            elf.write_bytes(ELF.read_bytes().replace(b"xTickCount\0", b"uTickCount\0"))
+            os.utime(elf, (time.time() + 10,) * 2)
+            t.program()
+            self.assertGreaterEqual(t["uTickCount"], 0)
+            self.assertTrue(t.matches)
+        with self.assertRaisesRegex(bmdebug.Error, "cannot open"):
+            bmdebug.window(pathlib.Path(self.folder.name) / "gone.elf")
+
+    def test_no_connection(self):
+        self.leave()
+        with self.assertRaisesRegex(bmdebug.ConnectionLost, "Allow scripts"):
+            self.connect()
+        self.start(ELF, "localhost:1")
+        with self.assertRaises(bmdebug.ConnectionLost):
+            self.connect()
+        self.leave()
+        self.start(ELF)
+        t = self.connect()
+        self.target.kill()
+        self.target.communicate()
+        with self.assertRaises(bmdebug.ConnectionLost):
+            for _ in range(200):
+                t["xTickCount"]
+        t.close()
+        t.close()
+        with self.assertRaisesRegex(bmdebug.ConnectionLost, "closed"):
+            t["xTickCount"]
+
+    def test_killed(self):
+        script = f"import sys; sys.path.insert(0, {str(ROOT / 'python')!r}); import bmdebug, time; " \
+                 "t = bmdebug.window(); t.breakpoint('use'); t.halt(); print(t.state(), flush=True); time.sleep(60)"
+        p = subprocess.Popen([sys.executable, "-c", script], stdout=subprocess.PIPE)
+        self.assertTrue(p.stdout.readline().startswith(b"halted"))
+        self.assertEqual(self.tell("script"), "yes")
+        p.kill()
+        p.communicate()
+        self.ends()
+        self.assertEqual(self.tell("state"), "running halted")  # to look at
+        with self.connect() as t:  # and the next one can go on
+            t.resume()
+            t.wait_until("xTickCount > 0")
+        self.assertEqual(self.tell("state"), "running running")
+
+    def test_window(self):
+        self.assertEqual(self.tell("plotted"), "")
+        with self.connect() as t:
+            self.assertEqual(self.tell("script"), "yes")
+            t.plot("xTickCount", "xTickCount * 2")
+            self.assertEqual(self.tell("plotted"), "xTickCount|xTickCount * 2")
+            with self.assertRaisesRegex(bmdebug.Error, "nothing"):
+                t.plot("nothing")
+            with self.assertRaises(bmdebug.Error):
+                t.plot("tcb")
+            r = t.record(["uxCurrentNumberOfTasks", "xTickCount"], 0.3)  # one that is plotted, and one that is not
+            self.assertGreater(len(r), 20)
+            self.assertEqual(sorted(r["xTickCount"]), list(r["xTickCount"]))
+            self.assertGreater(r["xTickCount"][-1], r["xTickCount"][0])
+            self.assertEqual(self.tell("plotted"), "xTickCount|xTickCount * 2")
+            self.assertGreater(int(self.tell("samples")), 20)
+            t.unplot("xTickCount * 2")
+            self.assertEqual(self.tell("plotted"), "xTickCount")
+            with self.assertRaisesRegex(bmdebug.Error, "another script"):
+                self.connect()
+            t["xSchedulerRunning"] = 1
+        self.ends()
+        self.assertEqual(self.tell("state"), "running running")
+        with self.connect() as t:
+            self.assertEqual(self.tell("forbid"), "off")
+            with self.assertRaises(bmdebug.ConnectionLost):
+                for _ in range(1000):
+                    t["xTickCount"]
+        with self.assertRaisesRegex(bmdebug.ConnectionLost, "Allow scripts"):
+            self.connect()
+
+    def test_window_closes(self):
+        """While a script waits for something."""
+        with self.connect() as t:
+            closing = threading.Timer(0.5, self.window.stdin.close)
+            closing.start()
+            start = time.monotonic()
+            with self.assertRaises(bmdebug.ConnectionLost):
+                t.wait_until("xSchedulerRunning == 5", timeout=20)
+            self.assertLess(time.monotonic() - start, 10)
+        self.window.wait(20)
+        self.window.stdout.close()
+
+    def test_one_window(self):
+        second = subprocess.run([WINDOW, str(ELF), self.server], input="", capture_output=True, text=True, timeout=20)
+        self.assertIn("another window", second.stdout)
+        with self.connect() as t:  # and the first one still works
+            self.assertGreaterEqual(t["xTickCount"], 0)
 
 if __name__ == "__main__":
     unittest.main()
