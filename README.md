@@ -14,12 +14,18 @@
 Needs CMake, a C++20 compiler, Qt 6, libusb, zlib and libdwarf (0.12 or later). Colours in the
 source view also need KDE's KSyntaxHighlighting, and are left out if it is missing.
 
+    cmake --preset release && cmake --build --preset release
+    build/release/bmdebug
+
+That builds only the window. The preset `default` also builds the tests and the other programs, into `build`, and is
+what the rest of this page uses:
+
     cmake --preset default && cmake --build --preset default
     poc/.venv/bin/python poc/host/livepoll.py --seconds 1   # loads and starts the program
     build/bmdebug poc/firmware/build/poc.elf
 
-The presets `debug` and `asan` (with sanitizers) build into `build/debug` and `build/asan`. They need Ninja and
-CMake 3.21; older ones can still use `cmake -S . -B build`.
+The presets `debug` and `asan` (with sanitizers) build into `build/debug` and `build/asan`. Presets need Ninja and
+CMake 3.21; older ones can still use `cmake -S . -B build`, with `-DBUILD_TESTING=OFF` to leave out the tests.
 
 ### Windows
 

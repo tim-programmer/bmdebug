@@ -10,6 +10,13 @@
       "cacheVariables": { "CMAKE_BUILD_TYPE": "RelWithDebInfo" }
     },
     {
+      "name": "release",
+      "displayName": "Only the program, without the tests",
+      "inherits": "default",
+      "binaryDir": "${sourceDir}/build/release",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release", "BUILD_TESTING": "OFF" }
+    },
+    {
       "name": "debug",
       "displayName": "For stepping through the app itself",
       "inherits": "default",
@@ -37,6 +44,7 @@
   ],
   "buildPresets": [
     { "name": "default", "configurePreset": "default" },
+    { "name": "release", "configurePreset": "release", "targets": ["bmdebug"] },
     { "name": "debug", "configurePreset": "debug" },
     { "name": "asan", "configurePreset": "asan" },
     { "name": "windows", "configurePreset": "windows" }

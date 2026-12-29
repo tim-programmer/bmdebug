@@ -35,7 +35,7 @@ endif()
 add_executable(sampler tools/sampler.cpp)
 target_link_libraries(sampler PRIVATE probe)
 
-find_package(Qt6 REQUIRED COMPONENTS Network Widgets Test)
+find_package(Qt6 REQUIRED COMPONENTS Network Widgets)
 qt_standard_project_setup()
 find_package(ZLIB REQUIRED) # CMSIS packs are zip files
 # What scripts need too, without a window.
@@ -73,6 +73,11 @@ add_executable(bmdebug app/main.cpp)
 set_target_properties(bmdebug PROPERTIES WIN32_EXECUTABLE ON) # no console
 target_link_libraries(bmdebug PRIVATE gui)
 
+option(BUILD_TESTING "Build the tests" ON)
+if(NOT BUILD_TESTING)
+    return()
+endif()
+find_package(Qt6 REQUIRED COMPONENTS Test)
 enable_testing()
 add_executable(unit_test tests/unit_test.cpp)
 target_link_libraries(unit_test PRIVATE gui Qt6::Test)
