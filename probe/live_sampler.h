@@ -59,6 +59,7 @@ public:
         std::string streamError;
         double streamHz = 0, streamNominalHz = 0; // measured, and as the firmware says (or 0)
         uint64_t streamLost = 0;                  // frames; an estimate for RTT
+        uint64_t streamBytes = 0;                 // received since start()
         bool streamOverrun = false;               // see StreamReader::overrun()
 
         enum class Events { Off, Waiting, Silent, Running, Failed } events = Events::Off; // Silent: asked, but no answer

@@ -1,6 +1,7 @@
 #pragma once
 #include "app/packs.h"
 #include "app/register_panel.h"
+#include "app/traffic_panel.h"
 #include "probe/rtt.h"
 #include "app/profile.h"
 #include "probe/core_file.h"
@@ -20,6 +21,7 @@
 #include <QElapsedTimer>
 #include <QMainWindow>
 #include <QTimer>
+#include <array>
 #include <deque>
 #include <map>
 #include <set>
@@ -134,6 +136,7 @@ public:
     CpuPanel *cpu() const { return m_cpu; }
     TerminalPanel *terminal() const { return m_terminal; }
     ProfilePanel *profile() const { return m_profilePanel; }
+    TrafficPanel *traffic() const { return m_traffic; }
     void showMemory(const QString &expression); // opens the panel
     probe::LiveSampler &sampler() { return m_sampler; }
     TaskPanel *tasks() const { return m_tasks; }
@@ -170,6 +173,17 @@ private:
     void updateTimeline(); // starts or ends sampling the running task
     void updateLoad();
     void updateProfile();
+    // What is read from the target, by what it is for.
+    TrafficPanel *m_traffic;
+    QDockWidget *m_trafficDock;
+    std::array<uint64_t, TrafficPanel::Uses> m_read{}, m_readBefore{}; // bytes, of what is not sampled
+    std::array<uint32_t, TrafficPanel::Uses> m_asked{};                // the same in the round under way
+    std::array<uint32_t, TrafficPanel::Uses> m_perSample{};            // bytes
+    uint64_t m_eventBytes = 0, m_streamBytes = 0;                      // as last seen
+    QElapsedTimer m_trafficTimer;
+    bool reads(TrafficPanel::Use use) const; // whether it is switched on
+    void updateTraffic(const probe::LiveSampler::Status &status);
+    void trafficSwitched();
     CodePlace placeOf(uint32_t address) const; // in any of the programs
     void showTask(const probe::RtosTask &task); // its call stack
     void readLimits(const probe::LiveSampler::Status &status);

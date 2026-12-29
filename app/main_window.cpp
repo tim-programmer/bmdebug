@@ -272,6 +272,9 @@ MainWindow::MainWindow()
         m_debugger->source()->open(file, line);
     });
     connect(m_profilePanel, &ProfilePanel::codeRequested, m_cpu, &CpuPanel::codeRequested);
+    m_traffic = new TrafficPanel;
+    m_trafficDock = addPanel(tr("Bandwidth"), "bandwidth", m_traffic, Qt::RightDockWidgetArea);
+    connect(m_traffic, &TrafficPanel::switched, this, &MainWindow::trafficSwitched);
     m_log = new LogPanel;
     m_logDock = addPanel(tr("Log"), "log", m_log, Qt::BottomDockWidgetArea);
     connect(statusBar(), &QStatusBar::messageChanged, m_log, [this](const QString &text) {
@@ -655,6 +658,14 @@ MainWindow::MainWindow()
         if (on)
             m_logDock->raise();
     });
+    auto *traffic = m_trafficDock->toggleViewAction();
+    traffic->setShortcut(Qt::ALT | Qt::Key_8);
+    traffic->setToolTip(tr("What is read from the target, how much that is, and switches for it (Alt+8)"));
+    addAction(traffic);
+    connect(traffic, &QAction::triggered, this, [this](bool on) {
+        if (on)
+            m_trafficDock->raise();
+    });
     auto *logButton = new QToolButton;
     logButton->setDefaultAction(log);
     logButton->setAutoRaise(true);
@@ -955,7 +966,7 @@ void MainWindow::plotExpression()
 void MainWindow::updateTimeline()
 {
     std::vector<probe::Variable> wanted;
-    if (m_rtos && !m_tasksDock->isHidden() && m_tasks->timeline())
+    if (m_rtos && !m_tasksDock->isHidden() && m_tasks->timeline() && reads(TrafficPanel::Timeline))
         if (const auto current = m_rtos->current())
             wanted = {*current};
     if (wanted == m_taskHistory.variables())
@@ -1024,6 +1035,66 @@ void MainWindow::updateProfile()
     m_profilePanel->show(m_profilePanel->onlyPlot() ? m_profile.between(m_codeHistory, end - m_plot->span(), end) : m_profile.all());
 }
 
+bool MainWindow::reads(TrafficPanel::Use use) const
+{
+    return m_traffic->on(use) || m_sampler.status().recorded; // a snapshot costs nothing
+}
+
+void MainWindow::trafficSwitched()
+{
+    updateTimeline();
+    applySelection();
+    streamChosen();
+    updateEvents();
+    m_sampler.watcher().clear(); // rather than wait for what is no longer wanted
+    m_valueTimer.invalidate();
+}
+
+void MainWindow::updateTraffic(const probe::LiveSampler::Status &status)
+{
+    using T = TrafficPanel;
+    constexpr int kEveryMs = 1000;
+    if (status.state != State::Running || status.recorded || !status.liveReads) {
+        m_trafficTimer.invalidate();
+        m_traffic->clear();
+        return;
+    }
+    const auto more = [](uint64_t now, uint64_t &before) { // it can have started over
+        const uint64_t from = std::exchange(before, now);
+        return now >= from ? now - from : now;
+    };
+    m_read[T::Events] += more(status.eventBytes, m_eventBytes);
+    m_read[T::Stream] += more(status.streamBytes, m_streamBytes);
+    if (!m_trafficTimer.isValid()) {
+        m_readBefore = m_read;
+        m_trafficTimer.start();
+        return;
+    }
+    if (m_trafficTimer.elapsed() < kEveryMs)
+        return;
+    const double seconds = double(m_trafficTimer.restart()) / 1000;
+    std::array<double, T::Uses> rates;
+    const bool halted = status.core == probe::RunControl::State::Halted;
+    const double samples = halted ? 0 : m_rate;
+    for (size_t i = 0; i < rates.size(); i++)
+        rates[i] = double(m_read[i] - m_readBefore[i]) / seconds + samples * m_perSample[i];
+    if (status.coreHz > 0) // the cycle counter
+        rates[T::Other] += samples * 4;
+    m_readBefore = m_read;
+    std::array<bool, T::Uses> wanted{};
+    for (const auto use : {T::Plot, T::Timeline, T::Profile, T::Script})
+        wanted[use] = m_perSample[use] > 0;
+    wanted[T::Stream] = m_stream->currentIndex() > 0;
+    wanted[T::Events] = !m_eventDock->isHidden();
+    wanted[T::Values] = m_variables->isVisible() || m_watch->isVisible();
+    wanted[T::Tasks] = m_rtos && m_tasks->isVisible();
+    wanted[T::Registers] = m_registers->isVisible();
+    wanted[T::Memory] = m_memory->isVisible();
+    wanted[T::Terminal] = !m_terminalDock->isHidden();
+    wanted[T::Other] = true;
+    m_traffic->show(rates, wanted, samples);
+}
+
 void MainWindow::updateLoad()
 {
     if (m_taskHistory.variables().empty() || (m_loadTimer.isValid() && m_loadTimer.elapsed() < 250))
@@ -1086,19 +1157,26 @@ void MainWindow::applySelection()
     }
     updateLanes();
     std::vector<probe::Variable> sampled;
-    const auto add = [&sampled](const std::vector<probe::Variable> &all) {
+    std::set<uint32_t> words; // of the target, as each is only read once
+    m_perSample = {};
+    const auto add = [&](TrafficPanel::Use use, const std::vector<probe::Variable> &all) {
+        if (!reads(use))
+            return;
         for (const auto &v : all)
-            if (v.type != probe::Type::F64 && std::find(sampled.begin(), sampled.end(), v) == sampled.end())
+            if (v.type != probe::Type::F64 && std::find(sampled.begin(), sampled.end(), v) == sampled.end()) {
                 sampled.push_back(v);
+                if (words.insert(v.address & ~3u).second)
+                    m_perSample[use] += 4;
+            }
     };
-    add(m_selected);
+    add(TrafficPanel::Plot, m_selected);
     for (const auto &e : m_expressions)
-        add(e.inputs());
-    for (const auto *extra : {&m_taskHistory, &m_codeHistory})
-        add(extra->variables());
-    add(m_scriptVariables);
+        add(TrafficPanel::Plot, e.inputs());
+    add(TrafficPanel::Timeline, m_taskHistory.variables());
+    add(TrafficPanel::Profile, m_codeHistory.variables());
+    add(TrafficPanel::Script, m_scriptVariables);
     if (!sampled.empty() && !m_others.empty()) // tells with each sample which program it is from
-        sampled.push_back(kVectors);
+        add(TrafficPanel::Other, {kVectors});
     m_sampler.setVariables(sampled);
     showStatus(m_sampler.status());
     showMarks();
@@ -1145,7 +1223,7 @@ void MainWindow::streamChosen()
     m_streamFormatAction->setVisible(source && source->kind == probe::StreamSource::Kind::Rtt);
     if (!source)
         setStreamChannels({});
-    m_sampler.setStream(std::move(source));
+    m_sampler.setStream(reads(TrafficPanel::Stream) ? std::move(source) : std::nullopt);
     showStatus(m_sampler.status());
 }
 
@@ -1251,14 +1329,14 @@ void MainWindow::updateValues(const probe::LiveSampler::Status &status)
     const bool live = status.state == State::Running &&
                       (status.liveReads || status.core == probe::RunControl::State::Halted);
     for (auto *panel : {m_variables, m_watch})
-        panel->setLive(live);
+        panel->setLive(live && reads(TrafficPanel::Values));
     // In a bootloader, the RAM of the kernel's tasks may hold anything.
     const bool elsewhere = !m_running.isEmpty() && m_running != m_elfPath;
-    m_tasks->setLive(live && !elsewhere);
-    m_registers->setLive(live);
+    m_tasks->setLive(live && !elsewhere && reads(TrafficPanel::Tasks));
+    m_registers->setLive(live && reads(TrafficPanel::Registers));
     if (live)
         m_registers->model()->setRecorded(status.recorded);
-    m_memory->view()->setLive(live);
+    m_memory->view()->setLive(live && reads(TrafficPanel::Memory));
     if (!live) {
         m_fault.clear();
         m_smallReads.clear();
@@ -1271,6 +1349,8 @@ void MainWindow::updateValues(const probe::LiveSampler::Status &status)
     }
     auto &watcher = m_sampler.watcher();
     if (const auto snapshot = watcher.take()) {
+        for (size_t i = 0; i < m_asked.size(); i++)
+            m_read[i] += std::exchange(m_asked[i], 0);
         for (auto *panel : {m_variables, m_watch})
             panel->showValues(*snapshot);
         m_registers->showValues(*snapshot);
@@ -1300,24 +1380,36 @@ void MainWindow::updateValues(const probe::LiveSampler::Status &status)
     updateRegisters();
     finishRtt();
     // Tasks are found by way of others, over a few rounds.
-    const bool showTasks = m_rtos && m_tasks->isVisible() && !elsewhere;
+    const bool showTasks = m_rtos && m_tasks->isVisible() && !elsewhere && reads(TrafficPanel::Tasks);
     const bool searching = showTasks && m_rtos->started() && !m_rtos->complete();
     if (watcher.busy() || (m_valueTimer.isValid() && m_valueTimer.elapsed() < (searching || m_rttBusy ? kEveryMs / 4 : kEveryMs)))
         return;
     std::vector<uint32_t> words;
-    for (auto *panel : {m_variables, m_watch})
-        panel->addWords(words);
-    m_registers->addWords(words);
-    m_memory->view()->addWords(words);
-    addRttWords(words);
-    probe::addFaultWords(words);
-    words.push_back(kDhcsr);
-    if (!m_others.empty())
-        words.insert(words.end(), {kVtor, kPcsr});
+    m_asked = {};
+    const auto add = [&](TrafficPanel::Use use, const auto &f) {
+        if (!reads(use))
+            return;
+        const size_t before = words.size();
+        f();
+        m_asked[use] += uint32_t(4 * (words.size() - before));
+    };
+    add(TrafficPanel::Values, [&] {
+        for (auto *panel : {m_variables, m_watch})
+            panel->addWords(words);
+    });
+    add(TrafficPanel::Registers, [&] { m_registers->addWords(words); });
+    add(TrafficPanel::Memory, [&] { m_memory->view()->addWords(words); });
+    add(TrafficPanel::Terminal, [&] { addRttWords(words); });
+    add(TrafficPanel::Other, [&] {
+        probe::addFaultWords(words);
+        words.push_back(kDhcsr);
+        if (!m_others.empty())
+            words.insert(words.end(), {kVtor, kPcsr});
+    });
     // Tasks take many more words, so ask for them less often.
     m_tasksAsked = showTasks && (searching || !m_tasksTimer.isValid() || m_tasksTimer.elapsed() >= kTasksEveryMs);
     if (m_tasksAsked) {
-        m_rtos->addWords(words);
+        add(TrafficPanel::Tasks, [&] { m_rtos->addWords(words); });
         m_tasksTimer.start();
     }
     watcher.request(std::move(words));
@@ -1341,7 +1433,7 @@ void MainWindow::updateEvents()
     const auto last = program.find("_SYSVIEW_Globals.LastTxTimeStamp"), dropped = program.find("_SYSVIEW_Globals.DropCount");
     const auto status = m_sampler.status();
     const bool on = !m_eventDock->isHidden(), possible = last && program.rttAddress;
-    m_sampler.setEvents(on && possible ? std::optional(probe::EventSource{program.rttAddress, last->address, dropped ? dropped->address : 0}) : std::nullopt);
+    m_sampler.setEvents(on && possible && reads(TrafficPanel::Events) ? std::optional(probe::EventSource{program.rttAddress, last->address, dropped ? dropped->address : 0}) : std::nullopt);
     const auto events = m_sampler.pollEvents();
     if (on)
         m_eventLog.add(events);
@@ -1359,6 +1451,7 @@ void MainWindow::updateEvents()
         : m_recording || status.recorded ? tr("This snapshot was saved without events.")
         : status.state != State::Running ? (m_eventLog.events() ? tr("%L1 events").arg(m_eventLog.events()) : tr("Not connected."))
         : !status.liveReads ? tr("This connection cannot read while the core runs, which events need.")
+        : !reads(TrafficPanel::Events) ? tr("Switched off in Bandwidth.")
         : status.events == S::Failed ? tr("No events: %1").arg(QString::fromStdString(status.eventsError))
         : status.events == S::Waiting ? tr("The firmware has not set up SystemView so far.")
         : status.events == S::Silent ? tr("Asked the firmware to start, but it has not recorded anything yet.")
@@ -1423,6 +1516,11 @@ void MainWindow::checkRtt(const probe::Snapshot &snapshot)
     const uint32_t at = rttAddress();
     if (m_terminalDock->isHidden() || !at || m_rttRead)
         return;
+    if (!reads(TrafficPanel::Terminal)) {
+        m_terminal->setNote(tr("Switched off in Bandwidth."));
+        m_rttBusy = false;
+        return;
+    }
     const auto word = [&](uint32_t address) -> std::optional<uint32_t> {
         uint8_t b[4];
         if (snapshot.read(address, 4, b) != probe::Snapshot::Result::Ok)
@@ -1512,6 +1610,7 @@ void MainWindow::finishRtt()
         m_rtt = std::move(read->channels);
         m_terminal->setChannels(&*m_rtt);
     }
+    m_read[TrafficPanel::Terminal] += read->data.size();
     if (!read->data.empty())
         m_terminal->append(read->data, m_rttTime);
     m_rttOut.remove(0, qsizetype(read->sent));
@@ -2035,6 +2134,7 @@ void MainWindow::tick()
     updateLoad();
     updateProfile();
     updateEvents();
+    updateTraffic(status);
     readLimits(status);
     showStatus(programming && !m_programming ? m_sampler.status() : status); // or it still has the old program's mismatch
 }
@@ -2217,13 +2317,14 @@ void MainWindow::updateRegisters()
     while (!m_smallReads.empty() && m_smallReads.front().second.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
         const auto [read, done] = std::move(m_smallReads.front());
         m_smallReads.pop_front();
+        m_read[TrafficPanel::Registers] += 4 * read->values.size();
         for (size_t i = 0; i < read->values.size(); i++)
             m_registers->model()->setValue(read->all[i].first, read->values[i]);
     }
     if (!m_smallReads.empty() || (m_smallTimer.isValid() && m_smallTimer.elapsed() < kEveryMs))
         return;
     m_smallTimer.start();
-    if (auto all = m_registers->small(); !all.empty())
+    if (auto all = m_registers->small(); !all.empty() && reads(TrafficPanel::Registers))
         readRegisters(std::move(all));
 }
 

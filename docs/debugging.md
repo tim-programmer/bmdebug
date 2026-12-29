@@ -244,6 +244,22 @@ sample also reads where the core is (DWT_PCSR). Open a function to see the lines
 - It slows down sampling: with one variable plotted, from 17,800 to 11,900 samples a second. Closed, it costs nothing.
 - Time while the core is halted does not count.
 
+## Bandwidth
+
+*Bandwidth* (Alt+8, or in the *View* menu) lists what is being read from the target and how much that is. Untick
+something to stop reading it, and the rest gets more. Its panel can stay open, and shows its last values in grey.
+
+- **Plotted variables, Task timeline and Profile** are read with every sample, so these make the most difference. Each
+  costs 4 bytes per variable and sample, or nothing if another one reads the same word. With two variables plotted and
+  Profile open, switching Profile off took sampling from 10,600 to 15,200 samples a second.
+- The others are read a few times a second, or as the firmware produces the data, and only while their panel is open.
+- **Status and times** is mostly the clock that each sample reads, for its exact time.
+- The numbers are the data itself. Addresses, which the probe has to send as well, are not counted, and neither is what the
+  source debugger or a GDB asks for.
+- An item that is off shows what it last took. All of them are on again the next time the app starts.
+- Switching **Events** off also makes the firmware stop recording. With **Stream** off, the firmware may run out of room and
+  drop data.
+
 ## Breakpoints
 
 **Breakpoints** (Ctrl+B) works with or without the source view.

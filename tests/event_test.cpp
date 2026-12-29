@@ -203,6 +203,12 @@ int main(int argc, char **argv)
     QTest::qWait(1000);
     CHECK(log.stats().at(timerKey).count - after > 450);
 
+    std::puts("-- switched off, while the panel stays open");
+    w.traffic()->setOn(TrafficPanel::Events, false);
+    WAIT(w.status().events == LiveSampler::Status::Events::Off && recording() == 0 && panel.note()->text().contains("Bandwidth"));
+    w.traffic()->setOn(TrafficPanel::Events, true);
+    WAIT(w.status().events == LiveSampler::Status::Events::Running && recording() == 1 && w.traffic()->rate(TrafficPanel::Events) > 1000);
+
     std::puts("-- the firmware starts over");
     const auto notedBefore = log.stats().at(timerKey).count;
     CHECK(read("g_timer_count") > 2000);

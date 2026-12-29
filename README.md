@@ -165,6 +165,11 @@ The *Machine* menu has memory (also while running), disassembly and the CPU regi
 
 *Profile* shows which functions and lines take the time, for the whole recording or only the part in the plot.
 
+### Bandwidth
+
+*View > Bandwidth* (Alt+8) shows how many bytes a second the plots, the profile, the open panels and so on take, and
+can switch each of them off to leave more for the rest.
+
 ### Terminal
 
 *Terminal* shows text that the firmware prints through SEGGER RTT, and sends it what you type.

@@ -989,6 +989,7 @@ void LiveSampler::sampleWithStream(Memory &mem, RunControl &core, const Variable
             if (reader && reader->isOpen()) {
                 m_status.streamHz = reader->rate();
                 m_status.streamLost = reader->lost();
+                m_status.streamBytes += streamBytes;
                 m_status.streamOverrun = reader->overrun();
                 m_status.stream = reader->rate() > 0 ? Status::Stream::Running : Status::Stream::Measuring;
             } else if (vars->empty() && !eventful) { // nothing to do for now
