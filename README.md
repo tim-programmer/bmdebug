@@ -6,6 +6,7 @@
   sampler. No GUI dependency.
 - `target/bmd_stream.h`: header for firmware that streams data.
 - `tools/sampler.cpp`: command-line sampler that measures the library's speed.
+- `python/bmdebug.py`: for Python scripts that measure and test firmware, through `bmdebug-cli`. See `docs/scripting.md`.
 - `poc/`: the original Python proof of concept and the target firmware.
 
 ## Build and run

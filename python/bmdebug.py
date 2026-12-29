@@ -1,0 +1,449 @@
+"""Measure and test firmware from Python, through bmdebug. See docs/scripting.md.
+
+    import bmdebug
+
+    with bmdebug.connect("app.elf") as t:
+        t.program(chip="MCXN947")
+        t["motor.gains.kp"] = 1.5
+        r = t.record(["motor.speed"], seconds=2)
+        assert abs(r["motor.speed"][-1] - 100) < 2
+
+Needs Python 3.9 or later, and nothing else but the program bmdebug-cli.
+"""
+import array
+import base64
+import csv
+import json
+import math
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+import time
+
+__all__ = ["connect", "probes", "Target", "Recording", "State", "Error", "ConnectionLost", "Timeout", "Halted"]
+
+
+class Error(Exception):
+    """Something could not be done. The message says why."""
+
+
+class ConnectionLost(Error):
+    """There is no connection to the target, or no longer."""
+
+
+class Timeout(Error, TimeoutError):
+    """What was waited for did not happen in time."""
+
+
+class Halted(Error):
+    """The core stopped, for instance at a fault, while something else was waited for."""
+
+
+_KINDS = {"connection": ConnectionLost, "timeout": Timeout, "halted": Halted}
+
+
+def _helper():
+    name = "bmdebug-cli.exe" if os.name == "nt" else "bmdebug-cli"
+    chosen = os.environ.get("BMDEBUG_CLI")
+    if chosen:
+        return chosen
+    here = pathlib.Path(__file__).resolve().parent
+    for folder in (here, here.parent, here.parent / "build", here.parent / "build" / "windows"):
+        if (folder / name).is_file():
+            return str(folder / name)
+    found = shutil.which(name)
+    if found:
+        return found
+    raise Error(f"{name} was not found next to bmdebug.py, in the build folder or in PATH. "
+                "Set the environment variable BMDEBUG_CLI to where it is")
+
+
+def _decode(value):
+    """What JSON cannot say: infinities, NaN and very large numbers."""
+    if "$float" in value:
+        return float(value["$float"])
+    if "$int" in value:
+        return int(value["$int"])
+    return value
+
+
+def _encode(value):
+    if isinstance(value, dict):
+        return {str(k): _encode(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_encode(v) for v in value]
+    if value is None or isinstance(value, (bool, str)):
+        return value
+    if hasattr(value, "tolist"):  # numpy
+        return _encode(value.tolist())
+    if isinstance(value, float):
+        return value if math.isfinite(value) else {"$float": repr(value)}
+    if isinstance(value, int):
+        return value if abs(value) < 1 << 53 else {"$int": str(value)}
+    raise TypeError(f"cannot send a {type(value).__name__} to the target")
+
+
+class _Helper:
+    def __init__(self):
+        flags = {}
+        if os.name == "nt":
+            flags["creationflags"] = subprocess.CREATE_NO_WINDOW
+        else:
+            flags["start_new_session"] = True  # so Ctrl+C only reaches the script
+        try:
+            self._process = subprocess.Popen([_helper()], stdin=subprocess.PIPE, stdout=subprocess.PIPE, **flags)
+        except OSError as e:
+            raise Error(f"bmdebug-cli could not be started: {e}") from None
+        self._count = 0
+
+    def ask(self, what, **values):
+        if self._process is None:
+            raise ConnectionLost("the connection has been closed")
+        self._count += 1
+        request = {"id": self._count, "do": what, **{k: v for k, v in values.items() if v is not None}}
+        try:
+            self._process.stdin.write(json.dumps(request, allow_nan=False).encode() + b"\n")
+            self._process.stdin.flush()
+        except OSError:
+            pass  # the missing answer tells
+        while True:
+            line = self._process.stdout.readline()
+            if not line:
+                code = self._process.wait()
+                self._process = None
+                if code == 0xC0000135:  # what Windows says for a missing DLL
+                    raise Error("bmdebug-cli does not find its DLLs. Add MSYS2's folder with them to PATH, usually "
+                                r"C:\msys64\ucrt64\bin, or use the zip file made by tools/windows_zip.py")
+                raise ConnectionLost(f"bmdebug-cli has ended unexpectedly, with exit code {code}")
+            answer = json.loads(line, object_hook=_decode)
+            if answer.get("id") == self._count:  # not one that Ctrl+C kept from being read
+                break
+        if "error" in answer:
+            raise _KINDS.get(answer.get("kind"), Error)(answer["error"])
+        return answer.get("result")
+
+    def close(self):
+        process, self._process = self._process, None
+        if process is None:
+            return
+        try:
+            process.stdin.close()  # it then removes breakpoints and lets the core run
+        except OSError:
+            pass
+        try:
+            process.wait(10)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+        process.stdout.close()
+
+
+def probes(probe=None):
+    """The debug probes that are plugged in: a list of dictionaries with probe, serial, name and problem."""
+    helper = _Helper()
+    try:
+        return helper.ask("probes", probe=probe)
+    finally:
+        helper.close()
+
+
+def connect(elf=None, *, probe="cmsis-dap", serial=None, server=None, speed=None, pin_reset=False, catch_faults=True):
+    """Connects to a target without halting or resetting it.
+
+    elf           the program it runs, for the names. Without it only addresses work.
+    probe         "cmsis-dap" or "jlink"
+    serial        which probe, if there are several: see probes()
+    server        a GDB server to use instead of a probe, such as "localhost:2331"
+    speed         of SWD in Hz; 8 MHz if not given
+    pin_reset     hold the reset pin while connecting
+    catch_faults  halt when the program crashes, so that waiting for something fails with the reason
+    """
+    return Target(elf, probe=probe, serial=serial, server=server, speed=speed, pin_reset=pin_reset, catch_faults=catch_faults)
+
+
+class State:
+    """What the core is doing. Prints as a sentence.
+
+    state     "running", "sleeping", "halted" or "locked up"
+    reason    why it halted: "breakpoint", "watchpoint", "step", "request", "fault", "reset" or ""
+    fault     such as "division by zero", or ""
+    pc, function, file, line    where, while halted
+    restarts  how often it was reset since connecting, other than by us
+    """
+
+    def __init__(self, values):
+        self.state = values["state"]
+        self.reason = values.get("reason", "")
+        self.fault = values.get("fault", "")
+        self.pc = values.get("pc")
+        self.function = values.get("function", "")
+        self.file = values.get("file", "")
+        self.line = values.get("line", 0)
+        self.restarts = values.get("restarts", 0)
+        self._text = values["text"]
+
+    @property
+    def halted(self):
+        return self.state in ("halted", "locked up")
+
+    def __str__(self):
+        return self._text
+
+    def __repr__(self):
+        return f"<State: {self._text}>"
+
+
+class Recording:
+    """Samples of some variables. r["name"] are the values and r.time the seconds from the start,
+    both as arrays of float, which numpy and matplotlib take as they are."""
+
+    def __init__(self, names):
+        self.names = list(names)
+        self.time = array.array("d")
+        self.lost = 0       # samples that were taken but not kept
+        self.restarts = 0   # resets of the target during the recording
+        self._columns = {n: array.array("d") for n in self.names}
+
+    def _fill(self, result):
+        columns = []
+        for text in result["columns"]:
+            column = array.array("d")
+            column.frombytes(base64.b64decode(text))
+            if sys.byteorder == "big":
+                column.byteswap()
+            columns.append(column)
+        self.time = columns[0]
+        if self.time:
+            start = self.time[0]
+            self.time = array.array("d", (t - start for t in self.time))
+        self._columns = dict(zip(self.names, columns[1:]))
+        self.lost = result["lost"]
+        self.restarts = result["restarts"]
+
+    def __getitem__(self, name):
+        return self._columns[name]
+
+    def __contains__(self, name):
+        return name in self._columns
+
+    def __iter__(self):
+        return iter(self.names)
+
+    def __len__(self):
+        return len(self.time)
+
+    @property
+    def rate(self):
+        """Samples per second, on average."""
+        return (len(self.time) - 1) / self.time[-1] if len(self.time) > 1 and self.time[-1] > 0 else 0.0
+
+    def save_csv(self, path):
+        def text(v):
+            return "" if math.isnan(v) else str(int(v)) if math.isfinite(v) and v == int(v) else repr(v)
+        with open(path, "w", newline="", encoding="utf-8") as f:
+            out = csv.writer(f, lineterminator="\n")
+            out.writerow(["time_s", *self.names])
+            for t, *values in zip(self.time, *(self._columns[n] for n in self.names)):
+                out.writerow([f"{t:.9f}", *map(text, values)])
+
+    def __repr__(self):
+        return f"<Recording of {', '.join(self.names)}: {len(self)} samples>"
+
+
+class _Running:
+    def __init__(self, target, names):
+        self._target = target
+        self._recording = Recording(names)
+
+    def __enter__(self):
+        self._target._ask("record", names=self._recording.names)
+        return self._recording
+
+    def __exit__(self, kind, *_):
+        try:
+            result = self._target._ask("recorded")
+        except Error:
+            if kind is None:  # or else that one matters more
+                raise
+        else:
+            self._recording._fill(result)
+
+
+class Target:
+    """A connected target. Made by connect()."""
+
+    def __init__(self, elf, **how):
+        self.name = ""
+        self.matches = False
+        self.breakpoints = set()  # their addresses
+        self.watchpoints = set()  # names and accesses
+        self._seen = ""
+        self._helper = _Helper()
+        try:
+            result = self._ask("connect", elf=None if elf is None else os.path.abspath(os.fspath(elf)), **how)
+        except BaseException:
+            self._helper.close()
+            raise
+        self.name = result["name"]
+        self.matches = result["matches"]  # whether the target runs the program of the ELF
+        self.live = result["live"]        # whether memory can be read while the core runs
+
+    def _ask(self, what, **values):
+        return self._helper.ask(what, **values)
+
+    def close(self):
+        """Removes the breakpoints, lets the core run and disconnects. Also happens if the script fails."""
+        self._helper.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.close()
+
+    def __repr__(self):
+        return f"<Target: {self.name}>"
+
+    # The program and its execution
+
+    def program(self, chip=None, *, pack=None, stop_at_main=False):
+        """Puts the program of the ELF into the target, and starts it. Only what differs is written.
+
+        chip    whose CMSIS pack has the flash routines, such as "MCXN947". Not needed for a program
+                in RAM, with most GDB servers, or if the window has programmed this ELF before
+        pack    a .pack file, if it is not where pyOCD or Arm's tools keep theirs
+        """
+        self._seen = ""
+        result = self._ask("program", chip=chip, pack=None if pack is None else os.path.abspath(os.fspath(pack)), stop_at_main=stop_at_main)
+        self.matches = True
+        return result
+
+    def reset(self, halt=False):
+        """Restarts the program, or with halt=True stops before its first instruction."""
+        self._seen = ""
+        self._ask("reset", halt=halt)
+
+    def halt(self):
+        self._ask("halt")
+
+    def resume(self):
+        self._ask("resume")
+
+    def step(self):
+        """Carries out one instruction."""
+        self._ask("step")
+
+    def run_to(self, place, timeout=5):
+        """Runs until a function, a line such as "main.c:42", or an address."""
+        return State(self._ask("run_to", place=self._place(place), timeout=timeout))
+
+    def wait_halt(self, timeout=5):
+        """Waits until the core halts, for instance at a breakpoint, and returns its state."""
+        return State(self._ask("wait_halt", timeout=timeout))
+
+    def state(self):
+        return State(self._ask("state"))
+
+    def why(self):
+        """What the core is doing, and why it stopped, as a sentence."""
+        return str(self.state())
+
+    @staticmethod
+    def _place(place):
+        return hex(place) if isinstance(place, int) else place
+
+    def breakpoint(self, place):
+        """Halts at a function, a line such as "main.c:42", or an address. Returns the address."""
+        address = self._ask("breakpoint", place=self._place(place))
+        self.breakpoints.add(address)
+        return address
+
+    def clear_breakpoint(self, place):
+        self.breakpoints.discard(self._ask("breakpoint", place=self._place(place), on=False))
+
+    def watchpoint(self, name, access="write"):
+        """Halts when a variable is accessed: "write", "read" or "any"."""
+        self._check_access(access)
+        self._ask("watchpoint", name=name, access=access)
+        self.watchpoints.add((name, access))
+
+    def clear_watchpoint(self, name, access="write"):
+        self._check_access(access)
+        self._ask("watchpoint", name=name, access=access, on=False)
+        self.watchpoints.discard((name, access))
+
+    @staticmethod
+    def _check_access(access):
+        if access not in ("write", "read", "any"):
+            raise ValueError('access has to be "write", "read" or "any"')
+
+    # Values
+
+    def __getitem__(self, name):
+        """A variable or a part of one. Structs are dictionaries, arrays are lists, enums their names."""
+        return self._ask("get", name=name)
+
+    def __setitem__(self, name, value):
+        self._ask("set", name=name, value=_encode(value))
+
+    def read(self, address, size):
+        """Bytes from memory."""
+        return base64.b64decode(self._ask("read", address=address, size=size))
+
+    def write(self, address, data):
+        """Writes bytes to memory."""
+        self._ask("write", address=address, data=base64.b64encode(bytes(data)).decode())
+
+    def register(self, name, value=None):
+        """A CPU register of the halted core, such as "pc", "r0" or "s0". With a value, changes it."""
+        return self._ask("register", name=name, value=value)
+
+    # Over time
+
+    def recording(self, names):
+        """Records while the block runs: with t.recording(["speed"]) as r: ... r is filled at its end."""
+        return _Running(self, [names] if isinstance(names, str) else names)
+
+    def record(self, names, seconds):
+        """Records variables and expressions, such as "target - speed", for some time."""
+        with self.recording(names) as r:
+            time.sleep(seconds)
+        return r
+
+    def wait_until(self, condition, timeout=5):
+        """Waits until an expression is true, such as "g_state == 3", and returns its value."""
+        return self._ask("wait_until", condition=condition, timeout=timeout)
+
+    def snapshot(self, path):
+        """Saves the program, the RAM and the registers to a .core file, which the window can open later.
+        A running core is halted for that and then goes on. RAM can include keys and passwords."""
+        self._ask("snapshot", path=os.path.abspath(os.fspath(path)))
+
+    # Text through SEGGER RTT
+
+    def text(self, timeout=0, channel=0):
+        """What the program has printed since the last call. With a timeout, waits for something."""
+        seen, self._seen = self._seen, ""
+        return seen + self._ask("text", timeout=0 if seen else timeout, channel=channel)
+
+    def wait_text(self, pattern, timeout=5, channel=0):
+        """Waits for text that fits a regular expression, and returns the match. What came after it
+        is kept for the next call."""
+        end = time.monotonic() + timeout
+        while True:
+            match = re.search(pattern, self._seen)
+            if match:
+                self._seen = self._seen[match.end():]
+                return match
+            left = end - time.monotonic()
+            if left <= 0:
+                last = self._seen[-200:]
+                raise Timeout(f"waited {timeout} s for {pattern!r}, " + (f"but the last text was {last!r}" if last else "but there was no text"))
+            self._seen += self._ask("text", timeout=min(left, 1), channel=channel)
+
+    def send(self, text, channel=0):
+        """Sends text to the program."""
+        self._ask("send", text=text, channel=channel)

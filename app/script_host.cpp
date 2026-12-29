@@ -1,0 +1,945 @@
+#include "app/script_host.h"
+#include "app/packs.h"
+#include "probe/core_file.h"
+#include "probe/elf_symbols.h"
+#include "probe/faults.h"
+#include "probe/flash.h"
+
+#include <QCryptographicHash>
+#include <QDateTime>
+#include <QFileInfo>
+#include <QJsonArray>
+#include <QSaveFile>
+#include <QSettings>
+#include <algorithm>
+#include <bit>
+#include <cmath>
+#include <cstring>
+#include <cxxabi.h>
+#include <limits>
+#include <stdexcept>
+#include <thread>
+
+using namespace probe;
+using State = LiveSampler::State;
+
+namespace {
+
+constexpr size_t kMostSamples = 30'000'000; // numbers in a recording: 240 MB
+constexpr size_t kMostText = 16 << 20;
+constexpr uint32_t kMostBytes = 4 << 20;
+
+// What a script can tell apart by its kind.
+struct ScriptError : std::runtime_error {
+    ScriptError(const char *k, const QString &text) : std::runtime_error(text.toStdString()), kind(k) { }
+    const char *kind;
+};
+
+[[noreturn]] void fail(const QString &text) { throw ScriptError("error", text); }
+
+// JSON has no NaN and no numbers above 2^63.
+QJsonValue number(double v)
+{
+    if (std::isfinite(v))
+        return v;
+    return QJsonObject{{"$float", std::isnan(v) ? "nan" : v > 0 ? "inf" : "-inf"}};
+}
+QJsonValue number(uint64_t v)
+{
+    if (v <= uint64_t(std::numeric_limits<qint64>::max()))
+        return qint64(v);
+    return QJsonObject{{"$int", QString::number(v)}};
+}
+
+uint64_t littleEndian(const Bytes &bytes, uint32_t at, uint32_t size)
+{
+    uint64_t v = 0;
+    if (size > 8 || size_t(at) + size > bytes.size())
+        fail(QStringLiteral("the debug information does not fit the variable"));
+    std::memcpy(&v, bytes.data() + at, size);
+    return v;
+}
+
+QString text(const QJsonObject &r, const char *name)
+{
+    const QString s = r.value(QLatin1String(name)).toString();
+    if (s.isEmpty())
+        fail(QStringLiteral("\"%1\" is missing").arg(QLatin1String(name)));
+    return s;
+}
+
+uint32_t address(const QJsonObject &r, const char *name)
+{
+    const qint64 v = r.value(QLatin1String(name)).toInteger(-1);
+    if (v < 0 || v > UINT32_MAX)
+        fail(QStringLiteral("\"%1\" has to be a number of 32 bits").arg(QLatin1String(name)));
+    return uint32_t(v);
+}
+
+QByteArray contentOf(const QString &path)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        fail(QStringLiteral("cannot read %1: %2").arg(path, file.errorString()));
+    return file.readAll();
+}
+QByteArray hashOf(const QByteArray &content) { return QCryptographicHash::hash(content, QCryptographicHash::Sha256).toHex(); }
+
+std::optional<uint8_t> registerNumber(const QString &name)
+{
+    const QString n = name.toLower();
+    static const QStringList named = {"sp", "lr", "pc", "xpsr", "msp", "psp"};
+    if (const auto i = named.indexOf(n); i >= 0)
+        return uint8_t(13 + i);
+    bool ok = false;
+    const uint i = n.mid(1).toUInt(&ok);
+    if (ok && n[0] == QLatin1Char('r') && i < 16)
+        return uint8_t(i);
+    if (ok && n[0] == QLatin1Char('s') && i < 32)
+        return uint8_t(64 + i);
+    return std::nullopt;
+}
+
+const char *stateName(RunControl::State s)
+{
+    switch (s) {
+    case RunControl::State::Running: return "running";
+    case RunControl::State::Sleeping: return "sleeping";
+    case RunControl::State::Halted: return "halted";
+    case RunControl::State::LockedUp: return "locked up";
+    }
+    return "";
+}
+
+const char *reasonName(RunControl::Reason r)
+{
+    switch (r) {
+    case RunControl::Reason::None: return "";
+    case RunControl::Reason::Request: return "request";
+    case RunControl::Reason::Step: return "step";
+    case RunControl::Reason::Breakpoint: return "breakpoint";
+    case RunControl::Reason::Watchpoint: return "watchpoint";
+    case RunControl::Reason::Fault: return "fault";
+    case RunControl::Reason::Reset: return "reset";
+    }
+    return "";
+}
+
+std::optional<Endpoint::Kind> kindOf(const QString &name)
+{
+    if (name == QLatin1String("cmsis-dap"))
+        return Endpoint::Kind::CmsisDap;
+    if (name == QLatin1String("jlink"))
+        return Endpoint::Kind::JLink;
+    return std::nullopt;
+}
+
+// The name without what the compiler adds to it, such as "app::Motor::step".
+std::string plainName(const std::string &symbol)
+{
+    int status = 0;
+    const std::unique_ptr<char, void (*)(void *)> plain(abi::__cxa_demangle(symbol.c_str(), nullptr, nullptr, &status), std::free);
+    if (status != 0 || !plain)
+        return symbol;
+    std::string s = plain.get();
+    return s.substr(0, s.find('('));
+}
+
+Chip chipFor(const QString &name, const QString &pack)
+{
+    std::vector<Chip> found;
+    for (const QString &p : findPacks(pack.isEmpty() ? QStringList() : QStringList{pack})) {
+        try {
+            for (const Chip &c : chipsIn(p)) {
+                if (c.name.compare(name, Qt::CaseInsensitive) == 0)
+                    return c;
+                if (c.name.startsWith(name, Qt::CaseInsensitive))
+                    found.push_back(c);
+            }
+        } catch (const std::exception &) { // another pack may have it
+        }
+    }
+    if (found.empty())
+        fail(QStringLiteral("no CMSIS pack here has a chip named %1. Install one with \"pyocd pack install\", or give pack=\"FILE.pack\"").arg(name));
+    // Those that only differ in their housing have the same flash.
+    return found.front();
+}
+
+} // namespace
+
+QJsonObject ScriptHost::handle(const QJsonObject &request)
+{
+    QJsonObject answer;
+    if (request.contains(QLatin1String("id")))
+        answer["id"] = request["id"];
+    const auto failed = [&](const char *kind, const char *what) {
+        answer["error"] = QString::fromUtf8(what);
+        answer["kind"] = QLatin1String(m_open && m_sampler.status().state != State::Running ? "connection" : kind);
+        if (const auto s = m_sampler.status(); m_open && s.state == State::Failed && !s.error.empty())
+            answer["error"] = QStringLiteral("the connection was lost: %1").arg(QString::fromStdString(s.error));
+    };
+    try {
+        answer["result"] = carryOut(request["do"].toString(), request);
+    } catch (const ScriptError &e) {
+        failed(e.kind, e.what());
+    } catch (const std::exception &e) {
+        failed("error", e.what());
+    }
+    return answer;
+}
+
+void ScriptHost::close()
+{
+    m_recording.reset();
+    m_text = false;
+    m_channels.reset();
+    m_collected.clear();
+    if (std::exchange(m_open, false) && m_faults) {
+        try {
+            m_sampler.call([](Memory &, RunControl &c) { c.catchFaults(false); });
+        } catch (const std::exception &) { // the connection is gone anyway
+        }
+    }
+    m_sampler.stop(); // removes the breakpoints, and lets the core run
+    m_sampler.setVariables({});
+}
+
+void ScriptHost::call(const std::function<void(Memory &, RunControl &)> &f)
+{
+    if (!m_open)
+        throw ScriptError("connection", QStringLiteral("not connected"));
+    m_sampler.call(f);
+}
+
+const Program &ScriptHost::elf() const
+{
+    if (!m_program)
+        fail(QStringLiteral("this needs the ELF of the program"));
+    return *m_program;
+}
+
+Node ScriptHost::node(const QString &name) const
+{
+    const auto n = elf().node(name.toStdString());
+    if (!n)
+        fail(QStringLiteral("there is no variable \"%1\" in %2").arg(name, QFileInfo(m_path).fileName()));
+    return *n;
+}
+
+QJsonValue ScriptHost::carryOut(const QString &what, const QJsonObject &r)
+{
+    if (what == "probes") {
+        QJsonArray all;
+        const QString only = r["probe"].toString();
+        for (const char *kind : {"cmsis-dap", "jlink"})
+            if (only.isEmpty() || only == QLatin1String(kind))
+                for (const auto &p : listProbes(*kindOf(QLatin1String(kind))))
+                    all.append(QJsonObject{{"probe", kind}, {"serial", QString::fromStdString(p.id)}, {"name", QString::fromStdString(p.name)},
+                                           {"problem", QString::fromStdString(p.problem)}});
+        return all;
+    }
+    if (what == "connect")
+        return connect(r);
+    if (what == "close") {
+        close();
+        return {};
+    }
+    if (what == "program")
+        return program(r);
+    if (what == "state")
+        return state();
+    if (what == "reset") {
+        const bool halt = r["halt"].toBool();
+        call([&](Memory &, RunControl &c) {
+            c.reset(halt);
+            c.catchFaults(m_faults);
+        });
+        m_channels.reset();
+        return {};
+    }
+    if (what == "halt" || what == "resume" || what == "step") {
+        call([&](Memory &, RunControl &c) { what == "halt" ? c.halt() : what == "resume" ? c.resume() : c.step(); });
+        return {};
+    }
+    if (what == "wait_halt")
+        return waitHalted(r["timeout"].toDouble(5));
+    if (what == "breakpoint") {
+        const uint32_t at = place(text(r, "place"));
+        const bool on = r["on"].toBool(true);
+        call([&](Memory &, RunControl &c) { on ? c.setBreakpoint(at) : c.clearBreakpoint(at); });
+        return qint64(at);
+    }
+    if (what == "run_to") {
+        const uint32_t at = place(text(r, "place"));
+        call([&](Memory &, RunControl &c) {
+            c.halt();
+            c.setBreakpoint(at);
+            c.resume();
+        });
+        QJsonObject s;
+        const auto clear = [&] { call([&](Memory &, RunControl &c) { c.clearBreakpoint(at); }); };
+        try {
+            s = waitHalted(r["timeout"].toDouble(5));
+        } catch (const std::exception &) {
+            clear();
+            throw;
+        }
+        clear();
+        if (uint32_t(s["pc"].toInteger()) != at)
+            throw ScriptError("halted", QStringLiteral("it did not get to %1: %2").arg(text(r, "place"), s["text"].toString()));
+        return s;
+    }
+    if (what == "watchpoint") {
+        const auto v = elf().scalar(node(text(r, "name")));
+        if (!v)
+            fail(QStringLiteral("this only works for a number of at most 32 bits"));
+        const QString access = r["access"].toString("write");
+        const auto a = access == "write" ? RunControl::Access::Write : access == "read" ? RunControl::Access::Read : RunControl::Access::Any;
+        const uint32_t size = v->bitSize ? 4 : typeSize(v->type), at = v->bitSize ? v->address & ~3u : v->address;
+        const bool on = r["on"].toBool(true);
+        call([&](Memory &, RunControl &c) { on ? c.setWatchpoint(at, size, a) : c.clearWatchpoint(at, size, a); });
+        return {};
+    }
+    if (what == "get") {
+        const Node n = node(text(r, "name"));
+        const TypeInfo &t = elf().types[size_t(n.type)];
+        const uint32_t size = n.bitSize ? uint32_t(n.bitOffset + n.bitSize + 7) / 8 : t.size;
+        if (size == 0 || size > kMostBytes)
+            fail(QStringLiteral("the type of \"%1\" is not supported").arg(text(r, "name")));
+        // Whole words, and in one go where the connection can.
+        const uint32_t start = n.address & ~3u, words = (n.address + size - start + 3) / 4;
+        Bytes bytes;
+        call([&](Memory &m, RunControl &) { bytes = m.readBytes(start, 4 * words); });
+        return value(n, bytes, start);
+    }
+    if (what == "set") {
+        std::vector<Edit> all; // checked before anything is written
+        const Node n = node(text(r, "name"));
+        edits(n, r["value"], all);
+        call([&](Memory &m, RunControl &) {
+            for (const Edit &e : all)
+                write(m, e);
+        });
+        return {};
+    }
+    if (what == "read") {
+        const uint32_t at = address(r, "address"), size = address(r, "size");
+        if (size > kMostBytes)
+            fail(QStringLiteral("at most 4 MB at a time"));
+        Bytes bytes;
+        call([&](Memory &m, RunControl &) {
+            try {
+                bytes = m.readBytes(at, size);
+            } catch (const std::exception &) {
+                m.clearErrors();
+                throw;
+            }
+        });
+        return QString::fromLatin1(QByteArray(reinterpret_cast<const char *>(bytes.data()), qsizetype(bytes.size())).toBase64());
+    }
+    if (what == "write") {
+        const uint32_t at = address(r, "address");
+        const QByteArray data = QByteArray::fromBase64(r["data"].toString().toLatin1());
+        call([&](Memory &m, RunControl &) {
+            try {
+                m.writeBytes(at, {reinterpret_cast<const uint8_t *>(data.data()), size_t(data.size())});
+            } catch (const std::exception &) {
+                m.clearErrors();
+                throw;
+            }
+        });
+        return {};
+    }
+    if (what == "register") {
+        const auto n = registerNumber(text(r, "name"));
+        if (!n)
+            fail(QStringLiteral("there is no register \"%1\"").arg(text(r, "name")));
+        const bool isFloat = *n >= 64;
+        uint32_t v = 0;
+        const bool set = r.contains(QLatin1String("value"));
+        if (set)
+            v = isFloat ? std::bit_cast<uint32_t>(float(r["value"].toDouble())) : address(r, "value");
+        call([&](Memory &, RunControl &c) {
+            if (c.state() != RunControl::State::Halted)
+                fail(QStringLiteral("halt the core first"));
+            set ? c.writeRegister(*n, v) : void(v = c.readRegister(*n));
+        });
+        return isFloat ? number(double(std::bit_cast<float>(v))) : QJsonValue(qint64(v));
+    }
+    if (what == "wait_until")
+        return waitUntil(r);
+    if (what == "snapshot")
+        return saveSnapshot(text(r, "path"));
+    if (what == "record") {
+        startRecording(r);
+        return {};
+    }
+    if (what == "recorded")
+        return stopRecording();
+    if (what == "text")
+        return takeText(r);
+    if (what == "send") {
+        const QByteArray data = r["text"].toString().toUtf8();
+        const uint32_t control = elf().rttAddress;
+        const int channel = r["channel"].toInt();
+        qsizetype sent = 0;
+        const auto end = Clock::now() + std::chrono::duration<double>(r["timeout"].toDouble(2));
+        while (sent < data.size()) {
+            call([&](Memory &m, RunControl &) {
+                const auto channels = control ? readRtt(m, control) : std::nullopt;
+                if (!channels || channel < 0 || size_t(channel) >= channels->down.size() || !channels->down[size_t(channel)].size)
+                    fail(QStringLiteral("the program has no RTT buffer for input"));
+                sent += qsizetype(rttPut(m, channels->down[size_t(channel)], {reinterpret_cast<const uint8_t *>(data.data()) + sent, size_t(data.size() - sent)}));
+            });
+            if (sent < data.size() && Clock::now() > end)
+                throw ScriptError("timeout", QStringLiteral("the program does not read its input"));
+            if (sent < data.size())
+                wait(5);
+        }
+        return {};
+    }
+    fail(QStringLiteral("unknown request \"%1\"").arg(what));
+}
+
+QJsonValue ScriptHost::connect(const QJsonObject &r)
+{
+    close();
+    m_program.reset();
+    m_lines.reset();
+    m_path = r["elf"].toString();
+    LiveSampler::Config config;
+    if (!m_path.isEmpty()) {
+        m_path = QFileInfo(m_path).absoluteFilePath();
+        loadElf();
+        config.codeAddress = m_program->codeAddress;
+        config.code = m_program->code;
+        try {
+            config.entry = readImage(m_path.toStdString()).entry;
+        } catch (const std::exception &) { // nothing to load, but there are variables
+        }
+    }
+    m_server = r.contains(QLatin1String("server"));
+    if (m_server) {
+        const QString server = text(r, "server");
+        const auto colon = server.lastIndexOf(QLatin1Char(':'));
+        bool ok = false;
+        config.endpoint.kind = Endpoint::Kind::GdbServer;
+        config.endpoint.port = server.mid(colon + 1).toUShort(&ok);
+        if (colon > 0)
+            config.endpoint.host = server.left(colon).toStdString();
+        if (!ok)
+            fail(QStringLiteral("give the server as \"HOST:PORT\", such as \"localhost:3333\""));
+    } else {
+        const auto kind = kindOf(r["probe"].toString("cmsis-dap"));
+        if (!kind)
+            fail(QStringLiteral("the probe has to be \"cmsis-dap\" or \"jlink\""));
+        config.endpoint.kind = *kind;
+        config.endpoint.serial = r["serial"].toString().toStdString();
+        config.endpoint.swdHz = uint32_t(std::clamp(r["speed"].toDouble(8e6), 1e4, 1e8));
+        config.endpoint.pinReset = r["pin_reset"].toBool();
+    }
+    m_sampler.start(std::move(config));
+    while (m_sampler.status().state == State::Connecting && !m_gone)
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    const auto status = m_sampler.status();
+    if (status.state != State::Running) {
+        m_sampler.stop();
+        throw ScriptError("connection", QString::fromStdString(status.error));
+    }
+    m_open = true;
+    m_faults = r["catch_faults"].toBool(true);
+    call([&](Memory &, RunControl &c) { c.catchFaults(m_faults); });
+    return QJsonObject{{"name", QString::fromStdString(status.connection)}, {"live", status.liveReads}, {"matches", !status.programMismatch}};
+}
+
+void ScriptHost::loadElf()
+{
+    m_hash = hashOf(contentOf(m_path));
+    m_program = readProgram(m_path.toStdString());
+    m_lines = std::make_unique<SourceLines>(m_path.toStdString());
+}
+
+QJsonValue ScriptHost::saveSnapshot(const QString &path)
+{
+    CoreFile core;
+    CaptureProgress progress;
+    call([&](Memory &m, RunControl &c) {
+        const auto before = c.state();
+        const bool running = before == RunControl::State::Running || before == RunControl::State::Sleeping;
+        if (running)
+            c.halt();
+        try {
+            core = capture(m, c, elf().segments, progress);
+        } catch (const std::exception &) {
+            if (running)
+                c.resume();
+            throw;
+        }
+        if (running)
+            c.resume();
+    });
+    CoreFile::Elf program{m_path.toStdString(), m_hash.toStdString(), QFileInfo(m_path).lastModified().toSecsSinceEpoch()};
+    if (const QByteArray content = contentOf(m_path); hashOf(content) == m_hash) { // not if it was built again
+        const QByteArray packed = qCompress(content);
+        program.copy.assign(packed.begin(), packed.end());
+    }
+    core.programs.push_back(std::move(program));
+    core.connection = m_sampler.status().connection;
+    core.taken = QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd HH:mm:ss")).toStdString();
+    const Bytes bytes = writeCoreFile(core);
+    QSaveFile out(path);
+    // RAM can hold secrets, so this is for the user alone.
+    if (!out.open(QIODevice::WriteOnly) || !out.setPermissions(QFile::ReadOwner | QFile::WriteOwner) ||
+        out.write(reinterpret_cast<const char *>(bytes.data()), qint64(bytes.size())) != qint64(bytes.size()) || !out.commit())
+        fail(QStringLiteral("could not write %1: %2").arg(path, out.errorString()));
+    return qint64(bytes.size());
+}
+
+QJsonValue ScriptHost::program(const QJsonObject &r)
+{
+    elf();
+    if (m_recording)
+        fail(QStringLiteral("not while something is being recorded"));
+    if (hashOf(contentOf(m_path)) != m_hash) // it was built again
+        loadElf();
+    const ProgramImage image = readImage(m_path.toStdString());
+    const bool ram = std::all_of(image.segments.begin(), image.segments.end(), [](const Segment &s) { return s.address >= 0x20000000 && s.address < 0x40000000; });
+    std::vector<FlashAlgorithm> algorithms;
+    if (!ram) {
+        if (const QString chip = r["chip"].toString(); !chip.isEmpty()) {
+            algorithms = flashAlgorithms(chipFor(chip, r["pack"].toString()));
+        } else {
+            // What was chosen in the window for this program.
+            const QStringList known = QSettings().value(QStringLiteral("chips")).toMap().value(m_path).toStringList();
+            if (known.size() == 3 && QFileInfo::exists(known[2]))
+                algorithms = flashAlgorithms({known[0], known[1], known[2]});
+            else if (!m_server)
+                fail(QStringLiteral("say which chip this is, such as chip=\"MCXN947\""));
+        }
+    }
+    ProgramProgress progress;
+    ProgramResult result;
+    const auto after = r["stop_at_main"].toBool() ? AfterProgram::StopAtMain : AfterProgram::Run;
+    call([&](Memory &m, RunControl &c) {
+        result = programTarget(m, c, algorithms, image, after, progress);
+        c.catchFaults(m_faults);
+    });
+    m_sampler.programLoaded();
+    m_channels.reset();
+    m_filter.reset();
+    m_collected.clear(); // that was the old program's
+    return QJsonObject{{"bytes", qint64(result.bytes)}, {"sectors", qint64(result.sectors)}, {"written", qint64(result.written)}};
+}
+
+uint32_t ScriptHost::place(const QString &name)
+{
+    bool ok = false;
+    if (const uint32_t at = name.toUInt(&ok, 0); ok)
+        return at & ~1u;
+    elf();
+    if (const auto colon = name.lastIndexOf(QLatin1Char(':')); colon > 0 && name[colon - 1] != QLatin1Char(':')) {
+        const int line = name.mid(colon + 1).toInt(&ok);
+        if (ok) {
+            if (const auto at = m_lines->address(name.left(colon).toStdString(), line))
+                return *at;
+            fail(QStringLiteral("there is no code at %1").arg(name));
+        }
+    }
+    const std::string wanted = name.toStdString();
+    std::optional<uint32_t> found;
+    for (const auto &f : readFunctions(m_path.toStdString()))
+        if (f.name == wanted || plainName(f.name) == wanted) {
+            if (found && *found != (f.address & ~1u))
+                fail(QStringLiteral("there are several functions named %1. Give a line, such as \"main.c:42\"").arg(name));
+            found = f.address & ~1u;
+        }
+    if (!found)
+        fail(QStringLiteral("there is no function \"%1\" in %2").arg(name, QFileInfo(m_path).fileName()));
+    return *found;
+}
+
+QJsonObject ScriptHost::state()
+{
+    RunControl::State core{};
+    RunControl::Reason reason{};
+    uint32_t pc = 0;
+    std::vector<uint32_t> words, values;
+    addFaultWords(words);
+    std::sort(words.begin(), words.end());
+    words.erase(std::unique(words.begin(), words.end()), words.end());
+    std::string fault;
+    call([&](Memory &m, RunControl &c) {
+        core = c.state();
+        if (core == RunControl::State::Halted) {
+            reason = c.reason();
+            pc = c.readRegister(15) & ~1u;
+        }
+        try {
+            for (const uint32_t w : words)
+                values.push_back(m.read32(w));
+        } catch (const std::exception &) { // a GDB server may not read these
+            m.clearErrors();
+            return;
+        }
+        const auto faults = readFaults(Snapshot(words, values, std::vector<bool>(words.size(), true)));
+        if (faults && (inFaultHandler(*faults) || reason == RunControl::Reason::Fault || core == RunControl::State::LockedUp))
+            fault = describeFault(*faults);
+    });
+    QJsonObject s{{"state", stateName(core)}, {"reason", reasonName(reason)}, {"fault", QString::fromStdString(fault)},
+                  {"restarts", qint64(m_sampler.status().restarts)}};
+    QString text = QLatin1String(stateName(core));
+    if (core == RunControl::State::Halted) {
+        QString where = QStringLiteral("0x%1").arg(pc, 8, 16, QLatin1Char('0'));
+        if (m_lines) {
+            const auto p = m_lines->find(pc);
+            const std::string function = p.function.empty() ? m_lines->symbol(pc) : p.function;
+            s["function"] = QString::fromStdString(function);
+            s["file"] = QString::fromStdString(p.file);
+            s["line"] = p.line;
+            if (!function.empty())
+                where = QString::fromStdString(plainName(function));
+            if (p.line)
+                where += QStringLiteral(" (%1:%2)").arg(QString::fromStdString(p.file).section(QLatin1Char('/'), -1).section(QLatin1Char('\\'), -1)).arg(p.line);
+        }
+        s["pc"] = qint64(pc);
+        text = QStringLiteral("halted in %1").arg(where);
+        if (fault.empty() && reason != RunControl::Reason::None)
+            text += QStringLiteral(", by a %1").arg(QLatin1String(reasonName(reason)));
+    }
+    if (!fault.empty())
+        text += QStringLiteral(", fault: %1").arg(QString::fromStdString(fault));
+    s["text"] = text;
+    return s;
+}
+
+QJsonObject ScriptHost::waitHalted(double seconds)
+{
+    const auto end = Clock::now() + std::chrono::duration<double>(seconds);
+    for (;;) {
+        RunControl::State core{};
+        call([&](Memory &, RunControl &c) { core = c.state(); });
+        if (core == RunControl::State::Halted || core == RunControl::State::LockedUp)
+            return state();
+        if (Clock::now() > end)
+            throw ScriptError("timeout", QStringLiteral("the core did not halt within %1 s").arg(seconds));
+        wait(3);
+    }
+}
+
+void ScriptHost::complainHalted(const QString &meanwhile)
+{
+    throw ScriptError("halted", QStringLiteral("%1 while waiting for %2").arg(state()["text"].toString(), meanwhile));
+}
+
+QJsonValue ScriptHost::waitUntil(const QJsonObject &r)
+{
+    const QString condition = text(r, "condition");
+    const double seconds = r["timeout"].toDouble(5);
+    const Expression e(condition.toStdString(), [&](const std::string &name) { return elf().find(name); });
+    std::vector<Memory::Op> ops;
+    for (const auto &v : e.inputs())
+        ops.push_back({v.address & ~3u});
+    const auto end = Clock::now() + std::chrono::duration<double>(seconds);
+    for (;;) {
+        std::vector<double> values;
+        RunControl::State core{};
+        call([&](Memory &m, RunControl &c) {
+            core = c.state(); // first, as it may halt in between
+            const auto words = m.batch(ops);
+            for (size_t i = 0; i < words.size(); i++)
+                values.push_back(decodeWord(e.inputs()[i], words[i]));
+        });
+        const double v = e.evaluate(values);
+        if (v != 0 && !std::isnan(v))
+            return number(v);
+        if (core == RunControl::State::Halted || core == RunControl::State::LockedUp)
+            complainHalted(condition);
+        if (Clock::now() > end) {
+            QStringList now;
+            for (size_t i = 0; i < values.size(); i++)
+                now << QStringLiteral("%1 is %2").arg(QString::fromStdString(e.inputs()[i].name)).arg(values[i]);
+            // Not every connection halts at a fault.
+            const QString fault = state()["fault"].toString();
+            throw ScriptError("timeout", QStringLiteral("waited %1 s for %2, but %3").arg(seconds).arg(condition, now.join(QStringLiteral(", "))) +
+                                             (fault.isEmpty() ? QString() : QStringLiteral(". The program is in a fault handler: %1").arg(fault)));
+        }
+        wait(1);
+    }
+}
+
+QJsonValue ScriptHost::takeText(const QJsonObject &r)
+{
+    if (!elf().rttAddress)
+        fail(QStringLiteral("the program has no SEGGER RTT"));
+    if (const int channel = r["channel"].toInt(); !m_text || channel != m_channel) {
+        m_channel = channel;
+        m_channels.reset();
+        m_filter.reset();
+        m_collected.clear();
+        m_text = true;
+    }
+    const auto end = Clock::now() + std::chrono::duration<double>(r["timeout"].toDouble());
+    for (;;) {
+        RunControl::State core{};
+        call([&](Memory &, RunControl &c) { core = c.state(); });
+        takeRtt();
+        if (!m_collected.empty() || Clock::now() >= end)
+            break;
+        if (core == RunControl::State::Halted || core == RunControl::State::LockedUp)
+            complainHalted(QStringLiteral("text"));
+        wait(5);
+    }
+    const auto s = QString::fromUtf8(m_collected.data(), qsizetype(m_collected.size()));
+    m_collected.clear();
+    return s;
+}
+
+void ScriptHost::takeRtt()
+{
+    m_lastText = Clock::now();
+    if (!m_text || !m_open)
+        return;
+    const uint32_t control = elf().rttAddress;
+    call([&](Memory &m, RunControl &) {
+        try {
+            if (!m_channels)
+                m_channels = readRtt(m, control);
+            if (!m_channels || m_channel < 0 || size_t(m_channel) >= m_channels->up.size() || !m_channels->up[size_t(m_channel)].size) {
+                m_channels.reset(); // the firmware may not be that far yet
+                return;
+            }
+            const auto part = m_filter.feed(rttTake(m, m_channels->up[size_t(m_channel)]));
+            m_collected.append(part.text.begin(), part.text.end());
+            if (m_collected.size() > kMostText)
+                m_collected.erase(0, m_collected.size() - kMostText);
+        } catch (const RttChanged &) {
+            m_channels.reset();
+            m_filter.reset();
+        }
+    });
+}
+
+void ScriptHost::startRecording(const QJsonObject &r)
+{
+    if (m_recording)
+        fail(QStringLiteral("something is being recorded already"));
+    if (!m_sampler.status().liveReads)
+        fail(QStringLiteral("this GDB server cannot read memory while the core runs"));
+    Recording rec;
+    const auto input = [&](const Variable &v) {
+        const auto it = std::find(rec.inputs.begin(), rec.inputs.end(), v);
+        if (it != rec.inputs.end())
+            return size_t(it - rec.inputs.begin());
+        rec.inputs.push_back(v);
+        return rec.inputs.size() - 1;
+    };
+    std::vector<std::optional<size_t>> plain;
+    for (const auto &n : r["names"].toArray()) {
+        const std::string name = n.toString().toStdString();
+        if (const auto v = elf().find(name)) {
+            plain.push_back(input(*v));
+            continue;
+        }
+        if (elf().node(name))
+            fail(QStringLiteral("\"%1\" cannot be recorded, only numbers of at most 32 bits").arg(n.toString()));
+        rec.expressions.emplace_back(name, [&](const std::string &path) { return elf().find(path); });
+        for (const auto &v : rec.expressions.back().inputs())
+            input(v);
+        plain.push_back(std::nullopt);
+    }
+    if (plain.empty())
+        fail(QStringLiteral("say what to record"));
+    size_t expression = rec.inputs.size();
+    for (const auto &p : plain)
+        rec.columns.push_back(p ? *p : expression++);
+    rec.data.resize(plain.size() + 1);
+    const auto status = m_sampler.status();
+    rec.dropped = status.dropped;
+    rec.restarts = status.restarts;
+    (void)m_sampler.poll(); // what is left of the last one
+    m_sampler.setVariables(rec.inputs);
+    m_recording = std::move(rec);
+    // Only then does the script start to count the seconds: right after connecting, the sampler
+    // first measures the core's clock.
+    const auto end = Clock::now() + std::chrono::seconds(3);
+    while (m_recording->data[0].empty()) {
+        const auto s = m_sampler.status();
+        if (s.state != State::Running || Clock::now() > end) {
+            m_recording.reset();
+            m_sampler.setVariables({});
+            fail(QStringLiteral("no samples are coming"));
+        }
+        wait(2);
+    }
+}
+
+void ScriptHost::takeSamples()
+{
+    for (auto &b : m_sampler.poll()) {
+        if (!m_recording || *b.variables != m_recording->inputs)
+            continue;
+        Recording &rec = *m_recording;
+        auto variables = rec.inputs;
+        addResults(rec.expressions, variables, b.rows);
+        const size_t width = variables.size() + 1, rows = b.rows.size() / width;
+        for (size_t i = 0; i < rows; i++) {
+            const double *row = &b.rows[i * width];
+            // The sampler marks where it was interrupted with a row of NaN, 1 ns after the last one.
+            // It is for drawing, and would only make a script's sums NaN.
+            const bool mark = row[0] - std::exchange(rec.last, row[0]) < 2e-9 &&
+                              std::all_of(row + 1, row + 1 + rec.inputs.size(), [](double v) { return std::isnan(v); });
+            if (mark)
+                continue;
+            if (rec.data[0].size() * rec.data.size() >= kMostSamples) {
+                rec.lost++;
+                continue;
+            }
+            rec.data[0].push_back(row[0]);
+            for (size_t c = 0; c < rec.columns.size(); c++)
+                rec.data[c + 1].push_back(row[1 + rec.columns[c]]);
+        }
+    }
+}
+
+QJsonValue ScriptHost::stopRecording()
+{
+    if (!m_recording)
+        fail(QStringLiteral("nothing is being recorded"));
+    m_sampler.setVariables({});
+    takeSamples();
+    const Recording rec = std::move(*m_recording);
+    m_recording.reset();
+    const auto status = m_sampler.status();
+    if (status.state != State::Running)
+        throw ScriptError("connection", QString::fromStdString(status.error));
+    QJsonArray columns;
+    for (const auto &c : rec.data)
+        columns.append(QString::fromLatin1(QByteArray(reinterpret_cast<const char *>(c.data()), qsizetype(c.size() * sizeof(double))).toBase64()));
+    return QJsonObject{{"columns", columns}, {"lost", qint64(rec.lost + status.dropped - rec.dropped)}, {"restarts", qint64(status.restarts - rec.restarts)}};
+}
+
+QJsonValue ScriptHost::value(const Node &n, const Bytes &bytes, uint32_t start) const
+{
+    const Program &p = elf();
+    const TypeInfo &t = p.types[size_t(n.type)];
+    using Kind = TypeInfo::Kind;
+    using Encoding = TypeInfo::Encoding;
+    const uint32_t at = n.address - start;
+    if (t.kind == Kind::Scalar || t.kind == Kind::Wide) {
+        const uint32_t size = n.bitSize ? uint32_t(n.bitOffset + n.bitSize + 7) / 8 : t.size;
+        const unsigned bits = n.bitSize ? n.bitSize : 8 * size;
+        uint64_t raw = littleEndian(bytes, at, size) >> n.bitOffset;
+        const uint64_t mask = bits >= 64 ? ~uint64_t(0) : (uint64_t(1) << bits) - 1;
+        raw &= mask;
+        if (t.encoding == Encoding::Float)
+            return number(size == 8 ? std::bit_cast<double>(raw) : double(std::bit_cast<float>(uint32_t(raw))));
+        for (const auto &e : t.enumerators)
+            if ((uint64_t(e.value) & mask) == raw)
+                return QString::fromStdString(e.name);
+        if (t.encoding == Encoding::Bool)
+            return raw != 0;
+        if (t.encoding == Encoding::Signed && bits < 64 && (raw >> (bits - 1) & 1))
+            raw |= ~mask;
+        return t.encoding == Encoding::Signed ? QJsonValue(qint64(raw)) : number(raw);
+    }
+    if (t.kind == Kind::Array) {
+        const TypeInfo &of = p.types[size_t(t.element)];
+        if (of.kind == Kind::Scalar && of.encoding == Encoding::Char) {
+            QByteArray s;
+            for (uint32_t i = 0; i < t.count; i++) {
+                const auto c = char(littleEndian(bytes, at + i, 1));
+                if (!c)
+                    break;
+                s += c;
+            }
+            return QString::fromLatin1(s);
+        }
+        QJsonArray all;
+        for (uint32_t i = 0; i < t.count; i++)
+            all.append(value(p.child(n, i), bytes, start));
+        return all;
+    }
+    if (t.kind == Kind::Struct) {
+        QJsonObject all;
+        int active = -1;
+        if (!t.variants.empty()) {
+            active = t.variant(littleEndian(bytes, at + t.tagOffset, t.tagSize));
+            all["variant"] = active < 0 ? QString() : QString::fromStdString(t.variants[size_t(active)].name);
+        }
+        for (uint32_t i = 0; i < p.childCount(n); i++)
+            if (const int variant = i < t.members.size() ? t.members[i].variant : -1; variant < 0 || variant == active) {
+                const Node child = p.child(n, i);
+                all[QString::fromStdString(child.label)] = value(child, bytes, start);
+            }
+        return all;
+    }
+    return {};
+}
+
+void ScriptHost::edits(const Node &n, const QJsonValue &v, std::vector<Edit> &all) const
+{
+    const Program &p = elf();
+    const TypeInfo &t = p.types[size_t(n.type)];
+    const QString name = QString::fromStdString(n.path);
+    if (v.isObject() && !v.toObject().contains(QLatin1String("$float")) && !v.toObject().contains(QLatin1String("$int"))) {
+        const QJsonObject o = v.toObject();
+        for (auto it = o.begin(); it != o.end(); ++it) {
+            std::optional<Node> member;
+            for (uint32_t i = 0; i < p.childCount(n) && !member && t.kind == TypeInfo::Kind::Struct; i++)
+                if (Node c = p.child(n, i); QString::fromStdString(c.label) == it.key())
+                    member = std::move(c);
+            if (!member)
+                fail(QStringLiteral("\"%1\" has no member \"%2\"").arg(name, it.key()));
+            edits(*member, it.value(), all);
+        }
+        return;
+    }
+    if (v.isArray()) {
+        const QJsonArray a = v.toArray();
+        if (t.kind != TypeInfo::Kind::Array || uint32_t(a.size()) != t.count)
+            fail(QStringLiteral("\"%1\" is not an array of %2").arg(name).arg(a.size()));
+        for (uint32_t i = 0; i < t.count; i++)
+            edits(p.child(n, i), a[qsizetype(i)], all);
+        return;
+    }
+    if (!isEditable(p, n))
+        fail(QStringLiteral("\"%1\" cannot be changed: it is not a number in RAM").arg(name));
+    QString text;
+    const bool isFloat = t.encoding == TypeInfo::Encoding::Float;
+    if (v.isBool())
+        text = t.encoding == TypeInfo::Encoding::Bool ? (v.toBool() ? "true" : "false") : (v.toBool() ? "1" : "0");
+    else if (v.isObject())
+        text = v.toObject().begin().value().toString();
+    else if (v.isDouble() && !isFloat && v.toDouble() == std::floor(v.toDouble()) && std::abs(v.toDouble()) < 9e18)
+        text = QString::number(v.toInteger(qint64(v.toDouble())));
+    else if (v.isDouble())
+        text = QString::number(v.toDouble(), 'g', 17);
+    else
+        text = v.toString();
+    try {
+        all.push_back(parseValue(p, n, text.toStdString()));
+    } catch (const std::exception &e) {
+        fail(QStringLiteral("%1: %2").arg(name, QString::fromUtf8(e.what())));
+    }
+}
+
+void ScriptHost::wait(int milliseconds)
+{
+    if (m_gone)
+        throw ScriptError("error", QStringLiteral("nobody is waiting for this any more"));
+    std::this_thread::sleep_for(std::chrono::milliseconds(milliseconds));
+    idle();
+}
+
+void ScriptHost::idle()
+{
+    if (!m_open)
+        return;
+    takeSamples();
+    if (m_text && Clock::now() - m_lastText > std::chrono::milliseconds(50) && m_sampler.status().state == State::Running) {
+        try {
+            takeRtt();
+        } catch (const std::exception &) { // the next request says so
+        }
+    }
+}

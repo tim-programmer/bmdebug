@@ -19,11 +19,13 @@ struct FakeGdbServer {
     bool puttingOff = false; // until vFlashDone, and keeps what it was not given, as pyOCD does
     bool refusing = false; // fails to write
     bool lying = false;    // says OK, and writes nothing
+    uint32_t counter = 0;  // the address of a word in RAM that goes up at each read while it runs
     size_t packetSize = 0x400;
     unsigned mostRead = 0xFFFF; // sends no more bytes than this at a time
 
     probe::Bytes flash = probe::Bytes(0x20000, 0xAA), ram = probe::Bytes(0x10000);
     std::atomic<int> erased = 0, written = 0, done = 0; // bytes, bytes, and how often
+    std::atomic<bool> running = false;
     std::vector<std::string> commands, complaints;
 
     ~FakeGdbServer() { stop(); }
@@ -75,6 +77,8 @@ private:
         }
         if (std::sscanf(p.c_str(), "m%x,%x", &a, &n) == 2) {
             n = std::min(n, mostRead);
+            if (counter && running)
+                ++*reinterpret_cast<uint32_t *>(at(counter, 4));
             if (a >= 0xE0000000)
                 return std::string(2 * n, '0');
             const uint8_t *data = at(a, n);
@@ -138,7 +142,7 @@ private:
                     if (const auto some = client.receive(data, sizeof data, 20))
                         buffer += *some;
                     while (!buffer.empty()) {
-                        if (buffer[0] == 3)
+                        if (buffer[0] == 3 && running.exchange(false))
                             client.send(probe::rsp::frame("S02"), 1000);
                         if (buffer[0] != '$') {
                             buffer.erase(0, 1);
@@ -149,7 +153,9 @@ private:
                             break;
                         // Real ones acknowledge until told not to; more does no harm here.
                         client.send("+", 1000);
-                        if (payload != "c")
+                        if (payload == "c")
+                            running = true;
+                        else
                             client.send(probe::rsp::frame(answer(payload)), 1000);
                     }
                 }

@@ -90,6 +90,31 @@ std::string SourceLines::symbol(uint32_t address) const
     return address - it->address < (it->size ? it->size : 1024) ? it->name : std::string();
 }
 
+std::optional<uint32_t> SourceLines::address(const std::string &file, int line) const
+{
+    std::string wanted = file;
+    std::replace(wanted.begin(), wanted.end(), '\\', '/');
+    const auto fits = [&](std::string name) {
+        std::replace(name.begin(), name.end(), '\\', '/');
+        return name.ends_with(wanted) && (name.size() == wanted.size() || name[name.size() - wanted.size() - 1] == '/');
+    };
+    int best = 0;
+    std::optional<uint32_t> found;
+    for (const auto &unit : d->units) {
+        const auto lines = d->dwarf->lines(d->dwarf->root(d->dwarf->units()[unit.index]));
+        std::vector<bool> right;
+        for (const auto &f : lines.files)
+            right.push_back(fits(f));
+        for (size_t i = 0; i + 1 < lines.lines.size(); i++)
+            // One that is followed by another at the same address has no code of its own.
+            if (const auto &l = lines.lines[i]; !l.end && lines.lines[i + 1].address != l.address && l.line >= line && right[l.file] && (!found || l.line < best || (l.line == best && l.address < *found))) {
+                best = l.line;
+                found = l.address;
+            }
+    }
+    return found;
+}
+
 SourceLines::Place SourceLines::find(uint32_t address) const
 {
     Place place;

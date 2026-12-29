@@ -15,7 +15,7 @@ jobs:
     runs-on: ubuntu-latest
     container: archlinux:latest # for libdwarf 0.12 or later
     steps:
-      - run: pacman -Syu --noconfirm --needed git gcc cmake ninja pkgconf qt6-base libusb zlib libdwarf syntax-highlighting arm-none-eabi-gdb gdb
+      - run: pacman -Syu --noconfirm --needed git gcc cmake ninja pkgconf qt6-base libusb zlib libdwarf syntax-highlighting python arm-none-eabi-gdb gdb
       - uses: actions/checkout@v4
       - run: cmake --preset default
       - run: cmake --build --preset default -- -k 0 # all errors at once

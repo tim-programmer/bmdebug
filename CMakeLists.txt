@@ -37,13 +37,17 @@ target_link_libraries(sampler PRIVATE probe)
 
 find_package(Qt6 REQUIRED COMPONENTS Widgets Test)
 qt_standard_project_setup()
-add_library(gui STATIC app/history.cpp app/expression.cpp app/event_log.cpp app/recording.cpp app/event_panel.cpp app/plot_widget.cpp app/variable_model.cpp app/variable_panel.cpp app/task_panel.cpp app/task_load.cpp app/path_map.cpp app/path_dialog.cpp app/packs.cpp app/registers.cpp app/register_panel.cpp app/terminal_panel.cpp app/profile.cpp app/profile_panel.cpp app/probe_box.cpp app/memory_panel.cpp app/disassembly_panel.cpp app/cpu_panel.cpp app/programs.cpp app/snapshots.cpp app/zip_file.cpp app/chip_dialog.cpp app/breakpoint_panel.cpp app/spectrum.cpp app/csv.cpp
+find_package(ZLIB REQUIRED) # CMSIS packs are zip files
+# What scripts need too, without a window.
+add_library(core STATIC app/expression.cpp app/packs.cpp app/zip_file.cpp app/script_host.cpp)
+target_link_libraries(core PUBLIC probe Qt6::Core PRIVATE ZLIB::ZLIB)
+add_executable(bmdebug-cli tools/bmdebug_cli.cpp)
+target_link_libraries(bmdebug-cli PRIVATE core)
+add_library(gui STATIC app/history.cpp app/event_log.cpp app/recording.cpp app/event_panel.cpp app/plot_widget.cpp app/variable_model.cpp app/variable_panel.cpp app/task_panel.cpp app/task_load.cpp app/path_map.cpp app/path_dialog.cpp app/registers.cpp app/register_panel.cpp app/terminal_panel.cpp app/profile.cpp app/profile_panel.cpp app/probe_box.cpp app/memory_panel.cpp app/disassembly_panel.cpp app/cpu_panel.cpp app/programs.cpp app/snapshots.cpp app/chip_dialog.cpp app/breakpoint_panel.cpp app/spectrum.cpp app/csv.cpp
             app/spectrum_widget.cpp app/main_window.cpp app/mi.cpp app/gdb_session.cpp app/source_view.cpp
             app/debugger.cpp)
 target_include_directories(gui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(gui PUBLIC probe Qt6::Widgets)
-find_package(ZLIB REQUIRED) # CMSIS packs are zip files
-target_link_libraries(gui PRIVATE ZLIB::ZLIB)
+target_link_libraries(gui PUBLIC core Qt6::Widgets)
 
 # Colours in the source view are optional.
 find_package(KF6SyntaxHighlighting QUIET)
@@ -77,6 +81,13 @@ target_link_libraries(choice_test PRIVATE gui Qt6::Test PkgConfig::LIBUSB ${CMAK
 target_compile_definitions(choice_test PRIVATE TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
 add_test(NAME choice COMMAND choice_test)
 set_tests_properties(choice PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
+add_executable(script_target tests/script_target.cpp)
+target_link_libraries(script_target PRIVATE probe)
+find_package(Python3 3.9 COMPONENTS Interpreter QUIET)
+if(Python3_FOUND AND NOT CMAKE_CROSSCOMPILING)
+    add_test(NAME script COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/script_test.py $<TARGET_FILE:script_target>)
+    set_tests_properties(script PROPERTIES ENVIRONMENT "BMDEBUG_CLI=$<TARGET_FILE:bmdebug-cli>;PYTHONDONTWRITEBYTECODE=1")
+endif()
 # Needs the board running the PoC program, so it is not registered with ctest.
 add_executable(board_test tests/board_test.cpp)
 target_link_libraries(board_test PRIVATE gui Qt6::Test)

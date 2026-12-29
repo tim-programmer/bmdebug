@@ -14,7 +14,7 @@ import sys
 import tempfile
 import zipfile
 
-PROGRAMS = ["bmdebug.exe", "sampler.exe"]
+PROGRAMS = ["bmdebug.exe", "bmdebug-cli.exe", "sampler.exe"]
 PLUGINS = ["platforms/qwindows.dll", "styles/qmodernwindowsstyle.dll"]
 # Which package the DLLs are from, by the start of their names. All of them may be passed on, with
 # their licences. Look into that before adding another one.
@@ -32,6 +32,8 @@ Unpack all of this into one folder, and start bmdebug.exe.
 
 - Source debugging needs arm-none-eabi-gdb.exe, which is in Arm's GNU Toolchain. It is found on the
   path, or where Arm's installer puts it.
+- Python scripts can use bmdebug.py, which starts bmdebug-cli.exe: keep both in this folder. See
+  scripting.md.
 - CMSIS-DAP probes work without a driver if they support CMSIS-DAP version 2.
 - A J-Link needs the WinUSB driver, which Zadig (https://zadig.akeo.ie) can install. SEGGER's own
   software cannot use the J-Link then, until its driver is back. Not tried with a real one yet.
@@ -108,6 +110,8 @@ def main():
                 inside = f.relative_to(ucrt / "share/licenses" / package) if "licenses" in f.parts else f.name
                 z.write(f, f"{folder}/licenses/{package}/{inside}")
         z.write(here / "LICENSE.md", f"{folder}/LICENSE.md")
+        z.write(here / "python/bmdebug.py", f"{folder}/bmdebug.py")
+        z.write(here / "docs/scripting.md", f"{folder}/scripting.md")
         z.writestr(f"{folder}/README.txt", README.replace("\n", "\r\n"))
         lines = ["These come from MSYS2 (https://packages.msys2.org), which also has their sources and how they were built.", ""]
         lines += [f"{p}: {', '.join(names)}" for p, names in sorted(packages.items())]
