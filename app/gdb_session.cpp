@@ -1,5 +1,6 @@
 #include "app/gdb_session.h"
 
+#include <QFile>
 #include <QRegularExpression>
 #include <memory>
 #include <QFileInfo>
@@ -58,6 +59,7 @@ QString GdbSession::findGdb()
 void GdbSession::start(const QString &gdb, const std::vector<ProgramFile> &programs)
 {
     quit();
+    m_copies.reset();
     // -nx: somebody's .gdbinit could change how GDB answers.
     m_process.start(gdb, {QStringLiteral("-nx"), QStringLiteral("-q"), QStringLiteral("--interpreter=mi3")});
     setState(State::Offline);
@@ -72,8 +74,25 @@ void GdbSession::start(const QString &gdb, const std::vector<ProgramFile> &progr
     listSources();
 }
 
-void GdbSession::addProgram(const QString &elf, bool first)
+// GDB for Windows can fail to read a file on a network share ("file truncated"), and folders of
+// WSL are such shares. So it gets a copy of that.
+QString GdbSession::forGdb(const QString &elf)
 {
+    if (!QDir::fromNativeSeparators(elf).startsWith(QStringLiteral("//")))
+        return elf;
+    if (!m_copies)
+        m_copies = std::make_unique<QTemporaryDir>();
+    const QString folder = m_copies->filePath(QString::number(++m_copied)); // GDB may still have the last one open
+    const QString copy = folder + QLatin1Char('/') + QFileInfo(elf).fileName();
+    if (m_copies->isValid() && QDir().mkpath(folder) && QFile::copy(elf, copy))
+        return copy;
+    emit message(tr("Could not make a local copy of %1 for GDB").arg(elf));
+    return elf;
+}
+
+void GdbSession::addProgram(const QString &path, bool first)
+{
+    const QString elf = forGdb(path);
     const QString command = first ? QStringLiteral("-file-exec-and-symbols ") + miQuote(elf)
                                   : QStringLiteral("-interpreter-exec console ") + miQuote(QStringLiteral("add-symbol-file ") + miQuote(elf));
     send(command, [this](const MiRecord &r) {

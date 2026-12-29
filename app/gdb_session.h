@@ -4,6 +4,8 @@
 #include "app/path_map.h"
 #include "app/mi.h"
 
+#include <memory>
+#include <QTemporaryDir>
 #include <QHash>
 #include <QObject>
 #include <QProcess>
@@ -52,6 +54,7 @@ public:
         bool operator==(const ProgramFile &) const = default;
     };
     // Several programs can be in the target. No two of them may be in the same place.
+    QString forGdb(const QString &elf); // the file that GDB should read for it
     void start(const QString &gdb, const std::vector<ProgramFile> &programs);
     // Changes them without letting go of the target.
     void setPrograms(const std::vector<ProgramFile> &programs);
@@ -185,7 +188,9 @@ private:
     std::vector<Breakpoint> m_breakpoints;
     void findSources();
     void listSources();
-    void addProgram(const QString &elf, bool first);
+    void addProgram(const QString &path, bool first);
+    std::unique_ptr<QTemporaryDir> m_copies;
+    int m_copied = 0;
     std::vector<ProgramFile> m_programs;
     void whenListed(std::function<void()> then);
 

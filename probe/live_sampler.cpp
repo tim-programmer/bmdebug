@@ -211,10 +211,17 @@ void LiveSampler::run(const Config &config)
                 connection->core().halt();
             const auto differs = [&](uint32_t address, const std::vector<uint32_t> &code) {
                 try {
-                    for (size_t i = 0; i < code.size(); i++)
-                        if (mem.read32(address + uint32_t(4 * i)) != code[i])
-                            return true;
-                } catch (const std::exception &) { // some flash cannot be read while it is erased
+                    for (size_t i = 0; i < code.size(); i++) {
+                        const uint32_t at = address + uint32_t(4 * i), found = mem.read32(at);
+                        if (found == code[i])
+                            continue;
+                        char text[120];
+                        std::snprintf(text, sizeof text, "The target has 0x%08x at 0x%08x, where the ELF has 0x%08x", found, at, code[i]);
+                        log(text);
+                        return true;
+                    }
+                } catch (const std::exception &error) { // some flash cannot be read while it is erased
+                    logProblem(std::string("Could not compare the target with the ELF: ") + error.what());
                     mem.clearErrors();
                     return true;
                 }

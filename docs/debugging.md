@@ -140,11 +140,15 @@ For a bootloader or two and the application they start (`README.md` says how to 
 ## Source paths
 
 If the program was built somewhere else, such as under WSL, on Windows, in a container or on a
-build server, the ELF has paths that do not exist here. There are two ways to fix that:
+build server, the ELF has paths that do not exist here. There are three ways to fix that:
+
+- **Paths…** in the source view first looks around the ELF by itself. If it finds missing files there, press **Use this**. An ELF opened
+  as `\\wsl.localhost\Ubuntu\home\me\fw\app.elf` is such a case.
 
 - **Find the file…** appears when a source file cannot be opened. Show it where that one file is
   now, and it works out which folder has moved, for all other files in it too.
-- **Paths…** in the source view has the whole list, with as many folders as you like. It shows how
+- **Paths…** also has the whole list. Double-click a missing folder, and choose where it is now, or only the project's main
+  folder. A line that finds nothing says why. It shows how
   many files each one finds, and which folders of the ELF are still missing.
 
 | Folder in the ELF | Folder on this computer |

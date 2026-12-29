@@ -138,6 +138,58 @@ int main(int argc, char **argv)
         CHECK(dialog.summary()->text() == "2 of 2 source files found" && dialog.missing()->topLevelItemCount() == 0);
         CHECK(dialog.rules().size() == 3 && dialog.rules()[0].elf == "/other.elf");
     }
+    std::puts("-- guidance");
+    { // A project that has moved from /home/dev/fw, with the ELF in its build folder.
+        const QString now = one + "/moved", elf = now + "/build/out/app.elf";
+        CHECK(QDir().mkpath(now + "/build/out") && QDir().mkpath(now + "/src/deep") && QDir().mkpath(two + "/lib"));
+        for (const QString &f : {now + "/src/main.c", now + "/src/deep/a.c", two + "/lib/x.c", now + "/lonely.c"})
+            CHECK(QFile::copy(data + "/src/main.c", f));
+        const QStringList files{"/home/dev/fw/src/main.c", "/home/dev/fw/src/deep/a.c", "/opt/sdk/lib/x.c", "/elsewhere/lonely.c"};
+        const auto rules = PathMap::suggest(files, elf, {});
+        CHECK(rules.size() == 1 && rules[0] == (PathMap::Rule{"/home/dev/fw", now, elf})); // and not lonely.c, by its name alone
+        CHECK(PathMap::suggest(files, elf, rules).empty());
+        // The whole path is below a folder, as in \\\\wsl.localhost\\Ubuntu.
+        CHECK(QDir().mkpath(two + "/root/home/dev/fw/src") && QFile::copy(data + "/src/main.c", two + "/root/home/dev/fw/src/main.c"));
+        const auto whole = PathMap::suggest({files[0]}, two + "/root/home/dev/fw/app.elf", {});
+        CHECK(whole.size() == 1 && whole[0].from == "/" && whole[0].to == two + "/root");
+        const PathMap::Rule share = PathMap::learn(files[0], "//wsl.localhost/Ubuntu/home/dev/fw/src/main.c").value_or(PathMap::Rule{});
+#ifdef Q_OS_WIN // elsewhere the two slashes become one
+        CHECK(share.from == "/" && share.to == "//wsl.localhost/Ubuntu");
+        CHECK(PathMap({share}, elf).local(files[1]) == "//wsl.localhost/Ubuntu/home/dev/fw/src/deep/a.c");
+#else
+        CHECK(share.from == "/");
+        // Such a share is a folder like any other here, so GDB can be tried with it.
+        GdbSession gdb;
+        QStringList messages;
+        QObject::connect(&gdb, &GdbSession::message, &gdb, [&](const QString &m) { messages << m; });
+        const QString program = data + "/wsl.elf", network = "/" + program;
+        CHECK(gdb.forGdb(program) == program);
+        const QString copy = gdb.forGdb(network), again = gdb.forGdb(network);
+        CHECK(copy != network && copy != again && copy.endsWith("/wsl.elf") && QFileInfo(copy).size() == QFileInfo(program).size());
+        gdb.start("gdb", {{network, 0}});
+        WAIT(gdb.sources().size() == 2);
+        CHECK(messages.isEmpty() && !QFileInfo::exists(copy)); // that was from before the start
+#endif
+
+        PathDialog dialog({}, elf, files);
+        dialog.show();
+        CHECK(dialog.useSuggestion()->isVisible() && dialog.summary()->text().startsWith("0 of 4"));
+        dialog.grab().save(shots + "/paths-help.png");
+        dialog.useSuggestion()->click();
+        CHECK(!dialog.useSuggestion()->isVisible() && dialog.summary()->text().startsWith("2 of 4") && dialog.hint()->text().isEmpty());
+        dialog.addRule({"/opt/sdk/lib", {}, elf});
+        CHECK(dialog.hint()->text().contains("Choose folder"));
+        dialog.setFolder(one);
+        CHECK(dialog.hint()->text().contains("x.c") && dialog.table()->item(1, 1)->text() == one);
+        dialog.setFolder(two); // one above
+        CHECK(dialog.summary()->text().startsWith("3 of 4") && dialog.hint()->text().isEmpty());
+        CHECK(dialog.table()->item(1, 0)->text() == "/opt/sdk" && dialog.table()->item(1, 1)->text() == two);
+        dialog.addRule({"/typo", two, elf});
+        CHECK(dialog.hint()->text().contains("starts with /typo"));
+        dialog.table()->item(2, 0)->setText("/elsewhere");
+        dialog.table()->item(2, 1)->setText("/no/such");
+        CHECK(dialog.hint()->text().contains("no folder"));
+    }
     QSettings().clear();
     std::printf("%d failures\n", failures);
     return failures != 0;

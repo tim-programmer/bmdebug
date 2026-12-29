@@ -1,8 +1,10 @@
 #include "app/path_map.h"
 
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFileInfo>
 #include <QRegularExpression>
+#include <QSet>
 #include <QSettings>
 #include <algorithm>
 
@@ -129,6 +131,54 @@ std::optional<PathMap::Rule> PathMap::learn(const QString &inElf, const QString 
         return joined.isEmpty() ? relative ? QStringLiteral(".") : QStringLiteral("/") : joined;
     };
     return Rule{folder(from, !path.startsWith(QLatin1Char('/'))), folder(to, false), {}};
+}
+
+std::optional<QString> PathMap::findIn(const QString &folder, const QString &inElf, int parts)
+{
+    const QStringList names = tidy(inElf).split(QLatin1Char('/'), Qt::SkipEmptyParts);
+    for (qsizetype i = 0; i + parts <= names.size(); i++) {
+        if (isWindows(names[i]))
+            continue;
+        const QString path = folder + (folder.endsWith(QLatin1Char('/')) ? QString() : QStringLiteral("/")) + names.mid(i).join(QLatin1Char('/'));
+        if (QFileInfo(path).isFile())
+            return path;
+    }
+    return std::nullopt;
+}
+
+std::vector<PathMap::Rule> PathMap::suggest(const QStringList &files, const QString &elf, const std::vector<Rule> &known)
+{
+    QElapsedTimer timer;
+    timer.start();
+    // The folders around the ELF, but not a server without a share, which can take long.
+    QStringList around;
+    const QString start = QDir::cleanPath(QFileInfo(elf).absolutePath());
+    const qsizetype least = start.startsWith(QStringLiteral("//")) ? 4 : 1;
+    for (QStringList parts = start.split(QLatin1Char('/')); parts.size() >= least; parts.removeLast())
+        around << (parts.size() == 1 && parts[0].isEmpty() ? QStringLiteral("/") : parts.join(QLatin1Char('/')));
+
+    std::vector<Rule> rules = known, found;
+    QSet<QString> tried;
+    for (const QString &file : files) {
+        const QString path = tidy(file), folder = path.section(QLatin1Char('/'), 0, -2);
+        if (tried.contains(folder) || QFileInfo::exists(PathMap(rules, elf).local(file)))
+            continue;
+        tried << folder;
+        for (const QString &place : std::as_const(around)) {
+            if (timer.elapsed() > 1000 || found.size() >= 20)
+                return found;
+            // The name alone could be of another file.
+            const auto local = findIn(place, file, 2);
+            auto rule = local ? learn(file, *local) : std::nullopt;
+            if (!rule)
+                continue;
+            rule->elf = elf;
+            rules.push_back(*rule);
+            found.push_back(*rule);
+            break;
+        }
+    }
+    return found;
 }
 
 std::vector<PathMap::Rule> PathMap::load()

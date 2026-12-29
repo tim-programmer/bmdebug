@@ -32,6 +32,12 @@ public:
     // there is nothing to change.
     static std::optional<Rule> learn(const QString &inElf, const QString &local);
 
+    // Where a file is in a folder, if it is there with at least so many of the last parts of its path.
+    static std::optional<QString> findIn(const QString &folder, const QString &inElf, int parts = 1);
+    // Rules for files that `known` does not find, from what is next to the ELF or in the folders
+    // around it. Only looks in places that the paths name, for a second at most.
+    static std::vector<Rule> suggest(const QStringList &files, const QString &elf, const std::vector<Rule> &known);
+
     static std::vector<Rule> load(); // from the settings
     static void save(const std::vector<Rule> &rules);
 

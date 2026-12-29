@@ -5,6 +5,7 @@
 #include <QDialog>
 
 class QLabel;
+class QPushButton;
 class QTableWidget;
 class QTreeWidget;
 
@@ -18,11 +19,18 @@ public:
     void addRule(const PathMap::Rule &rule);
     QTableWidget *table() const { return m_table; }
     QTreeWidget *missing() const { return m_missing; } // folders with files that were not found
+    // Says that the files of the current row are in this folder. If it is another one of those that
+    // the files are in, such as the project's, changes the row to fit.
+    void setFolder(const QString &folder);
+    QPushButton *useSuggestion() const { return m_use; }
+    QLabel *hint() const { return m_hint; } // on the current row
     QLabel *summary() const { return m_summary; }
 
 private:
     void update();
     void browse();
+    void updateHint();
+    void suggest();
 
     const QString m_elf;
     QStringList m_files;
@@ -30,5 +38,7 @@ private:
     bool m_filling = false;
     QTableWidget *m_table;
     QTreeWidget *m_missing;
-    QLabel *m_summary;
+    QLabel *m_summary, *m_hint, *m_suggestion;
+    QPushButton *m_use;
+    std::vector<PathMap::Rule> m_suggested;
 };
