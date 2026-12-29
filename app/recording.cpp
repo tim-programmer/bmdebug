@@ -44,7 +44,7 @@ std::vector<double> unshuffled(const QByteArray &data, size_t width)
     return rows;
 }
 
-void write(QDataStream &s, const Recording::Table &t)
+void writeTable(QDataStream &s, const Recording::Table &t)
 {
     s << quint32(t.variables.size());
     for (const auto &v : t.variables)
@@ -52,7 +52,7 @@ void write(QDataStream &s, const Recording::Table &t)
     s << shuffled(t.rows, t.variables.size() + 1);
 }
 
-bool read(QDataStream &s, Recording::Table &t, size_t most)
+bool readTable(QDataStream &s, Recording::Table &t, size_t most)
 {
     quint32 count = 0;
     s >> count;
@@ -115,7 +115,7 @@ QByteArray Recording::pack() const
     setUp(s);
     s << kVersion;
     for (const Table *t : {&samples, &stream, &tasks})
-        write(s, *t);
+        writeTable(s, *t);
     for (const int slot : slots_)
         s << qint32(slot);
     s << quint32(resets.size());
@@ -135,7 +135,7 @@ std::optional<Recording> Recording::unpack(const QByteArray &data)
     quint32 version = 0, count = 0;
     s >> version;
     Recording r;
-    if (version != kVersion || !::read(s, r.samples, 8) || !::read(s, r.stream, 4096) || !::read(s, r.tasks, 1))
+    if (version != kVersion || !readTable(s, r.samples, 8) || !readTable(s, r.stream, 4096) || !readTable(s, r.tasks, 1))
         return std::nullopt;
     for (size_t i = 0; i < r.samples.variables.size(); i++) {
         qint32 slot = 0;
