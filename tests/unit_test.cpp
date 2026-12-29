@@ -15,6 +15,7 @@
 #include "probe/core_file.h"
 #include "probe/definitions.h"
 #include "probe/flash.h"
+#include "probe/gdb_remote.h"
 #include "probe/rsp.h"
 #include "probe/rtt.h"
 #include "probe/elf_symbols.h"
@@ -29,6 +30,7 @@
 #include "probe/watcher.h"
 #include "probe/pause.h"
 #include "probe/tcp_socket.h"
+#include "tests/fake_gdb_server.h"
 
 #include <QBuffer>
 #include <QElapsedTimer>
@@ -823,6 +825,84 @@ private slots:
         for (int i = 0; i < 50; i++)
             probe::pauseFor(std::chrono::microseconds(1000));
         QVERIFY2(t.nsecsElapsed() >= 49'000'000 && t.nsecsElapsed() < 400'000'000, qPrintable(QString::number(t.nsecsElapsed())));
+    }
+
+    void flashThroughServer()
+    {
+        using namespace probe;
+        // Across both banks, with every byte that needs escaping, and into RAM.
+        ProgramImage image;
+        Bytes code(0x4800);
+        for (size_t i = 0; i < code.size(); i++)
+            code[i] = uint8_t(i * 7 + i / 256);
+        std::fill_n(code.begin() + 0x1000, 0x1000, 0xFF); // a whole empty sector
+        image.segments = {{0xE400, code}, {0x20000100, Bytes(300, 0x42)}};
+        const auto run = [&](FakeGdbServer &server, ProgramProgress &progress) -> std::string {
+            const uint16_t port = server.start();
+            std::string error;
+            try {
+                GdbRemote remote("localhost", port);
+                const auto result = programTarget(remote, remote, {}, image, AfterProgram::Run, progress);
+                error = QStringLiteral("%1 of %2").arg(result.written).arg(result.sectors).toStdString();
+            } catch (const std::exception &e) {
+                error = e.what();
+            }
+            server.stop();
+            return error;
+        };
+        for (const bool off : {false, true})
+            for (const size_t packet : {size_t(0x200), size_t(0x4000)}) {
+                FakeGdbServer server;
+                server.puttingOff = off;
+                server.packetSize = packet;
+                server.mostRead = off ? 100 : 0xFFFF;
+                Bytes wanted = server.flash;
+                std::copy(code.begin(), code.end(), wanted.begin() + 0xE400);
+                std::copy_n(code.begin() + 0x1C00, 0x2000, server.flash.begin() + 0x10000); // this sector is right already
+                ProgramProgress progress;
+                QCOMPARE(run(server, progress), "3 of 4"); // two of 4 KB, and two of 8 KB
+                QVERIFY(server.flash == wanted); // and what else is in those sectors is still there
+                QVERIFY(server.ram[0x100] == 0x42 && server.ram[0x22B] == 0x42 && server.ram[0x22C] == 0);
+                QCOMPARE(server.erased.load(), 0x4000);
+                QCOMPARE(server.written.load(), 0x4000);
+                QCOMPARE(server.done.load(), 1);
+                QVERIFY(server.complaints.empty());
+                QVERIFY(std::count(server.commands.begin(), server.commands.end(), "flash_load_option no_mass_at_0") == 1);
+
+                FakeGdbServer again; // which finds nothing to do
+                again.flash = server.flash;
+                QCOMPARE(run(again, progress), "0 of 4");
+                QVERIFY(again.erased == 0 && again.written == 0 && again.done == 0);
+            }
+
+        const auto fails = [&](const std::function<void(FakeGdbServer &)> &change) {
+            FakeGdbServer server;
+            change(server);
+            ProgramProgress progress;
+            return QString::fromStdString(run(server, progress));
+        };
+        QVERIFY(fails([](auto &s) { s.map = false; }).contains("does not program flash"));
+        QVERIFY(fails([](auto &s) { s.refusing = true; }).contains("could not write the flash at 0x0000e000 (E.memtype)"));
+        QVERIFY(fails([](auto &s) { s.refusing = s.puttingOff = true; }).contains("could not program the flash (E01)"));
+        QVERIFY(fails([](auto &s) { s.lying = true; }).contains("does not hold what was written"));
+        image.segments[0].address = 0x1E000; // beyond the end
+        QVERIFY(fails([](auto &) {}).contains("knows no flash"));
+        image.segments[0].address = 0xE400;
+
+        // Cancelled: what was sent so far must not turn up in the next attempt.
+        FakeGdbServer server;
+        server.puttingOff = true;
+        server.packetSize = 0x80; // many of them, to be in time
+        ProgramProgress progress;
+        std::thread user([&] {
+            while (server.written == 0)
+                std::this_thread::yield();
+            progress.cancel = true;
+        });
+        const auto text = run(server, progress);
+        user.join();
+        QVERIFY2(text.find("cancelled") != std::string::npos, text.c_str());
+        QCOMPARE(server.done.load(), 1);
     }
 
     void sockets()

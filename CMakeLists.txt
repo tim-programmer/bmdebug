@@ -101,6 +101,9 @@ target_link_libraries(fault_test PRIVATE gui Qt6::Test)
 # Programming. Needs the board and its CMSIS pack, and overwrites the start of its flash.
 add_executable(flash_test tests/flash_test.cpp)
 target_link_libraries(flash_test PRIVATE gui Qt6::Test)
+# The same through another GDB server, which has to run already.
+add_executable(server_flash_test tests/server_flash_test.cpp)
+target_link_libraries(server_flash_test PRIVATE gui Qt6::Test)
 # Memory, disassembly and CPU registers. Needs the board running the PoC program, and an ARM GDB.
 add_executable(machine_test tests/machine_test.cpp)
 target_link_libraries(machine_test PRIVATE gui Qt6::Test)

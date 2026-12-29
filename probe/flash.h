@@ -6,6 +6,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <span>
 #include <string>
 #include <vector>
@@ -50,6 +51,20 @@ struct ProgramProgress {
 struct ProgramResult {
     uint32_t bytes = 0;            // in the program
     uint32_t sectors = 0, written = 0; // sectors that it is in, and those that had to change
+};
+
+// A GDB server that programs flash itself.
+class FlashServer {
+public:
+    virtual ~FlashServer() = default;
+    struct Region {
+        uint32_t start, size, sector;
+    };
+    virtual std::vector<Region> flashRegions() = 0; // none if it does not do this
+    // Whole sectors. Some servers put everything off until finishFlash(), and report errors there.
+    virtual void eraseFlash(uint32_t address, uint32_t size) = 0;
+    virtual void writeFlash(uint32_t address, std::span<const uint8_t> data, const std::function<void(size_t)> &written) = 0;
+    virtual void finishFlash() = 0;
 };
 
 enum class AfterProgram { Run, StopAtMain };

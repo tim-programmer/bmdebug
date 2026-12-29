@@ -26,6 +26,7 @@ public:
     // The first instruction of the program. Some boot ROMs shut the debugger out, and then
     // reset() can only stop there if it knows where that is. 0 if unknown.
     void setEntry(uint32_t address) { m_entry = address & ~1u; }
+    uint32_t entry() const { return m_entry; }
     unsigned resets() const { return m_resets; } // how often reset() was used
     // How often the core was seen to have been reset by something else, such as its own program
     // or a watchdog. Several in quick succession can count as one.

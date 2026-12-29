@@ -1,13 +1,14 @@
 // A target behind somebody else's GDB server, such as OpenOCD, pyOCD or SEGGER's.
 #pragma once
 #include "probe/connection.h"
+#include "probe/flash.h"
 
 #include <map>
 #include <optional>
 
 namespace probe {
 
-class GdbRemote final : public Connection, public Memory, public RunControl {
+class GdbRemote final : public Connection, public Memory, public RunControl, public FlashServer {
 public:
     GdbRemote(const std::string &host, uint16_t port);
     ~GdbRemote() override;
@@ -24,6 +25,12 @@ public:
     Bytes readBytes(uint32_t addr, uint32_t size) override;
     void writeBytes(uint32_t addr, std::span<const uint8_t> data) override;
     void write32(uint32_t addr, uint32_t value) override;
+
+    FlashServer *flashServer() override { return this; }
+    std::vector<Region> flashRegions() override;
+    void eraseFlash(uint32_t address, uint32_t size) override;
+    void writeFlash(uint32_t address, std::span<const uint8_t> data, const std::function<void(size_t)> &written) override;
+    void finishFlash() override;
 
     State state() override;
     Reason reason(uint32_t *address) override;
@@ -54,6 +61,7 @@ private:
     bool isStop(const std::string &reply); // and if so, takes note of it
     void waitForStop(const char *what);
     void readDescription();
+    std::string transfer(const std::string &what); // reads a whole document, or as much as there is
     void point(char action, char type, uint32_t address, uint32_t size);
     Bytes readNamed(const std::string &name);
     void writeNamed(const std::string &name, const Bytes &value);

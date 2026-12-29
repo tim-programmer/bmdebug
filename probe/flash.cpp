@@ -205,6 +205,54 @@ void begin(ProgramProgress &p, ProgramProgress::Step step, size_t total)
     p.step = step;
 }
 
+// The flash that a server offers, in the form that our own routines have.
+std::vector<FlashAlgorithm> asAlgorithms(const std::vector<FlashServer::Region> &regions)
+{
+    std::vector<FlashAlgorithm> all;
+    for (const auto &r : regions) {
+        if (all.empty() || uint64_t(all.back().start) + all.back().size != r.start || uint64_t(all.back().size) + r.size > UINT32_MAX) {
+            FlashAlgorithm a;
+            a.start = r.start;
+            all.push_back(a);
+        }
+        all.back().sectors.push_back({all.back().size, r.sector}); // banks can follow each other
+        all.back().size += r.size;
+    }
+    return all;
+}
+
+// Writes whole sectors, also where they are empty: some servers keep the old contents of what they
+// are not given.
+void programByServer(FlashServer &server, const std::vector<Sector *> &changed, size_t bytes, ProgramProgress &progress)
+{
+    constexpr uint32_t kAtOnce = 0x10000; // so that it can be cancelled in between
+    begin(progress, ProgramProgress::Step::Erase, bytes);
+    try {
+        for (size_t i = 0; i < changed.size();) {
+            check(progress);
+            const uint32_t address = changed[i]->address;
+            uint32_t size = changed[i++]->size;
+            while (i < changed.size() && changed[i]->address == address + size && size + changed[i]->size <= kAtOnce)
+                size += changed[i++]->size;
+            server.eraseFlash(address, size);
+            progress.done += size;
+        }
+        begin(progress, ProgramProgress::Step::Program, bytes);
+        for (const Sector *s : changed)
+            server.writeFlash(s->address, s->wanted, [&](size_t n) {
+                progress.done += uint32_t(n);
+                check(progress);
+            });
+    } catch (const std::exception &) {
+        try { // or it would add what comes next to this
+            server.finishFlash();
+        } catch (const std::exception &) {
+        }
+        throw;
+    }
+    server.finishFlash();
+}
+
 bool isRam(uint32_t a) { return a >= 0x20000000 && a < 0x40000000; }
 
 } // namespace
@@ -328,6 +376,10 @@ ProgramResult programTarget(Memory &memory, RunControl &core, std::span<const Fl
         std::map<uint32_t, Sector> sectors;
     };
     std::vector<Region> regions;
+    FlashServer *const server = memory.flashServer();
+    const auto offered = server ? asAlgorithms(server->flashRegions()) : std::vector<FlashAlgorithm>();
+    for (const auto &a : offered) // these go first
+        regions.push_back({&a, {}});
     for (const auto &a : algorithms)
         regions.push_back({&a, {}});
     std::vector<const Segment *> ram;
@@ -340,7 +392,9 @@ ProgramResult programTarget(Memory &memory, RunControl &core, std::span<const Fl
         if (r == regions.end()) {
             if (!isRam(s.address) || !isRam(last))
                 throw std::runtime_error("the program has " + std::to_string(s.data.size()) + " bytes at " + hex(s.address) +
-                                         ", where this chip has no flash that could be programmed");
+                                         (!server ? ", where this chip has no flash that could be programmed"
+                                          : offered.empty() ? ", and this GDB server does not program flash. Start it with the name of the chip"
+                                                            : ", where the GDB server knows no flash. Was it started for the right chip?"));
             ram.push_back(&s);
             continue;
         }
@@ -353,6 +407,19 @@ ProgramResult programTarget(Memory &memory, RunControl &core, std::span<const Fl
 
     // Halt before the old program changes clocks and such, as the routines expect a fresh chip.
     const uint32_t vectors = image.segments.front().address;
+    bool fresh = false; // it was reset, so it would start by itself
+    const auto resetIfPossible = [&] {
+        try {
+            core.reset(true);
+            // Some servers say that they did it, but the core went on from where it was.
+            fresh = offered.empty() || !core.entry() || (core.readRegister(15) & ~1u) == core.entry();
+        } catch (const std::exception &) { // NXP's server only does it after writing flash
+            if (offered.empty())
+                throw;
+            fresh = false;
+            core.halt();
+        }
+    };
     const auto holdStill = [&](bool reset) {
         core.halt();
         core.setEntry(0);
@@ -375,7 +442,7 @@ ProgramResult programTarget(Memory &memory, RunControl &core, std::span<const Fl
             }
         }
         if (reset)
-            core.reset(true);
+            resetIfPossible();
         core.catchFaults(true);
     };
     // The old program may be resetting the chip again and again, which keeps us out at times.
@@ -440,6 +507,10 @@ ProgramResult programTarget(Memory &memory, RunControl &core, std::span<const Fl
         for (const Sector *s : changed)
             bytes += s->size;
         const FlashAlgorithm &a = *r.algorithm;
+        if (a.code.empty()) {
+            programByServer(*server, changed, bytes, progress);
+            continue;
+        }
         Routines flash(memory, core, a);
         begin(progress, Step::Erase, bytes);
         flash.init(1);
@@ -463,7 +534,7 @@ ProgramResult programTarget(Memory &memory, RunControl &core, std::span<const Fl
     }
     core.setEntry(image.entry);
     if (result.written > 0) // leave nothing behind of the routines
-        core.reset(true);
+        resetIfPossible();
     for (const Segment *s : ram)
         memory.writeBytes(s->address, s->data);
 
@@ -480,7 +551,7 @@ ProgramResult programTarget(Memory &memory, RunControl &core, std::span<const Fl
         }
 
     core.catchFaults(false);
-    if (ram.size() == image.segments.size()) { // nothing would start it after a reset
+    if (ram.size() == image.segments.size() || !fresh) { // nothing would start it after a reset, or there was none
         clearInterrupts(memory);
         memory.write32(VTOR, vectors);
         core.writeRegister(13, memory.read32(vectors));

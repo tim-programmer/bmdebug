@@ -74,7 +74,8 @@ chip maker's CMSIS pack: either one that pyOCD installed (`pyocd pack install mc
   programming. If an ordinary connection fails for a second, the app asks such a chip for a debug session, the way the
   CMSIS pack does. That resets the chip, and the status bar says so. It does not get around a chip that was locked on purpose.
 - A program made for RAM is loaded there. It needs no chip or pack, and is gone after a reset.
-- It needs a probe or J-Link, not a GDB server, and no other GDB connected through Serve GDB.
+- Through a GDB server it works too, and needs no pack: the server writes the flash, as with GDB's `load`. It has to be started
+  for the right chip. See `docs/debugging.md`. No other GDB may be connected through Serve GDB.
 - Protection settings, option bytes and the like are not touched.
 - Tested only on the FRDM-MCXN947 with its onboard probe, in internal flash.
 

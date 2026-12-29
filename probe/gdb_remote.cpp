@@ -1,4 +1,5 @@
 #include "probe/gdb_remote.h"
+#include "probe/pause.h"
 #include "probe/rsp.h"
 #include "probe/tcp_socket.h"
 
@@ -221,7 +222,7 @@ std::vector<std::string> GdbRemote::askAll(Socket &s, const std::vector<std::str
 
 std::vector<uint32_t> GdbRemote::batch(std::span<const Op> ops)
 {
-    const uint32_t most = uint32_t((m_packetSize - 8) / 2) & ~3u;
+    const uint32_t most = uint32_t((m_packetSize - 32) / 2) & ~3u;
     struct Block { uint32_t address, bytes; size_t packet; };
     struct Part { size_t block; uint32_t offset, bytes; };
     std::vector<std::string> packets;
@@ -314,13 +315,23 @@ void GdbRemote::repeat(std::span<const uint32_t> addrs,
 Bytes GdbRemote::readBytes(uint32_t addr, uint32_t size)
 {
     std::vector<std::string> packets;
-    const uint32_t most = uint32_t(m_packetSize - 8) / 2;
+    const uint32_t most = uint32_t((m_packetSize - 32) / 2) & ~3u;
     for (uint32_t at = 0; at < size; at += most)
         packets.push_back(text("m%x,%x", addr + at, std::min(most, size - at)));
     Bytes out;
     for (const auto &r : askAll(reader(), packets)) {
         const Bytes part = r.size() % 2 ? Bytes() : rsp::unhex(r); // errors are "Exx"
+        const size_t wanted = std::min<size_t>(most, size - out.size());
         out.insert(out.end(), part.begin(), part.end());
+        // A server may send less than it was asked for.
+        for (size_t got = part.size(); got < wanted && got > 0;) {
+            const std::string more = ask(reader(), text("m%zx,%zx", size_t(addr) + out.size(), wanted - got));
+            const Bytes rest = more.size() % 2 ? Bytes() : rsp::unhex(more);
+            if (rest.empty() || rest.size() > wanted - got)
+                break;
+            out.insert(out.end(), rest.begin(), rest.end());
+            got += rest.size();
+        }
     }
     if (out.size() != size)
         throw std::runtime_error(text("the GDB server could not read 0x%08x", addr));
@@ -434,30 +445,64 @@ void GdbRemote::reset(bool stop)
 {
     m_resets++;
     halt();
-    std::string reply = ask(*m_control, "qRcmd," + rsp::hex(std::string("reset halt")), 10000);
-    if (reply.empty() || reply[0] == 'E')
-        reply = ask(*m_control, "qRcmd," + rsp::hex(std::string("reset")), 10000);
-    if (reply.empty() || reply[0] == 'E')
+    // The server may only get hold of the core after a boot ROM, when the program already runs. Or it
+    // stops in there, with the chip not set up yet. A breakpoint on the program helps with both.
+    bool guard = stop && m_entry && !isRam(m_entry) && !m_breakpoints.contains(m_entry);
+    try {
+        if (guard)
+            setBreakpoint(m_entry);
+    } catch (const std::exception &) { // none left
+        guard = false;
+    }
+    const auto done = [&] {
+        if (std::exchange(guard, false))
+            clearBreakpoint(m_entry);
+    };
+    const auto works = [&](const std::string &command) {
+        const std::string reply = ask(*m_control, "qRcmd," + rsp::hex(command), 10000);
+        if (reply.empty() || reply[0] == 'E')
+            return false;
+        // NXP's says what went wrong as if that were the output.
+        const Bytes output = reply == "OK" || reply.size() % 2 ? Bytes() : rsp::unhex(reply);
+        return std::string(output.begin(), output.end()).find("ailed") == std::string::npos;
+    };
+    if (!works("reset halt") && !works("reset")) {
+        done();
         throw std::runtime_error("the GDB server has no working reset command");
+    }
     m_running = false;
+    if (guard && (readRegister(15) & ~1u) != m_entry) {
+        resume();
+        const auto end = Clock::now() + std::chrono::seconds(1);
+        while (state() == State::Running && Clock::now() < end)
+            pauseFor(std::chrono::milliseconds(2));
+        halt();
+    }
+    done();
     m_asked = Reason::Request;
     if (!stop)
         resume();
 }
 
-// Finds out what the server numbers its registers.
-void GdbRemote::readDescription()
+std::string GdbRemote::transfer(const std::string &what)
 {
     std::string xml;
     const size_t piece = std::min<size_t>(m_packetSize - 8, 4000);
     for (int i = 0; i < 200; i++) {
-        const std::string r = ask(*m_control, text("qXfer:features:read:target.xml:%zx,%zx", xml.size(), piece));
+        const std::string r = ask(*m_control, "qXfer:" + what + text(":%zx,%zx", xml.size(), piece));
         if (r.empty() || (r[0] != 'm' && r[0] != 'l'))
             break;
         xml += r.substr(1);
         if (r[0] == 'l')
             break;
     }
+    return xml;
+}
+
+// Finds out what the server numbers its registers.
+void GdbRemote::readDescription()
+{
+    const std::string xml = transfer("features:read:target.xml");
     unsigned next = 0;
     for (size_t at = xml.find("<reg "); at != std::string::npos; at = xml.find("<reg ", at + 1)) {
         const std::string tag = xml.substr(at, xml.find('>', at) - at);
@@ -565,6 +610,76 @@ void GdbRemote::writeRegister(uint8_t n, uint32_t value)
     Bytes data = readNamed(name);
     std::memcpy(&data.at(offset), &value, std::min<size_t>(4, data.size() - offset));
     writeNamed(name, data);
+}
+
+std::vector<FlashServer::Region> GdbRemote::flashRegions()
+{
+    halt();
+    const std::string xml = transfer("memory-map:read:");
+    std::vector<Region> regions;
+    for (size_t at = xml.find("<memory "); at != std::string::npos; at = xml.find("<memory ", at + 1)) {
+        const size_t end = xml.find('>', at);
+        if (end == std::string::npos)
+            break;
+        const auto number = [&](const std::string &s, const char *name) -> uint64_t { // in either kind of quotes
+            const size_t start = s.find(std::string(name) + "=");
+            return start == std::string::npos ? 0 : std::strtoull(&s[std::min(start + std::strlen(name) + 2, s.size())], nullptr, 0);
+        };
+        const std::string tag = xml.substr(at, end - at), inside = xml.substr(end, xml.find("</memory>", end) - end);
+        if (tag.find("type=\"flash\"") == std::string::npos && tag.find("type='flash'") == std::string::npos)
+            continue;
+        uint64_t sector = 0;
+        if (const size_t p = inside.find("blocksize"); p != std::string::npos && inside.find('>', p) != std::string::npos)
+            sector = std::strtoull(&inside[inside.find('>', p) + 1], nullptr, 0);
+        const uint64_t start = number(tag, "start"), size = number(tag, "length");
+        if (size && sector && start % sector == 0 && size % sector == 0 && start + size <= uint64_t(1) << 32 && size < uint64_t(1) << 32)
+            regions.push_back({uint32_t(start), uint32_t(size), uint32_t(sector)});
+    }
+    std::sort(regions.begin(), regions.end(), [](const Region &a, const Region &b) { return a.start < b.start; });
+    // NXP's may erase the whole chip if something is written to address 0. Others do not know this.
+    if (!regions.empty())
+        ask(*m_control, "qRcmd," + rsp::hex(std::string("flash_load_option no_mass_at_0")));
+    return regions;
+}
+
+static void expectOk(const std::string &reply, const std::string &what)
+{
+    if (reply != "OK")
+        throw std::runtime_error("the GDB server could not " + what +
+                                 (reply.empty() ? ": it does not know how" : reply[0] == 'E' ? " (" + reply + ")" : std::string()));
+}
+
+constexpr int kFlashTimeoutMs = 120'000; // for as much as a server does at a time
+
+void GdbRemote::eraseFlash(uint32_t address, uint32_t size)
+{
+    expectOk(ask(*m_control, text("vFlashErase:%x,%x", address, size), kFlashTimeoutMs), text("erase the flash at 0x%08x", address));
+}
+
+void GdbRemote::writeFlash(uint32_t address, std::span<const uint8_t> data, const std::function<void(size_t)> &written)
+{
+    while (!data.empty()) {
+        std::string packet = text("vFlashWrite:%x:", address);
+        size_t n = 0;
+        for (size_t length = packet.size() + 8; n < data.size(); n++) {
+            const char c = char(data[n]);
+            length += c == '$' || c == '#' || c == '}' || c == '*' ? 2 : 1; // as they are escaped
+            if (length > m_packetSize)
+                break;
+            packet += c;
+        }
+        expectOk(ask(*m_control, packet, kFlashTimeoutMs), text("write the flash at 0x%08x", address));
+        address += uint32_t(n);
+        data = data.subspan(n);
+        written(n);
+    }
+}
+
+void GdbRemote::finishFlash()
+{
+    const std::string reply = ask(*m_control, "vFlashDone", kFlashTimeoutMs);
+    // NXP's does this at every time but the first.
+    expectOk(reply, std::string("program the flash") + (reply == "E22" ? ". Restarting the server may help" : ""));
 }
 
 void GdbRemote::point(char action, char type, uint32_t address, uint32_t size)

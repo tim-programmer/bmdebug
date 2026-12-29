@@ -2101,10 +2101,6 @@ void MainWindow::program()
         statusBar()->showMessage(tr("Open the firmware's ELF first."), 5000);
         return;
     }
-    if (probe::Endpoint::Kind(m_kind->currentData().toInt()) == probe::Endpoint::Kind::GdbServer) {
-        statusBar()->showMessage(tr("Programming needs a direct connection to the probe, not through a GDB server."), 8000);
-        return;
-    }
     if (m_gdb && m_gdb->connected()) {
         statusBar()->showMessage(tr("Another GDB is connected through Serve GDB. Disconnect it first."), 8000);
         return;
@@ -2134,10 +2130,19 @@ void MainWindow::program()
         if (!std::all_of(p->image.segments.begin(), p->image.segments.end(), inRam)) {
             // Another program is probably for the same chip, but that is worth a question.
             const bool known = QSettings().value(QStringLiteral("chips")).toMap().contains(m_elfPath) && chip();
-            const auto c = known ? chip() : askChip();
-            if (!c)
+            // A GDB server usually programs flash itself. If not, our routines are for a chip that was chosen.
+            const bool server = m_kind->currentData().toInt() == int(probe::Endpoint::Kind::GdbServer);
+            const auto c = known ? chip() : server ? std::nullopt : askChip();
+            if (!c && !server)
                 return;
-            p->algorithms = flashAlgorithms(*c);
+            try {
+                if (c)
+                    p->algorithms = flashAlgorithms(*c);
+            } catch (const std::exception &) {
+                if (!server)
+                    throw;
+            }
+            p->flash = true;
             p->image.entry = firstEntry();
         }
     } catch (const std::exception &e) {
@@ -2186,7 +2191,7 @@ void MainWindow::checkProgramming()
         m_programmed.get();
         m_sampler.programLoaded(p->all);
         m_checkPlaces = true;
-        statusBar()->showMessage(p->algorithms.empty() ? tr("Loaded %L1 bytes into RAM").arg(p->result.bytes)
+        statusBar()->showMessage(!p->flash ? tr("Loaded %L1 bytes into RAM").arg(p->result.bytes)
                                  : p->result.written ? tr("Programmed and checked %L1 bytes. %2 of %3 sectors had changed")
                                                            .arg(p->result.bytes).arg(p->result.written).arg(p->result.sectors)
                                                      : tr("The flash already holds this program, so nothing was written"), 10000);

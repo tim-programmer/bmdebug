@@ -189,6 +189,7 @@ private:
     struct Programming {
         probe::ProgramImage image;
         bool all = false; // of the programs
+        bool flash = false; // rather than only RAM
         std::vector<probe::FlashAlgorithm> algorithms;
         probe::AfterProgram after;
         probe::ProgramProgress progress;

@@ -48,6 +48,22 @@ Start the server yourself and give its address, such as `localhost:3333`.
   `-gdb-max-connections 2`, or connect GDB to the app with **Serve GDB**.
 - OpenOCD returns zeros for unreadable addresses unless `gdb_report_data_abort enable` is set.
 
+**Programming flash** through a server uses its own flash support, with GDB's standard commands (`vFlashErase` and so on). The app
+still compares first, has only changed sectors written, keeps the rest of those sectors, and reads everything back.
+
+- If a server offers no flash, the app's own routines run through it, provided that a chip was chosen in the menu of **Program** before.
+- NXP LinkServer erases the *whole* chip by default when something is loaded at address 0. The app switches that off first.
+- Cancelling waits until the server has finished what it already has.
+
+| Server | Programming the FRDM-MCXN947 |
+|---|---|
+| NXP LinkServer | works, but only once: on this chip it fails at every later write, with plain GDB too. Restart it for the next one |
+| pyOCD 0.46.1 | fails in its own flash routine (`flash init failure`), also with `pyocd load`. The app says so |
+| One without flash support | works with our routines. Tested with this app's own server |
+| OpenOCD, SEGGER's | not tried: OpenOCD has no flash driver for this chip, and we have no J-Link |
+
+`server_flash_test` checks this on the board; how to run it is at the top of `tests/server_flash_test.cpp`.
+
 ## Source debugging
 
 **Source** (F4) shows the source, call stack and local variables. It needs

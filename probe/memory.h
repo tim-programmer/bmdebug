@@ -9,6 +9,7 @@
 namespace probe {
 
 using Bytes = std::vector<uint8_t>;
+class FlashServer;
 
 // An access that never ends. It blocks every later one, until the target's reset pin is used.
 class BusStuck : public std::runtime_error {
@@ -76,6 +77,9 @@ public:
 
     // After a failed access, some connections refuse everything until this is called.
     virtual void clearErrors() { }
+
+    // If whatever is in between can program the flash by itself, see probe/flash.h.
+    virtual FlashServer *flashServer() { return nullptr; }
 };
 
 } // namespace probe

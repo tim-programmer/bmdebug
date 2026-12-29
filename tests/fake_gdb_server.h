@@ -1,0 +1,165 @@
+// An imitation GDB server that programs flash, for tests without hardware. It can do that in the
+// different ways that real ones do.
+#pragma once
+#include "probe/rsp.h"
+#include "probe/tcp_socket.h"
+
+#include <algorithm>
+#include <atomic>
+#include <cstdio>
+#include <map>
+#include <string>
+#include <thread>
+#include <utility>
+#include <vector>
+
+struct FakeGdbServer {
+    // Set these before start(). The flash has two banks of 64 KB from 0, with sectors of 4 and 8 KB.
+    bool map = true;       // offers its flash
+    bool puttingOff = false; // until vFlashDone, and keeps what it was not given, as pyOCD does
+    bool refusing = false; // fails to write
+    bool lying = false;    // says OK, and writes nothing
+    size_t packetSize = 0x400;
+    unsigned mostRead = 0xFFFF; // sends no more bytes than this at a time
+
+    probe::Bytes flash = probe::Bytes(0x20000, 0xAA), ram = probe::Bytes(0x10000);
+    std::atomic<int> erased = 0, written = 0, done = 0; // bytes, bytes, and how often
+    std::vector<std::string> commands, complaints;
+
+    ~FakeGdbServer() { stop(); }
+    uint16_t start()
+    {
+        m_listener = probe::TcpSocket::listen(0);
+        m_thread = std::thread([this] { serve(); });
+        return m_listener.port();
+    }
+    void stop()
+    {
+        m_stop = true;
+        if (m_thread.joinable())
+            m_thread.join();
+    }
+
+private:
+    uint8_t *at(uint32_t address, size_t size)
+    {
+        if (address + size <= flash.size())
+            return &flash[address];
+        if (address >= 0x20000000 && address - 0x20000000 + size <= ram.size())
+            return &ram[address - 0x20000000];
+        return nullptr;
+    }
+
+    std::string answer(const std::string &p)
+    {
+        namespace rsp = probe::rsp;
+        unsigned a = 0, n = 0;
+        if (p.starts_with("qSupported"))
+            return [&] { char s[60]; std::snprintf(s, sizeof s, "PacketSize=%zx;QStartNoAckMode+", packetSize); return std::string(s); }();
+        if (p == "QStartNoAckMode")
+            return "OK";
+        if (p == "?")
+            return "S05";
+        if (std::sscanf(p.c_str(), "qXfer:memory-map:read::%x,%x", &a, &n) == 2) {
+            const std::string all = "<memory-map><memory type=\"ram\" start=\"0x20000000\" length=\"0x10000\"/>\n"
+                                    "<memory type='flash' start='0x10000' length='0x10000'><property name='blocksize'>0x2000</property></memory>"
+                                    "<memory type=\"flash\" start=\"0\" length=\"65536\"> <property name=\"blocksize\">4096</property></memory></memory-map>";
+            if (!map)
+                return "";
+            return (a + n < all.size() ? "m" : "l") + all.substr(std::min<size_t>(a, all.size()), n);
+        }
+        if (p.starts_with("qRcmd,")) {
+            const auto text = rsp::unhex(p.substr(6));
+            commands.emplace_back(text.begin(), text.end());
+            return "OK";
+        }
+        if (std::sscanf(p.c_str(), "m%x,%x", &a, &n) == 2) {
+            n = std::min(n, mostRead);
+            if (a >= 0xE0000000)
+                return std::string(2 * n, '0');
+            const uint8_t *data = at(a, n);
+            return data ? rsp::hex({data, n}) : "E01";
+        }
+        if (std::sscanf(p.c_str(), "M%x,%x:", &a, &n) == 2) {
+            if (a < flash.size())
+                complaints.push_back("a plain write to flash");
+            const auto data = rsp::unhex(p.substr(p.find(':') + 1));
+            if (uint8_t *to = at(a, n))
+                std::copy(data.begin(), data.end(), to);
+            return "OK";
+        }
+        if (p[0] == 'p')
+            return "00000000";
+        if (p[0] == 'P' || p[0] == 'Z' || p[0] == 'z')
+            return "OK";
+        if (std::sscanf(p.c_str(), "vFlashErase:%x,%x", &a, &n) == 2) {
+            const uint32_t sector = a < 0x10000 ? 0x1000 : 0x2000;
+            if (a % sector || n % sector || a + n > flash.size())
+                complaints.push_back("erasing part of a sector");
+            erased += int(n);
+            if (!puttingOff && !lying)
+                std::fill_n(flash.begin() + a, n, 0xFF);
+            return "OK";
+        }
+        if (std::sscanf(p.c_str(), "vFlashWrite:%x:", &a) == 1) {
+            const std::string data = p.substr(p.find(':', 12) + 1);
+            written += int(data.size());
+            if (p.size() > packetSize)
+                complaints.push_back("too large a packet");
+            if (refusing && !puttingOff)
+                return "E.memtype";
+            for (size_t i = 0; i < data.size(); i++) {
+                if (m_waiting.contains(a + uint32_t(i)))
+                    complaints.push_back("left from before");
+                m_waiting[a + uint32_t(i)] = uint8_t(data[i]);
+            }
+            return "OK";
+        }
+        if (p == "vFlashDone") {
+            done++;
+            for (const auto &[address, value] : std::exchange(m_waiting, {}))
+                if (!lying && !refusing)
+                    flash[address] = value;
+            return refusing ? "E01" : "OK";
+        }
+        return "";
+    }
+
+    void serve()
+    {
+        while (!m_stop) {
+            auto client = m_listener.accept(20);
+            if (!client)
+                continue;
+            std::string buffer;
+            char data[65536];
+            try {
+                while (!m_stop) {
+                    if (const auto some = client.receive(data, sizeof data, 20))
+                        buffer += *some;
+                    while (!buffer.empty()) {
+                        if (buffer[0] == 3)
+                            client.send(probe::rsp::frame("S02"), 1000);
+                        if (buffer[0] != '$') {
+                            buffer.erase(0, 1);
+                            continue;
+                        }
+                        std::string payload;
+                        if (probe::rsp::unframe(buffer, payload) == probe::rsp::Parse::Incomplete)
+                            break;
+                        // Real ones acknowledge until told not to; more does no harm here.
+                        client.send("+", 1000);
+                        if (payload != "c")
+                            client.send(probe::rsp::frame(answer(payload)), 1000);
+                    }
+                }
+            } catch (const std::exception &) { // it has gone
+            }
+        }
+    }
+
+    std::map<uint32_t, uint8_t> m_waiting;
+    probe::TcpSocket m_listener;
+    std::thread m_thread;
+    std::atomic<bool> m_stop = false;
+};
