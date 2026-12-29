@@ -177,6 +177,7 @@ MainWindow::MainWindow()
     m_tasks->setTimeline(QSettings().value(QStringLiteral("timeline"), true).toBool());
     connect(m_tasks, &TaskPanel::timelineChanged, this, [this](bool on) {
         QSettings().setValue(QStringLiteral("timeline"), on);
+        m_traffic->setOn(TrafficPanel::Timeline, on); // the same switch
         updateTimeline();
     });
     connect(m_tasksDock->toggleViewAction(), &QAction::toggled, this, &MainWindow::updateTimeline, Qt::QueuedConnection);
@@ -284,6 +285,7 @@ MainWindow::MainWindow()
     });
     connect(m_profilePanel, &ProfilePanel::codeRequested, m_cpu, &CpuPanel::codeRequested);
     m_traffic = new TrafficPanel;
+    m_traffic->setOn(TrafficPanel::Timeline, QSettings().value(QStringLiteral("timeline"), true).toBool());
     m_trafficDock = addPanel(tr("Bandwidth"), "bandwidth", m_traffic, Qt::RightDockWidgetArea);
     connect(m_traffic, &TrafficPanel::switched, this, &MainWindow::trafficSwitched);
     m_log = new LogPanel;
@@ -1095,6 +1097,7 @@ bool MainWindow::reads(TrafficPanel::Use use) const
 
 void MainWindow::trafficSwitched()
 {
+    m_tasks->setTimeline(m_traffic->on(TrafficPanel::Timeline));
     updateTimeline();
     applySelection();
     streamChosen();
@@ -1386,7 +1389,7 @@ void MainWindow::updateValues(const probe::LiveSampler::Status &status)
         panel->setLive(live && reads(TrafficPanel::Values));
     // In a bootloader, the RAM of the kernel's tasks may hold anything.
     const bool elsewhere = !m_running.isEmpty() && m_running != m_elfPath;
-    m_tasks->setLive(live && !elsewhere && reads(TrafficPanel::Tasks));
+    m_tasks->setLive(live && !elsewhere && reads(TrafficPanel::Tasks), status.recorded);
     m_registers->setLive(live && reads(TrafficPanel::Registers));
     if (live)
         m_registers->model()->setRecorded(status.recorded);

@@ -12,6 +12,7 @@
 #include <QSortFilterProxyModel>
 #include <QTreeView>
 #include <QVBoxLayout>
+#include <utility>
 
 namespace {
 
@@ -215,6 +216,7 @@ TaskPanel::TaskPanel(QWidget *parent) : QWidget(parent)
     m_timeline->setToolTip(tr("Samples which task is running, along with the plotted variables, and shows it below them.\n"
                               "This slows sampling as much as plotting one more variable. Without it, the CPU load\n"
                               "is still shown if the program has configGENERATE_RUN_TIME_STATS."));
+    connect(m_timeline, &QCheckBox::toggled, this, &TaskPanel::showSummary);
     connect(m_timeline, &QCheckBox::toggled, this, &TaskPanel::timelineChanged);
     auto *top = new QHBoxLayout;
     top->addWidget(m_summary, 1);
@@ -230,6 +232,7 @@ void TaskPanel::show(const probe::Rtos &rtos)
     m_model->setTasks(rtos.tasks());
     if (!rtos.tasks().empty())
         m_table->setColumnHidden(TaskModel::Number, !rtos.tasks().front().number);
+    m_counted = rtos.complete() && !rtos.tasks().empty() && rtos.tasks().front().runTime;
     const QString name = QString::fromStdString(rtos.name());
     m_state = !rtos.started() ? tr("%1 has not started yet").arg(name)
                        : rtos.complete() ? tr("%1, %2 tasks, tick %L3").arg(name).arg(rtos.tasks().size()).arg(rtos.ticks())
@@ -251,7 +254,12 @@ void TaskPanel::clear()
     m_hints->hide();
 }
 
-void TaskPanel::setLive(bool live) { m_model->setLive(live); }
+void TaskPanel::setLive(bool live, bool recorded)
+{
+    m_model->setLive(live);
+    if (std::exchange(m_sampling, live && !recorded) != m_sampling)
+        showSummary();
+}
 
 void TaskPanel::setLoad(const std::map<uint32_t, double> &load)
 {
@@ -268,10 +276,24 @@ void TaskPanel::setLoad(const std::map<uint32_t, double> &load)
     showSummary();
 }
 
-void TaskPanel::showSummary() { m_summary->setText(m_busy.isEmpty() ? m_state : m_state + QStringLiteral("  ·  ") + m_busy); }
+void TaskPanel::showSummary()
+{
+    QString load = m_busy;
+    if (load.isEmpty() && m_sampling && !m_counted && m_model->rowCount() > 0) { // why the column is empty
+        if (!m_timeline->isEnabled())
+            load = tr("the CPU load of this program cannot be sampled");
+        else if (!m_timeline->isChecked())
+            load = tr("CPU load is off: tick “%1” to see it").arg(m_timeline->text());
+    }
+    m_summary->setText(load.isEmpty() ? m_state : m_state + QStringLiteral("  ·  ") + load);
+}
 
 bool TaskPanel::timeline() const { return m_timeline->isEnabled() && m_timeline->isChecked(); }
 
 void TaskPanel::setTimeline(bool on) { m_timeline->setChecked(on); }
 
-void TaskPanel::setTimelinePossible(bool possible) { m_timeline->setEnabled(possible); }
+void TaskPanel::setTimelinePossible(bool possible)
+{
+    m_timeline->setEnabled(possible);
+    showSummary();
+}

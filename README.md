@@ -192,6 +192,7 @@ For exact times, and interrupts too, the firmware can record events itself: see 
 **CPU load and timeline** also samples which task is running, along with the plotted variables.
 The plot then shows when each task ran, on the same time axis, and the table each one's share
 of the core over the last second. With the plot frozen, it is the share of the visible part.
+**Task timeline** in the *Bandwidth* window is the same switch.
 
 **Where a task waits:** halt the core, then double-click the task. The source view shows the line,
 with the task's call stack and local variables. See `docs/debugging.md`.

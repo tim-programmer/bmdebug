@@ -47,7 +47,8 @@ public:
     bool timeline() const;
     void setTimeline(bool on);
     void setTimelinePossible(bool possible);
-    void setLive(bool live); // if not, the last state is shown in grey
+    // If not live, the last state is shown in grey. In a snapshot nothing more can be sampled.
+    void setLive(bool live, bool recorded = false);
 
     QTreeView *table() const { return m_table; }
     QLabel *summary() const { return m_summary; }
@@ -64,5 +65,6 @@ private:
 
     QCheckBox *m_timeline;
     QString m_state, m_busy; // parts of the summary
+    bool m_sampling = false, m_counted = false; // the latter: the kernel counts the load itself
     QLabel *m_summary, *m_hints;
 };

@@ -63,6 +63,8 @@ int main(int argc, char **argv)
         t.setOn(T::Timeline, false);
         settle();
         CHECK(t.rate(T::Timeline) == 0 && t.rate(T::Tasks) > 100 && w.taskHistory().variables().empty());
+        // The box by the table is the same switch.
+        CHECK(!w.tasks()->timeline() && !w.tasks()->summary()->text().contains("CPU load is off")); // by the kernel's own counters
         t.setOn(T::Tasks, false);
         settle();
         print();
@@ -71,6 +73,11 @@ int main(int argc, char **argv)
         t.setOn(T::Tasks, true);
         settle();
         CHECK(t.rate(T::Timeline) > 1000 && t.rate(T::Tasks) > 100);
+        CHECK(w.tasks()->timeline() && w.tasks()->summary()->text().contains("% busy"));
+        w.tasks()->setTimeline(false);
+        CHECK(!t.on(T::Timeline) && t.row(T::Timeline)->checkState(0) == Qt::Unchecked);
+        w.tasks()->setTimeline(true);
+        CHECK(t.on(T::Timeline));
         w.stop();
         std::printf("%d failure(s)\n", failures);
         return failures != 0;

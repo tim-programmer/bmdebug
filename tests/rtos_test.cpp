@@ -159,7 +159,7 @@ static void testWindow(const QString &elf, const QString &shots, bool minimal)
     QTest::qWait(500);
     CHECK(w.tasks()->table()->isColumnHidden(TaskModel::Number) == minimal);
     if (minimal) {
-        CHECK(cell(w, "worker", TaskModel::Load).data().toString().isEmpty() && !w.tasks()->summary()->text().contains("busy"));
+        CHECK(cell(w, "worker", TaskModel::Load).data().toString().isEmpty() && w.tasks()->summary()->text().contains("CPU load is off"));
     } else { // then the kernel's own counters tell
         QTest::qWait(3000);
         const double worker = cell(w, "worker", TaskModel::Load).data(TaskModel::SortRole).toDouble(), quick = cell(w, "quick", TaskModel::Load).data(TaskModel::SortRole).toDouble();
