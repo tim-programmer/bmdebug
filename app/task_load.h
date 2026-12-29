@@ -5,11 +5,19 @@
 
 #include <cstdint>
 #include <map>
+#include <vector>
 
 // Each sample stands for the time until the next one, unless that is a gap in the recording,
 // such as when the core was halted. Returns the longest time that is still not a gap, given
 // samples [begin, end).
 double longestStep(const History &history, uint64_t begin, uint64_t end);
+
+// Stands for all interrupts where a task's `id` is expected. No control block is there.
+constexpr uint32_t kInterrupts = 1;
+
+// Of rows of time plus one value per variable: where an interrupt is active by `icsr`, the
+// value of `current` becomes kInterrupts. Without both in `variables`, nothing changes.
+void markInterrupts(const std::vector<probe::Variable> &variables, std::vector<double> &rows, const probe::Variable &current, const probe::Variable &icsr);
 
 // Shares of the time from `from` to `to`, by the value of the history's only variable. They
 // add up to 1, or there are none.

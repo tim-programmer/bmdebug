@@ -45,6 +45,9 @@ public:
     void setLoad(const std::map<uint32_t, double> &load);
     // Whether to sample which task runs, which the load and the timeline need.
     bool timeline() const;
+    // Whether to sample with it if an interrupt is active, for a row of its own.
+    bool interrupts() const;
+    void setInterrupts(bool on);
     void setTimeline(bool on);
     void setTimelinePossible(bool possible);
     // If not live, the last state is shown in grey. In a snapshot nothing more can be sampled.
@@ -56,14 +59,18 @@ public:
 
 signals:
     void timelineChanged(bool on);
+    void interruptsChanged(bool on);
     void stackRequested(const probe::RtosTask &task);
 
 private:
     TaskModel *m_model;
     QTreeView *m_table;
     void showSummary();
+    void showTasks();
 
-    QCheckBox *m_timeline;
+    QCheckBox *m_timeline, *m_interrupts;
+    std::vector<probe::RtosTask> m_tasks; // without the row for the interrupts
+    bool m_interruptLoad = false;         // whether there is some
     QString m_state, m_busy; // parts of the summary
     bool m_sampling = false, m_counted = false; // the latter: the kernel counts the load itself
     QLabel *m_summary, *m_hints;

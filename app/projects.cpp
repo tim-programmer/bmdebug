@@ -154,6 +154,7 @@ bool MainWindow::saveProject(const QString &path, QString *error)
     o["sourcePaths"] = paths;
     o["showTasks"] = QSettings().value(key("showTasks"), true).toBool();
     o["taskTimeline"] = QSettings().value(key("timeline"), true).toBool();
+    o["taskInterrupts"] = QSettings().value(key("taskInterrupts"), false).toBool();
     o["window"] = QJsonObject{{"layout", QString::fromLatin1(saveState(kLayout).toBase64())}, {"geometry", QString::fromLatin1(saveGeometry().toBase64())},
                               {"main", QString::fromLatin1(m_area->save())}};
 
@@ -244,6 +245,7 @@ bool MainWindow::openProject(const QString &path)
     QSettings settings;
     m_tasks->setTimeline(o["taskTimeline"].toBool(true));
     settings.setValue(key("timeline"), o["taskTimeline"].toBool(true));
+    m_tasks->setInterrupts(o["taskInterrupts"].toBool());
     m_elfPath = elf; // so that this is about the right program
     m_elfOrigin.clear();
     if (const auto r = registerChip(); r && o["registersInSnapshots"].isArray())

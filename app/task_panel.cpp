@@ -1,5 +1,6 @@
 #include "app/task_panel.h"
 #include "app/bar_delegate.h"
+#include "app/task_load.h"
 
 #include <QApplication>
 #include <QCheckBox>
@@ -87,7 +88,7 @@ QVariant TaskModel::headerData(int section, Qt::Orientation orientation, int rol
     }
     if (role == Qt::ToolTipRole && section == Load)
         return tr("Share of the core's time over the last second, or over the visible part of a frozen plot.\n"
-                  "Interrupts count for the task that they interrupt.\n"
+                  "Interrupts count for the task that they interrupt, unless they have a row of their own.\n"
                   "Without the timeline it comes from FreeRTOS's own run-time counters, if it has them.");
     if (role == Qt::ToolTipRole && section == Number)
         return tr("Counts up with every task that is created, so it tells apart two of the same name");
@@ -107,6 +108,12 @@ QVariant TaskModel::data(const QModelIndex &index, int role) const
     const auto stack = index.column() == StackNow ? t.stackUsed : index.column() == StackPeak ? t.stackPeak : std::nullopt;
     const auto load = index.column() == Load ? m_load.find(t.id) : m_load.end();
     const bool full = stack && t.stackSize && *stack >= kNearlyFull * *t.stackSize;
+    if (t.id == kInterrupts) { // no task
+        if (role == Qt::DisplayRole && index.column() != Name && index.column() != Load)
+            return {};
+        if (role == Qt::ToolTipRole)
+            return tr("Time in handlers of interrupts and exceptions, also those of the system tick and of switching tasks");
+    }
     switch (role) {
     case Qt::DisplayRole:
         switch (index.column()) {
@@ -189,8 +196,10 @@ TaskPanel::TaskPanel(QWidget *parent) : QWidget(parent)
     m_table->setColumnHidden(TaskModel::Number, true); // until there are some
 
     const auto request = [this](const QModelIndex &index) {
-        if (index.isValid())
-            emit stackRequested(m_model->task(static_cast<QSortFilterProxyModel *>(m_table->model())->mapToSource(index).row()));
+        if (!index.isValid())
+            return;
+        if (const auto &t = m_model->task(static_cast<QSortFilterProxyModel *>(m_table->model())->mapToSource(index).row()); t.id != kInterrupts)
+            emit stackRequested(t);
     };
     connect(m_table, &QTreeView::activated, this, request); // double click, or Enter
     m_table->setContextMenuPolicy(Qt::CustomContextMenu);
@@ -218,9 +227,20 @@ TaskPanel::TaskPanel(QWidget *parent) : QWidget(parent)
                               "is still shown if the program has configGENERATE_RUN_TIME_STATS."));
     connect(m_timeline, &QCheckBox::toggled, this, &TaskPanel::showSummary);
     connect(m_timeline, &QCheckBox::toggled, this, &TaskPanel::timelineChanged);
+    m_interrupts = new QCheckBox(tr("Interrupts"));
+    m_interrupts->setToolTip(tr("Also samples whether an interrupt is active, and gives them a row and a line of their own.\n"
+                                "Without it, they count for the task that they interrupt, often the idle task.\n"
+                                "This slows sampling as much as plotting one more variable."));
+    connect(m_interrupts, &QCheckBox::toggled, this, &TaskPanel::showTasks);
+    connect(m_interrupts, &QCheckBox::toggled, this, &TaskPanel::interruptsChanged);
+    connect(m_timeline, &QCheckBox::toggled, this, [this] {
+        m_interrupts->setEnabled(timeline());
+        showTasks();
+    });
     auto *top = new QHBoxLayout;
     top->addWidget(m_summary, 1);
     top->addWidget(m_timeline);
+    top->addWidget(m_interrupts);
     layout->addLayout(top);
     layout->addWidget(m_table);
     layout->addWidget(m_hints);
@@ -229,7 +249,8 @@ TaskPanel::TaskPanel(QWidget *parent) : QWidget(parent)
 
 void TaskPanel::show(const probe::Rtos &rtos)
 {
-    m_model->setTasks(rtos.tasks());
+    m_tasks = rtos.tasks();
+    showTasks();
     if (!rtos.tasks().empty())
         m_table->setColumnHidden(TaskModel::Number, !rtos.tasks().front().number);
     m_counted = rtos.complete() && !rtos.tasks().empty() && rtos.tasks().front().runTime;
@@ -247,7 +268,9 @@ void TaskPanel::show(const probe::Rtos &rtos)
 
 void TaskPanel::clear()
 {
-    m_model->setTasks({});
+    m_tasks.clear();
+    m_interruptLoad = false;
+    showTasks();
     setLoad({});
     m_state = tr("Start sampling to see the tasks");
     showSummary();
@@ -263,6 +286,8 @@ void TaskPanel::setLive(bool live, bool recorded)
 
 void TaskPanel::setLoad(const std::map<uint32_t, double> &load)
 {
+    if (std::exchange(m_interruptLoad, load.contains(kInterrupts)) != load.contains(kInterrupts))
+        showTasks();
     m_model->setLoad(load);
     double idle = 0;
     bool known = false;
@@ -275,6 +300,22 @@ void TaskPanel::setLoad(const std::map<uint32_t, double> &load)
     m_busy = load.empty() || !known ? QString() : tr("CPU %1% busy").arg(100 * (1 - idle), 0, 'f', 0);
     showSummary();
 }
+
+void TaskPanel::showTasks()
+{
+    auto rows = m_tasks;
+    if (!rows.empty() && (interrupts() || m_interruptLoad)) {
+        probe::RtosTask all;
+        all.id = kInterrupts;
+        all.name = tr("(interrupts)").toStdString();
+        rows.insert(rows.begin(), all);
+    }
+    m_model->setTasks(rows);
+}
+
+bool TaskPanel::interrupts() const { return timeline() && m_interrupts->isChecked(); }
+
+void TaskPanel::setInterrupts(bool on) { m_interrupts->setChecked(on); }
 
 void TaskPanel::showSummary()
 {
@@ -295,5 +336,6 @@ void TaskPanel::setTimeline(bool on) { m_timeline->setChecked(on); }
 void TaskPanel::setTimelinePossible(bool possible)
 {
     m_timeline->setEnabled(possible);
+    m_interrupts->setEnabled(timeline());
     showSummary();
 }

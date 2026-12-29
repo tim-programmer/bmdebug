@@ -27,6 +27,7 @@ bool inRam(uint32_t address) { return address >= 0x20000000 && address < 0x40000
 } // namespace
 
 const probe::Variable MainWindow::kVectors{"(vector table)", 0xE000ED08};
+const probe::Variable MainWindow::kActive{"(active interrupt)", 0xE000ED04};
 
 std::unique_ptr<MainWindow::Other> MainWindow::loadOther(const QString &path)
 {

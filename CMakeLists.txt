@@ -167,6 +167,8 @@ target_link_libraries(event_test PRIVATE gui Qt6::Test)
 add_executable(expression_test tests/expression_test.cpp)
 target_link_libraries(expression_test PRIVATE gui Qt6::Test)
 # What the bandwidth goes to. Needs the board running the PoC program.
+add_executable(interrupt_test tests/interrupt_test.cpp)
+target_link_libraries(interrupt_test PRIVATE gui Qt6::Test)
 add_executable(traffic_test tests/traffic_test.cpp)
 target_link_libraries(traffic_test PRIVATE gui Qt6::Test)
 # Which functions take the time. Needs the board running the PoC program.

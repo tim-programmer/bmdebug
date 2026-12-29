@@ -194,6 +194,10 @@ The plot then shows when each task ran, on the same time axis, and the table eac
 of the core over the last second. With the plot frozen, it is the share of the visible part.
 **Task timeline** in the *Bandwidth* window is the same switch.
 
+Interrupts count for the task that they interrupt, so an idle task may show time that it did not have. Tick
+**Interrupts** to give them a row and a line of their own, without changes to the firmware. That includes the system
+tick and the switching between tasks. It costs as much speed as one more plotted variable.
+
 **Where a task waits:** halt the core, then double-click the task. The source view shows the line,
 with the task's call stack and local variables. See `docs/debugging.md`.
 

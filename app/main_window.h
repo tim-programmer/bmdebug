@@ -216,7 +216,8 @@ private:
     ProfilePanel *m_profilePanel;
     QDockWidget *m_profileDock;
     QElapsedTimer m_profileTimer;
-    History m_taskHistory; // which task ran, at the times of m_history
+    History m_taskHistory; // which task ran, or kInterrupts, at the times of m_history
+    static const probe::Variable kActive; // the register that says which interrupt is active
     probe::LiveSampler m_sampler;
     std::unique_ptr<probe::GdbServer> m_gdb; // uses the sampler, so it must go first
     std::unique_ptr<probe::GdbServer> m_ownGdb; // for the source debugger

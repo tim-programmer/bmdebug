@@ -1636,6 +1636,20 @@ private slots:
         timer.start();
         QCOMPARE(taskLoad(big, 0, 100).size(), 7u);
         qInfo("load of 1M samples: %lld ms", timer.elapsed());
+        // Interrupts take the place of the task. Other bits of the register say nothing about that.
+        const Variable x{"x", 4}, icsr{"icsr", 0xE000ED04};
+        const double nan = std::nan(""), task = 0x20001000;
+        const std::vector<double> before{0, 5, 0, task, 1, 5, 0x0040F80F, task, 2, 5, 0x0040F800, task, 3, 5, nan, task, 4, 5, 16, nan};
+        auto marked = before;
+        markInterrupts({x, icsr, v}, marked, v, icsr);
+        QCOMPARE(marked[3], task);
+        QCOMPARE(marked[7], double(kInterrupts));
+        QCOMPARE(marked[11], task);
+        QCOMPARE(marked[15], task);
+        QVERIFY(std::isnan(marked[19]) && marked[6] == before[6]);
+        marked = before;
+        markInterrupts({x, {"other", 8}, v}, marked, v, icsr);
+        QVERIFY(marked[7] == task);
     }
 
     void historyWraps()

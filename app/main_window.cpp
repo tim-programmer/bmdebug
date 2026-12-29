@@ -54,6 +54,7 @@
 #include <QTreeView>
 #include <QTreeWidget>
 #include <QVBoxLayout>
+#include <limits>
 #include <algorithm>
 
 using State = probe::LiveSampler::State;
@@ -179,6 +180,11 @@ MainWindow::MainWindow()
         QSettings().setValue(QStringLiteral("timeline"), on);
         m_traffic->setOn(TrafficPanel::Timeline, on); // the same switch
         updateTimeline();
+    });
+    m_tasks->setInterrupts(QSettings().value(QStringLiteral("taskInterrupts"), false).toBool());
+    connect(m_tasks, &TaskPanel::interruptsChanged, this, [this](bool on) {
+        QSettings().setValue(QStringLiteral("taskInterrupts"), on);
+        applySelection();
     });
     connect(m_tasksDock->toggleViewAction(), &QAction::toggled, this, &MainWindow::updateTimeline, Qt::QueuedConnection);
 
@@ -1169,6 +1175,10 @@ void MainWindow::updateLoad()
     // The most urgent at the top, and the idle task at the bottom.
     std::vector<PlotWidget::TaskRow> rows;
     for (const uint32_t id : m_ran) {
+        if (id == kInterrupts) {
+            rows.push_back({id, tr("(interrupts)"), false});
+            continue;
+        }
         const auto it = m_seen.find(id);
         if (it == m_seen.end() && id < 0x100)
             continue; // the kernel has not started
@@ -1177,7 +1187,7 @@ void MainWindow::updateLoad()
     }
     const auto rank = [&](const PlotWidget::TaskRow &r) {
         const auto it = m_seen.find(r.id);
-        return std::pair(r.idle, it != m_seen.end() ? -int(it->second.basePriority) : 0);
+        return std::pair(r.idle, r.id == kInterrupts ? std::numeric_limits<int>::min() : it != m_seen.end() ? -int(it->second.basePriority) : 0);
     };
     std::stable_sort(rows.begin(), rows.end(), [&](const auto &a, const auto &b) { return rank(a) < rank(b); });
     m_plot->setTasks(std::move(rows));
@@ -1228,6 +1238,8 @@ void MainWindow::applySelection()
     for (const auto &e : m_expressions)
         add(TrafficPanel::Plot, e.inputs());
     add(TrafficPanel::Timeline, m_taskHistory.variables());
+    if (!m_taskHistory.variables().empty() && m_tasks->interrupts())
+        add(TrafficPanel::Timeline, {kActive});
     add(TrafficPanel::Profile, m_codeHistory.variables());
     add(TrafficPanel::Script, m_scriptVariables);
     if (!sampled.empty() && !m_others.empty()) // tells with each sample which program it is from
@@ -2132,7 +2144,13 @@ void MainWindow::collectSamples()
     for (auto &batch : m_sampler.poll()) {
         giveSamples(batch);
         blankOthers(batch);
-        m_taskHistory.append(*batch.variables, batch.rows);
+        if (m_taskHistory.variables().empty()) {
+            m_taskHistory.append(*batch.variables, batch.rows);
+        } else {
+            auto rows = batch.rows; // the variable may be plotted too
+            markInterrupts(*batch.variables, rows, m_taskHistory.variables().front(), kActive);
+            m_taskHistory.append(*batch.variables, rows);
+        }
         m_codeHistory.append(*batch.variables, batch.rows);
         auto variables = *batch.variables;
         addResults(m_expressions, variables, batch.rows);
