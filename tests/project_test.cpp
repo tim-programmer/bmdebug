@@ -29,6 +29,8 @@
 #include <QTabBar>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QTextLayout>
+#include <QTextBlock>
 #include <QTimer>
 #include <QToolButton>
 #include <QTreeView>
@@ -184,6 +186,15 @@ int main(int argc, char **argv)
         CHECK(row < rows(functions));
         click(functions, row);
         CHECK(source->current() && source->current()->path() == data + "/src/main.c" && source->current()->textCursor().selectedText() == "main");
+#ifdef HAVE_SYNTAX_HIGHLIGHTING
+        std::set<QRgb> colours;
+        for (auto line = source->current()->document()->begin(); line.isValid(); line = line.next())
+            for (const auto &f : line.layout()->formats())
+                if (f.format.hasProperty(QTextFormat::ForegroundBrush))
+                    colours.insert(f.format.foreground().color().rgb());
+        std::printf("      %d colours in the source\n", int(colours.size()));
+        CHECK(colours.size() > 2);
+#endif
         source->back(); // as after a jump to a definition
         CHECK(source->current()->path() == data + "/other/helper.c");
         QTest::keyClick(functions->filter(), Qt::Key_Return);

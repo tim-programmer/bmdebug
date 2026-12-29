@@ -12,7 +12,7 @@
 ## Build and run
 
 Needs CMake, a C++20 compiler, Qt 6, libusb, zlib and libdwarf (0.12 or later). Colours in the
-source view also need KDE's KSyntaxHighlighting, and are left out if it is missing.
+source view also need KDE's KSyntaxHighlighting, and are left out if it is missing, which CMake then says.
 
     cmake --preset release && cmake --build --preset release
     build/release/bmdebug
@@ -31,7 +31,7 @@ CMake 3.21; older ones can still use `cmake -S . -B build`, with `-DBUILD_TESTIN
 
 Needs Windows 10 version 1903 or later. In the UCRT64 terminal of [MSYS2](https://www.msys2.org):
 
-    pacman -S mingw-w64-ucrt-x86_64-{gcc,cmake,ninja,pkgconf,python,qt6-base,libusb,zlib,libdwarf}
+    pacman -S mingw-w64-ucrt-x86_64-{gcc,cmake,ninja,pkgconf,python,qt6-base,libusb,zlib,libdwarf,syntax-highlighting}
     cmake --preset default && cmake --build --preset default
     python tools/windows_zip.py build "$MINGW_PREFIX" bmdebug-windows.zip   # with all DLLs, for other computers
 

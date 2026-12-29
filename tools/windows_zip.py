@@ -19,7 +19,7 @@ PLUGINS = ["platforms/qwindows.dll", "styles/qmodernwindowsstyle.dll"]
 # Which package the DLLs are from, by the start of their names. All of them may be passed on, with
 # their licences. Look into that before adding another one.
 PACKAGES = {
-    "Qt6": "qt6-base", "libb2": "libb2", "libbrotli": "brotli", "libbz2": "bzip2", "libdouble-conversion": "double-conversion",
+    "Qt6": "qt6-base", "libKF6SyntaxHighlighting": "syntax-highlighting", "libb2": "libb2", "libbrotli": "brotli", "libbz2": "bzip2", "libdouble-conversion": "double-conversion",
     "libdwarf-": "libdwarf", "libfreetype": "freetype", "libgcc_s": "libgcc", "libglib": "glib2", "libgraphite2": "graphite2",
     "libharfbuzz-0": "harfbuzz", "libiconv": "libiconv", "libicu": "icu", "libintl": "gettext-runtime", "libmd4c": "md4c",
     "libpcre2": "pcre2", "libpng": "libpng", "libstdc++": "libstdc++", "libusb": "libusb", "libwinpthread": "libwinpthread",
@@ -41,6 +41,10 @@ Unpack all of this into one folder, and start bmdebug.exe.
 LICENSE.md is for bmdebug itself. The DLLs are by others: DLLS.txt says what they are, and their
 licences are in the folder "licenses". Qt, libdwarf, libusb, GLib, libintl and libiconv are under the
 LGPL: you may replace those files with your own builds of them.
+
+libKF6SyntaxHighlighting.dll, for the colours in the source view, is under the MIT licence. It holds
+descriptions of many languages by many authors, each with a licence of its own: mostly the MIT licence
+or the LGPL, and for some the GPL. The sources tell which.
 """
 
 objdump = shutil.which("x86_64-w64-mingw32-objdump") or shutil.which("objdump")
@@ -91,6 +95,7 @@ def main():
     licenses = {}
     for package in packages:
         found = [f for f in (ucrt / "share/licenses" / package).rglob("*") if f.is_file()] or list((ucrt / "share" / package).glob("*/LICENSE"))
+        found = found or sorted((here / "tools/licenses" / package).glob("*.txt"))  # those that MSYS2 leaves out
         licenses[package] = found
         if not found:
             problems.append(f"no licence found for {package}")
@@ -107,7 +112,8 @@ def main():
             z.write(path, f"{folder}/{name}")
         for package, found in sorted(licenses.items()):
             for f in found:
-                inside = f.relative_to(ucrt / "share/licenses" / package) if "licenses" in f.parts else f.name
+                own = ucrt / "share/licenses" / package
+                inside = f.relative_to(own) if f.is_relative_to(own) else f.name
                 z.write(f, f"{folder}/licenses/{package}/{inside}")
         z.write(here / "LICENSE.md", f"{folder}/LICENSE.md")
         z.write(here / "python/bmdebug.py", f"{folder}/bmdebug.py")

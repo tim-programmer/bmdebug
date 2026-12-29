@@ -49,6 +49,7 @@ jobs:
             mingw-w64-ucrt-x86_64-libusb
             mingw-w64-ucrt-x86_64-zlib
             mingw-w64-ucrt-x86_64-libdwarf
+            mingw-w64-ucrt-x86_64-syntax-highlighting
             mingw-w64-ucrt-x86_64-gdb-multiarch
       - uses: actions/checkout@v4
       - run: cmake --preset default
