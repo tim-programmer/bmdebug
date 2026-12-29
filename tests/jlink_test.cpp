@@ -2,6 +2,8 @@
 #include "probe/jlink.h"
 #include "tests/fake_jlink.h"
 
+#include <libusb.h>
+
 #include <bit>
 #include <cstdio>
 
@@ -70,6 +72,12 @@ static std::string failure(const std::function<void()> &f)
     return {};
 }
 static bool has(const std::string &text, const char *part) { return text.find(part) != std::string::npos; }
+
+#ifdef _WIN32
+constexpr const char *kNoAccess = "another program is using it";
+#else
+constexpr const char *kNoAccess = "check udev rules";
+#endif
 
 int main()
 {
@@ -140,6 +148,36 @@ int main()
     CHECK(has(failure([] { JLink link; }), "more than one J-Link"));
     CHECK(JLink("87654321").name() == "J-Link 87654321" && JLink("000012345678").name() == "J-Link 12345678");
     CHECK(has(failure([] { JLink link("5678"); }), "no J-Link found"));
+    CHECK(has(failure([] { JLink link("0"); }), "no J-Link found"));
+    CHECK(has(failure([] { JLink link; }), "12345678") && has(failure([] { JLink link; }), "87654321"));
+    two.port = 2;
+    const auto ids = [] {
+        std::string text;
+        for (const auto &p : JLink::list())
+            text += p.id + (p.problem.empty() ? " " : "! ");
+        return text;
+    };
+    CHECK(ids() == "12345678 87654321 " && JLink::list()[1].port == "usb:9-4.2" && JLink::list()[1].name == "J-Link");
+    CHECK(JLink("usb:9-4.2").name() == "J-Link 87654321");
+    two.busy = true; // in use by another program, which only shows later
+    CHECK(ids() == "12345678 87654321 ");
+    two.busy = false;
+    two.serial = one.serial; // as clones have
+    CHECK(ids() == "usb:9-4.1 usb:9-4.2 ");
+    CHECK(has(failure([] { JLink link("12345678"); }), "usb:9-4.1, usb:9-4.2"));
+    {
+        JLink link("usb:9-4.2");
+        CHECK(two.claimed && !one.claimed);
+    }
+    one.serial = two.serial = "";
+    CHECK(ids() == "usb:9-4.1 usb:9-4.2 ");
+    one.serial = "000012345678";
+    two.serial = "000087654321";
+    two.denied = LIBUSB_ERROR_NOT_SUPPORTED; // SEGGER's driver on Windows
+    CHECK(ids() == "12345678 usb:9-4.2! " && !JLink::list()[1].problem.empty());
+    CHECK(JLink().name() == "J-Link 12345678");
+    CHECK(has(failure([] { JLink link("usb:9-4.2"); }), "at usb:9-4.2 cannot be opened"));
+    two.denied = 0;
     CHECK(one.opened == 0 && two.opened == 0 && !one.claimed && !two.claimed);
     fakeJLinks = {};
     CHECK(has(failure([] { JLink link("1"); }), "no J-Link found"));
@@ -160,7 +198,7 @@ int main()
     CHECK(has(opening([](auto &f) { f.caps &= ~(1u << 17); }), "does not support SWD"));
     CHECK(has(opening([](auto &f) { f.interfaces = 1; }), "does not support SWD"));
     CHECK(has(opening([](auto &f) { f.millivolts = 12; }), "no target voltage"));
-    CHECK(has(opening([](auto &f) { f.denied = true; }), "check udev rules"));
+    CHECK(has(opening([](auto &f) { f.denied = LIBUSB_ERROR_ACCESS; }), kNoAccess));
     CHECK(has(opening([](auto &f) { f.busy = true; }), "is another debugger using it"));
     CHECK(has(opening([](auto &f) { f.otherInterface = true; }), "no J-Link found"));
 

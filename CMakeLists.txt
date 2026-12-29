@@ -37,7 +37,7 @@ target_link_libraries(sampler PRIVATE probe)
 
 find_package(Qt6 REQUIRED COMPONENTS Widgets Test)
 qt_standard_project_setup()
-add_library(gui STATIC app/history.cpp app/expression.cpp app/event_log.cpp app/recording.cpp app/event_panel.cpp app/plot_widget.cpp app/variable_model.cpp app/variable_panel.cpp app/task_panel.cpp app/task_load.cpp app/path_map.cpp app/path_dialog.cpp app/packs.cpp app/registers.cpp app/register_panel.cpp app/terminal_panel.cpp app/profile.cpp app/profile_panel.cpp app/memory_panel.cpp app/disassembly_panel.cpp app/cpu_panel.cpp app/programs.cpp app/snapshots.cpp app/zip_file.cpp app/chip_dialog.cpp app/breakpoint_panel.cpp app/spectrum.cpp app/csv.cpp
+add_library(gui STATIC app/history.cpp app/expression.cpp app/event_log.cpp app/recording.cpp app/event_panel.cpp app/plot_widget.cpp app/variable_model.cpp app/variable_panel.cpp app/task_panel.cpp app/task_load.cpp app/path_map.cpp app/path_dialog.cpp app/packs.cpp app/registers.cpp app/register_panel.cpp app/terminal_panel.cpp app/profile.cpp app/profile_panel.cpp app/probe_box.cpp app/memory_panel.cpp app/disassembly_panel.cpp app/cpu_panel.cpp app/programs.cpp app/snapshots.cpp app/zip_file.cpp app/chip_dialog.cpp app/breakpoint_panel.cpp app/spectrum.cpp app/csv.cpp
             app/spectrum_widget.cpp app/main_window.cpp app/mi.cpp app/gdb_session.cpp app/source_view.cpp
             app/debugger.cpp)
 target_include_directories(gui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
@@ -72,6 +72,11 @@ set_tests_properties(paths PROPERTIES SKIP_RETURN_CODE 77 ENVIRONMENT QT_QPA_PLA
 add_executable(jlink_test tests/jlink_test.cpp tests/fake_jlink.cpp)
 target_link_libraries(jlink_test PRIVATE probe PkgConfig::LIBUSB ${CMAKE_DL_LIBS})
 add_test(NAME jlink COMMAND jlink_test)
+add_executable(choice_test tests/choice_test.cpp tests/fake_jlink.cpp)
+target_link_libraries(choice_test PRIVATE gui Qt6::Test PkgConfig::LIBUSB ${CMAKE_DL_LIBS})
+target_compile_definitions(choice_test PRIVATE TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
+add_test(NAME choice COMMAND choice_test)
+set_tests_properties(choice PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
 # Needs the board running the PoC program, so it is not registered with ctest.
 add_executable(board_test tests/board_test.cpp)
 target_link_libraries(board_test PRIVATE gui Qt6::Test)

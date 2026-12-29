@@ -162,13 +162,25 @@ int LIBUSB_CALL libusb_get_device_descriptor(libusb_device *dev, libusb_device_d
     return 0;
 }
 
+uint8_t LIBUSB_CALL libusb_get_bus_number(libusb_device *dev) { return fake(dev) ? 9 : REAL(libusb_get_bus_number)(dev); }
+
+int LIBUSB_CALL libusb_get_port_numbers(libusb_device *dev, uint8_t *ports, int size)
+{
+    auto *f = fake(dev);
+    if (!f)
+        return REAL(libusb_get_port_numbers)(dev, ports, size);
+    ports[0] = 4;
+    ports[1] = uint8_t(f->port);
+    return 2;
+}
+
 int LIBUSB_CALL libusb_open(libusb_device *dev, libusb_device_handle **handle)
 {
     auto *f = fake(dev);
     if (!f)
         return REAL(libusb_open)(dev, handle);
     if (f->denied)
-        return LIBUSB_ERROR_ACCESS;
+        return f->denied;
     f->opened++;
     *handle = reinterpret_cast<libusb_device_handle *>(f);
     return 0;

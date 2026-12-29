@@ -2,6 +2,7 @@
 #include "app/cpu_panel.h"
 #include "app/disassembly_panel.h"
 #include "app/memory_panel.h"
+#include "app/probe_box.h"
 #include "app/profile_panel.h"
 #include "app/terminal_panel.h"
 #include "app/csv.h"
@@ -490,6 +491,8 @@ MainWindow::MainWindow()
                           "pyOCD or SEGGER's. Most of them halt the core for a moment on connecting."));
     debug->addWidget(m_kind);
     connect(m_kind, &QComboBox::currentIndexChanged, this, &MainWindow::showEndpoint);
+    m_probe = new ProbeBox;
+    m_probeAction = debug->addWidget(m_probe);
     m_address = new QLineEdit;
     m_address->setPlaceholderText(tr("host:port"));
     m_address->setMaximumWidth(180);
@@ -1502,6 +1505,8 @@ void MainWindow::start(bool pinReset)
     config.endpoint.kind = probe::Endpoint::Kind(m_kind->currentData().toInt());
     config.endpoint.swdHz = m_clock->currentData().toUInt();
     config.endpoint.pinReset = pinReset;
+    if (config.endpoint.kind != probe::Endpoint::Kind::GdbServer)
+        config.endpoint.serial = m_probe->id();
     if (config.endpoint.kind == probe::Endpoint::Kind::GdbServer) {
         const QString address = m_address->text().trimmed();
         const qsizetype colon = address.lastIndexOf(QLatin1Char(':'));
@@ -1565,6 +1570,9 @@ void MainWindow::showEndpoint()
 {
     const bool server = m_kind->currentData().toInt() == int(probe::Endpoint::Kind::GdbServer);
     m_addressAction->setVisible(server);
+    m_probeAction->setVisible(!server);
+    if (!server)
+        m_probe->setKind(probe::Endpoint::Kind(m_kind->currentData().toInt()));
     m_clockAction->setVisible(!server); // that is up to the server
     m_clockLabel->setVisible(!server);
 }
@@ -2206,6 +2214,7 @@ void MainWindow::showStatus(const probe::LiveSampler::Status &status)
     m_clock->setEnabled(!active);
     m_kind->setEnabled(!active);
     m_address->setEnabled(!active);
+    m_probe->setEnabled(!active);
 
     // While GDB is connected it is in charge, and would lose track otherwise. Halting is fine.
     const bool running = status.state == State::Running, gdb = m_gdb && m_gdb->connected();

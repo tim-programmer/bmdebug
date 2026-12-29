@@ -21,7 +21,7 @@ Rates are for one variable plus the cycle counter, at 8 MHz SWD for our own prob
 Our own code, `probe/jlink.cpp`, written from SEGGER's "Reference manual for J-Link USB Protocol" (RM08001, revision 7). It needs
 none of SEGGER's software. Their fast sampling mode (HSS) is not used, as that needs their closed library.
 
-**It has never seen a real J-Link**, for lack of one. An imitation (`tests/fake_jlink.cpp`) that follows the manual takes its place
+**We have not measured it with a real J-Link**, for lack of one here. An imitation (`tests/fake_jlink.cpp`) that follows the manual takes its place
 in the tests. `build/jlink_test` needs no hardware, and this one lets a CMSIS-DAP probe do what the imitation is told, on the board:
 
     build/link_test poc/firmware/build/poc.elf fake
@@ -29,7 +29,11 @@ in the tests. `build/jlink_test` needs no hardware, and this one lets a CMSIS-DA
 With a real one attached, try the same with `jlink` instead of `fake`. It has to support SWD, so version 6 or later. The J-Link only
 shifts raw SWD bits here, and `probe/swd_bits.cpp` builds the transfers.
 
-On Linux, access to it comes with OpenOCD's udev rules, among others.
+On Linux, access to it comes with OpenOCD's udev rules, among others. On Windows, each J-Link needs the WinUSB driver: Zadig
+installs it for one device at a time, and SEGGER's own programs may not find that one after that. One without it is in the list, greyed out.
+
+With several, choose one by its serial number. If they have the same number or none, as some clones do, the list shows the USB port
+instead, such as `usb:1-4.2`: port 2 of the hub on port 4 of bus 1. With "The only one" and several that work, connecting fails and says so.
 
 ### External GDB servers
 

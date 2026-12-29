@@ -1,6 +1,7 @@
 // CMSIS-DAP v2 (USB bulk) transport.
 #pragma once
 #include "probe/dap_link.h"
+#include "probe/probe_info.h"
 
 #include <memory>
 
@@ -8,10 +9,11 @@ namespace probe {
 
 class CmsisDap final : public DapLink {
 public:
-    // Opens the first CMSIS-DAP v2 probe whose serial contains `serial` (empty: any).
+    // Opens the CMSIS-DAP v2 probe with this ProbeInfo::id, or whose serial contains `serial` (empty: any).
     // Throws if none matches, or if more than one does.
     explicit CmsisDap(const std::string &serial = {});
     ~CmsisDap() override;
+    static std::vector<ProbeInfo> list();
     CmsisDap(const CmsisDap &) = delete;
     CmsisDap &operator=(const CmsisDap &) = delete;
 

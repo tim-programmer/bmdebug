@@ -11,10 +11,12 @@
 
 struct FakeJLink {
     std::string serial = "000012345678";
+    int port = 1; // of the hub at port 4 of bus 9
     int packet = 64;
     bool split = false;       // sends the status of a transfer by itself
     bool emptyPackets = true; // after a reply that fills its last packet
-    bool denied = false, busy = false, otherInterface = false;
+    int denied = 0; // the error for opening it
+    bool busy = false, otherInterface = false;
     uint32_t caps = 0x3BFF7FBF, interfaces = 3; // those in the manual
     unsigned millivolts = 3267;
     uint8_t status = 0; // of a transfer

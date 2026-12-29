@@ -57,4 +57,15 @@ std::unique_ptr<Connection> connect(const Endpoint &e)
     return open(reach([&] { return std::make_unique<CmsisDap>(e.serial); }));
 }
 
+std::vector<ProbeInfo> listProbes(Endpoint::Kind kind)
+{
+    switch (kind) {
+    case Endpoint::Kind::CmsisDap: return CmsisDap::list();
+    case Endpoint::Kind::JLink: return JLink::list();
+    case Endpoint::Kind::GdbServer:
+    case Endpoint::Kind::File: break;
+    }
+    return {};
+}
+
 } // namespace probe

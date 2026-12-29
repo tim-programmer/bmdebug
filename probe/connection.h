@@ -1,18 +1,20 @@
 // Opens a target through any of the supported kinds of connection.
 #pragma once
 #include "probe/memory.h"
+#include "probe/probe_info.h"
 #include "probe/run_control.h"
 
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace probe {
 
 struct Endpoint {
     enum class Kind { CmsisDap, JLink, GdbServer, File };
     Kind kind = Kind::CmsisDap;
-    std::string serial;         // probes; empty: the only one
+    std::string serial;         // probes: a serial number or ProbeInfo::id; empty: the only one
     uint32_t swdHz = 8'000'000; // probes
     std::string host = "localhost"; // GDB server
     uint16_t port = 3333;           // GDB server
@@ -44,5 +46,8 @@ public:
 // Leaves the core running. A probe attaches without halting it; most GDB servers halt it
 // for a moment when something connects.
 std::unique_ptr<Connection> connect(const Endpoint &endpoint);
+
+// The probes of this kind that are plugged in, also those that cannot be used now.
+std::vector<ProbeInfo> listProbes(Endpoint::Kind kind);
 
 } // namespace probe

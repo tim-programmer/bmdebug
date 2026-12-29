@@ -22,7 +22,7 @@ All asked for on 2026-12-29, in this order:
 1. **A Windows build**: it builds, on Linux with MinGW GCC too, and a script makes a zip file of it (see `README.md`). Under Wine, the unit
    tests pass, the window opens snapshots, and it works with the board through OpenOCD.
    - Still to try on a real Windows computer: probes over USB, how fast they are, and source debugging with GDB.
-   - `.github/workflows/build.yml` builds and tests on GitHub, once it is pushed. It has not run yet.
+   - `.github/workflows/build.yml` builds and tests on GitHub at each push, on Linux and Windows, and makes the zip file.
 
 ## Later, in no order yet
 

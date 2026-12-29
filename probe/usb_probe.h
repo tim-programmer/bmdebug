@@ -1,9 +1,12 @@
 // Finds a debug probe on USB, and holds on to it. Only for the files that talk to one.
 #pragma once
+#include "probe/probe_info.h"
+
 #include <cstdint>
 #include <functional>
 #include <libusb.h>
 #include <string>
+#include <vector>
 
 namespace probe {
 
@@ -19,7 +22,7 @@ struct UsbProbe {
     struct Wanted {
         const char *what;                                            // for messages
         std::function<bool(const libusb_device_descriptor &)> device; // before it is opened
-        std::function<bool(const std::string &serial)> serial;
+        std::function<bool(const std::string &its, const std::string &serial)> fits; // besides an equal one
         std::function<bool(const libusb_interface_descriptor &, const std::string &name)> interface;
     };
 
@@ -27,11 +30,13 @@ struct UsbProbe {
     ~UsbProbe();
     UsbProbe(const UsbProbe &) = delete;
     UsbProbe &operator=(const UsbProbe &) = delete;
-    // Takes the only one that fits. Throws if there is none, or more than one.
-    void open(const Wanted &wanted);
+    // Takes the one with this ProbeInfo::id or serial number, or the only one if it is empty.
+    // Throws if there is none, or more than one.
+    void open(const Wanted &wanted, const std::string &id);
+    // Those that are plugged in. Opens each for a moment, but claims none.
+    static std::vector<ProbeInfo> list(const Wanted &wanted);
 
 private:
-    bool findInterface(libusb_device *dev, libusb_device_handle *h, const Wanted &wanted);
     int m_interface = -1; // once it is ours
 };
 

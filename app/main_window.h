@@ -34,6 +34,7 @@ class EventPanel;
 class ProfilePanel;
 class Debugger;
 class PlotWidget;
+class ProbeBox;
 class SpectrumWidget;
 class QAction;
 class QComboBox;
@@ -387,8 +388,9 @@ private:
     QAction *m_sourceAction, *m_stepOver, *m_stepInto, *m_stepOut, *m_toggleBreak;
     class QToolButton *m_resetButton;
     QAction *m_programAction, *m_chipAction, *m_stopAtMain;
-    QAction *m_halt, *m_step, *m_reset, *m_resetHalt, *m_catchResets, *m_serve, *m_addressAction, *m_clockAction, *m_clockLabel;
+    QAction *m_halt, *m_step, *m_reset, *m_resetHalt, *m_catchResets, *m_serve, *m_addressAction, *m_probeAction, *m_clockAction, *m_clockLabel;
     QComboBox *m_kind;
+    ProbeBox *m_probe;
     QLineEdit *m_address;
     QComboBox *m_clock, *m_span, *m_stream;
     QLineEdit *m_streamFormat;

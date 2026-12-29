@@ -27,6 +27,11 @@ uint32_t get32(const Bytes &b) { return b[0] | uint32_t(b[1]) << 8 | uint32_t(b[
 
 std::string withoutZeros(const std::string &serial) { return serial.substr(std::min(serial.find_first_not_of('0'), serial.size())); }
 
+const UsbProbe::Wanted kWanted{
+    "J-Link", [](const auto &device) { return device.idVendor == kSegger; },
+    [](const std::string &its, const std::string &serial) { return !withoutZeros(serial).empty() && withoutZeros(its) == withoutZeros(serial); },
+    [](const auto &interface, const std::string &) { return interface.bInterfaceSubClass == 0xFF && interface.bInterfaceProtocol == 0xFF; }};
+
 } // namespace
 
 struct JLink::Impl {
@@ -77,9 +82,7 @@ struct JLink::Impl {
 
 JLink::JLink(const std::string &serial) : d(std::make_unique<Impl>())
 {
-    d->usb.open({"J-Link", [](const auto &device) { return device.idVendor == kSegger; },
-                 [&](const std::string &its) { return serial.empty() || withoutZeros(its) == withoutZeros(serial); },
-                 [](const auto &interface, const std::string &) { return interface.bInterfaceSubClass == 0xFF && interface.bInterfaceProtocol == 0xFF; }});
+    d->usb.open(kWanted, serial);
     if (d->usb.name.empty())
         d->usb.name = "J-Link";
     if (const auto number = withoutZeros(d->usb.serial); !number.empty())
@@ -101,6 +104,19 @@ JLink::JLink(const std::string &serial) : d(std::make_unique<Impl>())
 }
 
 JLink::~JLink() = default;
+
+std::vector<ProbeInfo> JLink::list()
+{
+    auto all = UsbProbe::list(kWanted);
+    for (auto &p : all) {
+        if (p.id == p.serial) // as it is printed on them
+            p.id = withoutZeros(p.serial);
+        p.serial = withoutZeros(p.serial);
+        if (p.id.empty())
+            p.id = p.port;
+    }
+    return all;
+}
 
 const std::string &JLink::name() const { return d->usb.name; }
 

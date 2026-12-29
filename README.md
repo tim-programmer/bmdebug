@@ -112,7 +112,8 @@ The core does not stop for this, and it costs next to no sampling speed.
 ### Debugging
 
 The second toolbar chooses the connection (CMSIS-DAP probe, J-Link, or somebody else's GDB
-server) and has Halt/Continue (F8), stepping and Reset. **Source** (F4) opens the source view
+server) and has Halt/Continue (F8), stepping and Reset. With several probes plugged in, the list next to it
+chooses one. It also shows J-Links that cannot be used, and why. **Source** (F4) opens the source view
 with call stack and local variables, and **Breakpoints** (Ctrl+B) a list of places to stop at,
 which can also be "when this variable changes". Hover over a variable in the source for its
 value, and Ctrl+click a name to go to its definition. Both need an ARM GDB. If the program was built

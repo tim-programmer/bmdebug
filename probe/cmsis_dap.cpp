@@ -10,6 +10,12 @@ namespace {
 
 constexpr unsigned kTimeoutMs = 1000;
 
+// Version 2 has "CMSIS-DAP" in the name of its interface.
+const UsbProbe::Wanted kWanted{
+    "CMSIS-DAP v2 probe", [](const auto &) { return true; },
+    [](const std::string &its, const std::string &serial) { return its.find(serial) != std::string::npos; },
+    [](const auto &, const std::string &name) { return name.find("CMSIS-DAP") != std::string::npos; }};
+
 } // namespace
 
 struct CmsisDap::Impl : UsbProbe {
@@ -29,10 +35,7 @@ struct CmsisDap::Impl : UsbProbe {
 
 CmsisDap::CmsisDap(const std::string &serial) : d(std::make_unique<Impl>())
 {
-    // Version 2 has "CMSIS-DAP" in the name of its interface.
-    d->open({"CMSIS-DAP v2 probe", [](const auto &) { return true; },
-             [&](const std::string &its) { return its.find(serial) != std::string::npos; },
-             [](const auto &, const std::string &name) { return name.find("CMSIS-DAP") != std::string::npos; }});
+    d->open(kWanted, serial);
 
     // Drop replies left over from a program that was killed mid-command.
     Bytes junk(4096);
@@ -49,6 +52,7 @@ CmsisDap::CmsisDap(const std::string &serial) : d(std::make_unique<Impl>())
 }
 
 CmsisDap::~CmsisDap() = default;
+std::vector<ProbeInfo> CmsisDap::list() { return UsbProbe::list(kWanted); }
 
 const std::string &CmsisDap::name() const { return d->name; }
 const std::string &CmsisDap::serial() const { return d->serial; }
