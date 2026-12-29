@@ -23,7 +23,14 @@ using Kind = GdbSession::Breakpoint::Kind;
 
 static int failures = 0;
 #define CHECK(x) ((x) ? void(std::printf("ok    %s\n", #x)) : void((std::printf("FAIL  %s\n", #x), failures++)))
-#define WAIT(x) CHECK(QTest::qWaitFor([&] { return bool(x); }, 4000))
+// GDB can take long to start for the first time. What follows needs what is waited for, so it ends here without it.
+#define WAIT(x) \
+    do { \
+        const bool came = QTest::qWaitFor([&] { return bool(x); }, 30000); \
+        std::printf("%s  %s\n", came ? "ok  " : "FAIL", #x); \
+        if (!came) \
+            return 1; \
+    } while (false)
 
 int main(int argc, char **argv)
 {
