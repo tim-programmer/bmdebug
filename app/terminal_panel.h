@@ -26,6 +26,8 @@ public:
     QPlainTextEdit *output() const { return m_output; }
     QLineEdit *input() const { return m_input; }
     QCheckBox *times() const { return m_times; }
+    int ending() const; // which of the choices
+    void setEnding(int index);
     QLabel *note() const { return m_note; }
     void clear();
 

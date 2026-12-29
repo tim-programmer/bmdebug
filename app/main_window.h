@@ -26,6 +26,7 @@
 #include <future>
 #include <memory>
 
+class LogPanel;
 class CpuPanel;
 class DisassemblyPanel;
 class MemoryPanel;
@@ -78,6 +79,15 @@ public:
     // Shows such a file in place of a target, until stop(). Opens its program too.
     bool openSnapshot(const QString &path);
     const QString &snapshotError() const { return m_snapshotError; } // of the last time
+
+    // Keeps the open programs and how the window is set up for them in a file, and goes back to that.
+    bool saveProject(const QString &path, QString *error = nullptr);
+    bool openProject(const QString &path);
+    void setProjectPath(const QString &path); // what Save writes to
+    const QString &projectPath() const { return m_projectPath; }
+    // Takes the registers from this file instead of the chip's pack. Empty: from the pack.
+    void setSvdFile(const QString &path);
+    QString svdFile() const;
 
     // What start() connects to. The address is for a GDB server, as HOST:PORT.
     void setEndpoint(probe::Endpoint::Kind kind, const QString &address = {});
@@ -397,6 +407,21 @@ private:
     QLineEdit *m_streamFormat;
     QAction *m_streamFormatAction;
     QLabel *m_state, *m_warning;
+    static constexpr int kLayout = 6; // of the docks, for saveState()
+    QString m_projectPath;
+    void saveSettings();
+    QStringList plottedNames() const;
+    void showTitle();
+    void askSaveProject(bool anew);
+    void askOpenProject();
+    void askSvdFile();
+    std::optional<Chip> registerChip() const;
+    void fillRecentProjects(QMenu *menu);
+    void setUpMenus(QAction *openElf, QMenu *programs);
+    LogPanel *m_log = nullptr;
+    QDockWidget *m_logDock = nullptr;
+    QString m_loggedHalt;
+    QStringList m_loggedWarnings;
     QTimer m_timer;
     QElapsedTimer m_rateTimer;
     uint64_t m_rateFrom = 0;

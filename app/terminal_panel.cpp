@@ -104,6 +104,9 @@ void TerminalPanel::setNote(const QString &text)
 int TerminalPanel::channel() const { return m_channel->currentIndex() < 0 ? -1 : m_channel->currentData().toInt(); }
 void TerminalPanel::select(int channel) { m_channel->setCurrentIndex(m_channel->findData(channel)); }
 
+int TerminalPanel::ending() const { return m_ending->currentIndex(); }
+void TerminalPanel::setEnding(int index) { m_ending->setCurrentIndex(std::clamp(index, 0, m_ending->count() - 1)); }
+
 void TerminalPanel::clear()
 {
     m_output->clear();

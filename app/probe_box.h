@@ -14,10 +14,13 @@ public:
     // Each kind of probe has its own choice.
     void setKind(probe::Endpoint::Kind kind);
     std::string id() const; // for Endpoint::serial
+    QString name() const { return m_chosen.value(int(m_kind)).text; }
+    void choose(const QString &id, const QString &name); // it need not be plugged in
     void refresh();
     void showPopup() override;
 
 private:
+    void remember(const QString &id, const QString &name);
     void fill(const std::vector<probe::ProbeInfo> &probes, bool looked);
     QString key() const { return QStringLiteral("probe%1").arg(int(m_kind)); }
 

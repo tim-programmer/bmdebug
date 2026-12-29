@@ -1,4 +1,4 @@
-// Target memory access through an ADIv5 MEM-AP over SWD.
+// Target memory access through an ADIv5 or ADIv6 MEM-AP over SWD.
 #pragma once
 #include "probe/dap_link.h"
 
@@ -6,7 +6,8 @@ namespace probe {
 
 class MemAp final : public Memory {
 public:
-    // Connects over SWD, powers up the debug port and selects access port `ap`.
+    // Connects over SWD, powers up the debug port and selects access port `ap`, or if that does not
+    // lead to memory, the one that does.
     // Does not reset or halt the target.
     MemAp(DapLink &dap, uint32_t clockHz, uint8_t ap = 0);
     ~MemAp() override;
@@ -47,7 +48,19 @@ public:
     // Checks a response to `plan` and appends its words, sample by sample, to `out`.
     static void decode(const ReadPlan &plan, std::span<const uint8_t> response, std::vector<uint32_t> &out);
 
+    std::string condition() override;
+
 private:
+    struct Port {
+        uint32_t main = 0, id = 0; // what to write to SELECT for CSW, TAR and DRW, and for IDR
+        std::string name;
+    };
+    void openPort();
+    Port findPort();
+    bool hasCore(const Port &port);
+    void listPorts(uint32_t base, int depth, std::vector<uint32_t> &ports);
+    Port m_port;
+    bool m_known = false, m_v6 = false; // the port was found; the debug port is an ADIv6 one
     uint32_t readReg(uint8_t reg);
     void writeReg(uint8_t reg, uint32_t value);
 

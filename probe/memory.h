@@ -77,6 +77,8 @@ public:
 
     // After a failed access, some connections refuse everything until this is called.
     virtual void clearErrors() { }
+    // After a failure: more about it for the log, to go after its message. May be empty. Never throws.
+    virtual std::string condition() { return {}; }
 
     // If whatever is in between can program the flash by itself, see probe/flash.h.
     virtual FlashServer *flashServer() { return nullptr; }

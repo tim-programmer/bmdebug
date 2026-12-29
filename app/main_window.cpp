@@ -1,4 +1,5 @@
 #include "app/main_window.h"
+#include "app/log_panel.h"
 #include "app/cpu_panel.h"
 #include "app/disassembly_panel.h"
 #include "app/memory_panel.h"
@@ -23,6 +24,9 @@
 #include <QComboBox>
 #include <QDateTime>
 #include <QDir>
+#include <QClipboard>
+#include <QMenuBar>
+#include <QGuiApplication>
 #include <QDockWidget>
 #include <QEvent>
 #include <QFileDialog>
@@ -45,7 +49,6 @@
 #include <algorithm>
 
 using State = probe::LiveSampler::State;
-static constexpr int kLayout = 5; // raise this when toolbars or docks are added, or old settings misplace them
 
 static QString spanText(double s)
 {
@@ -203,6 +206,7 @@ MainWindow::MainWindow()
             loadRegisters();
         }
     });
+    connect(m_registers, &RegisterPanel::chooseSvd, this, &MainWindow::askSvdFile);
     connect(m_registers, &RegisterPanel::readRequested, this, [this](uint32_t address, uint32_t size) { readRegisters({{address, size}}); });
     connect(m_registers->model(), &RegisterModel::edited, this, &MainWindow::writeRegister);
     connect(m_registers->model(), &RegisterModel::message, this, [this](const QString &text) { statusBar()->showMessage(text, 8000); });
@@ -251,9 +255,16 @@ MainWindow::MainWindow()
         m_debugger->source()->open(file, line);
     });
     connect(m_profilePanel, &ProfilePanel::codeRequested, m_cpu, &CpuPanel::codeRequested);
+    m_log = new LogPanel;
+    m_logDock = addPanel(tr("Log"), "log", m_log, Qt::BottomDockWidgetArea);
+    connect(statusBar(), &QStatusBar::messageChanged, m_log, [this](const QString &text) {
+        if (!text.isEmpty())
+            m_log->add(text);
+    });
     m_eventPanel = new EventPanel;
     m_eventDock = addPanel(tr("Events"), "events", m_eventPanel, Qt::BottomDockWidgetArea);
     tabifyDockWidget(m_tasksDock, m_eventDock);
+    tabifyDockWidget(m_tasksDock, m_logDock);
     connect(m_eventPanel, &EventPanel::startOver, this, [this] {
         if (m_recording) {
             statusBar()->showMessage(tr("This is a snapshot, so nothing more is counted."), 8000);
@@ -340,8 +351,8 @@ MainWindow::MainWindow()
     open->setShortcut(QKeySequence::Open);
     connect(open, &QAction::triggered, this, [this] {
         const QString path = askElf(tr("Open firmware ELF"));
-        if (!path.isEmpty())
-            openElf(path);
+        if (!path.isEmpty() && openElf(path))
+            setProjectPath({}); // Save must not write over one of something else
     });
     auto *exportButton = new QToolButton;
     exportButton->setText(tr("Export CSV"));
@@ -350,9 +361,9 @@ MainWindow::MainWindow()
     exportButton->setPopupMode(QToolButton::InstantPopup);
     auto *exportMenu = new QMenu(exportButton);
     m_exportView = exportMenu->addAction(tr("Visible part of the plot…"), this, [this] { askExport(true); });
-    m_exportView->setShortcut(QKeySequence::Save);
+    m_exportView->setShortcut(Qt::CTRL | Qt::Key_E);
     m_exportAll = exportMenu->addAction(tr("Everything recorded…"), this, [this] { askExport(false); });
-    m_exportAll->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_S));
+    m_exportAll->setShortcut(Qt::CTRL | Qt::SHIFT | Qt::Key_E);
     addActions({m_exportView, m_exportAll}); // so the shortcuts work with the menu closed
     exportButton->setMenu(exportMenu);
     bar->addWidget(exportButton);
@@ -612,7 +623,21 @@ MainWindow::MainWindow()
     m_state->setObjectName(QStringLiteral("state"));
     m_warning = new QLabel;
     statusBar()->addWidget(m_state, 1);
+    m_state->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    m_warning->setTextInteractionFlags(Qt::TextSelectableByMouse);
     statusBar()->addPermanentWidget(m_warning);
+    auto *log = m_logDock->toggleViewAction();
+    log->setShortcut(Qt::ALT | Qt::Key_7);
+    log->setToolTip(tr("What happened so far, to read and copy (Alt+7)"));
+    addAction(log);
+    connect(log, &QAction::triggered, this, [this](bool on) {
+        if (on)
+            m_logDock->raise();
+    });
+    auto *logButton = new QToolButton;
+    logButton->setDefaultAction(log);
+    logButton->setAutoRaise(true);
+    statusBar()->addPermanentWidget(logButton);
 
     QSettings settings;
     setEndpoint(probe::Endpoint::Kind(settings.value(QStringLiteral("connection"), 0).toInt()),
@@ -636,13 +661,100 @@ MainWindow::MainWindow()
     updateGdb();
     m_timer.setInterval(33);
     connect(&m_timer, &QTimer::timeout, this, &MainWindow::tick);
+    setUpMenus(open, programMenu);
     showStatus(m_sampler.status());
+}
+
+// The same actions as in the toolbars, and what is not used often enough to be there.
+void MainWindow::setUpMenus(QAction *openAction, QMenu *programMenu)
+{
+    auto *file = menuBar()->addMenu(tr("&File"));
+    file->setToolTipsVisible(true);
+    file->addAction(openAction);
+    file->addAction(tr("Add a bootloader or other program…"), this, [this] {
+        const QString path = askElf(tr("Add a program that is in the same target"));
+        if (!path.isEmpty())
+            addProgram(path);
+    });
+    file->addSeparator();
+    file->addAction(QIcon::fromTheme(QStringLiteral("project-open")), tr("Open project…"), this, &MainWindow::askOpenProject)->setShortcut(Qt::CTRL | Qt::SHIFT | Qt::Key_O);
+    auto *recent = file->addMenu(tr("Recent projects"));
+    connect(file, &QMenu::aboutToShow, this, [this, recent] { fillRecentProjects(recent); });
+    auto *save = file->addAction(QIcon::fromTheme(QStringLiteral("document-save")), tr("Save project"), this, [this] { askSaveProject(false); });
+    save->setShortcut(QKeySequence::Save);
+    save->setToolTip(tr("Keeps the open programs, the connection, what is plotted and watched, breakpoints and the layout in a file"));
+    file->addAction(QIcon::fromTheme(QStringLiteral("document-save-as")), tr("Save project as…"), this, [this] { askSaveProject(true); })->setShortcut(Qt::CTRL | Qt::SHIFT | Qt::Key_S);
+    file->addSeparator();
+    file->addAction(tr("Open snapshot…"), this, &MainWindow::askOpenSnapshot);
+    auto *snapshot = file->addAction(tr("Save snapshot…"), this, &MainWindow::askSaveSnapshot);
+    snapshot->setToolTip(m_saveSnapshot->toolTip());
+    connect(file, &QMenu::aboutToShow, this, [this, snapshot] { snapshot->setEnabled(m_saveSnapshot->isEnabled()); });
+    auto *exports = file->addMenu(tr("Export CSV"));
+    exports->addActions({m_exportView, m_exportAll});
+    file->addSeparator();
+    auto *quit = file->addAction(QIcon::fromTheme(QStringLiteral("application-exit")), tr("Quit"), this, &QWidget::close);
+    quit->setShortcut(QKeySequence::Quit);
+    quit->setMenuRole(QAction::QuitRole);
+
+    auto *target = menuBar()->addMenu(tr("&Target"));
+    target->setToolTipsVisible(true);
+    target->addAction(m_run);
+    target->addSeparator();
+    target->addActions({m_programAction, m_stopAtMain, m_programAll, m_chipAction});
+    connect(target, &QMenu::aboutToShow, programMenu, &QMenu::aboutToShow); // which names the chip
+    target->addSeparator();
+    target->addActions({m_reset, m_resetHalt, m_pinReset, m_catchResets});
+    target->addSeparator();
+    target->addAction(tr("Open an SVD file…"), this, &MainWindow::askSvdFile)->setToolTip(tr("Takes the peripheral registers from a CMSIS-SVD file"));
+    auto *pack = target->addAction(tr("Registers from the CMSIS pack again"), this, [this] { setSvdFile({}); });
+    connect(target, &QMenu::aboutToShow, this, [this, pack] { pack->setVisible(!svdFile().isEmpty()); });
+    target->addSeparator();
+    target->addAction(m_serve);
+
+    auto *debug = menuBar()->addMenu(tr("&Debug"));
+    debug->setToolTipsVisible(true);
+    m_toggleBreak->setText(tr("Breakpoint at the cursor"));
+    debug->addActions({m_halt, m_stepOver, m_stepInto, m_stepOut, m_step});
+    debug->addSeparator();
+    debug->addAction(m_toggleBreak);
+
+    auto *view = menuBar()->addMenu(tr("&View"));
+    view->setToolTipsVisible(true);
+    view->addAction(m_pause);
+    view->addSeparator();
+    view->addAction(m_sourceAction);
+    // In the order of their names. What the source view consists of comes and goes with it.
+    QList<QDockWidget *> docks;
+    for (auto *d : findChildren<QDockWidget *>(Qt::FindDirectChildrenOnly))
+        if (std::find(m_sourceDocks.begin(), m_sourceDocks.end(), d) == m_sourceDocks.end())
+            docks << d;
+    std::sort(docks.begin(), docks.end(), [](auto *a, auto *b) { return a->windowTitle().localeAwareCompare(b->windowTitle()) < 0; });
+    for (auto *d : std::as_const(docks))
+        view->addAction(d->toggleViewAction());
+    view->addSeparator();
+    for (auto *b : findChildren<QToolBar *>(Qt::FindDirectChildrenOnly)) {
+        b->toggleViewAction()->setText(tr("Toolbar: %1").arg(b->windowTitle()));
+        view->addAction(b->toggleViewAction());
+    }
+
+    auto *help = menuBar()->addMenu(tr("&Help"));
+    help->addAction(tr("Copy the log"), this, [this] { QGuiApplication::clipboard()->setText(m_log->report()); });
+    help->addSeparator();
+    help->addAction(tr("About bmdebug"), this, [this] {
+        QMessageBox::about(this, tr("About bmdebug"), tr("bmdebug %1\n\nA debugger for Cortex-M with live plots.").arg(LogPanel::version()));
+    });
+    help->addAction(tr("About Qt"), qApp, &QApplication::aboutQt);
 }
 
 MainWindow::~MainWindow()
 {
     stop();
     leaveRecording();
+    saveSettings();
+}
+
+void MainWindow::saveSettings()
+{
     QSettings settings;
     settings.setValue(QStringLiteral("geometry"), saveGeometry());
     settings.setValue(QStringLiteral("windowState"), saveState(kLayout));
@@ -653,13 +765,10 @@ MainWindow::~MainWindow()
     settings.setValue(QStringLiteral("spectrumPoints"), m_spectrum->points());
     settings.setValue(QStringLiteral("spectrumDecibels"), m_spectrum->decibels());
     if (!m_elfPath.isEmpty()) {
-        QStringList names;
-        for (const auto &v : m_selected)
-            names << QString::fromStdString(v.name);
         settings.setValue(QStringLiteral("elf"), m_elfOrigin.isEmpty() ? m_elfPath : m_elfOrigin);
         settings.setValue(QStringLiteral("stream"), m_stream->currentIndex() > 0 ? m_stream->currentText() : QString());
         settings.setValue(QStringLiteral("streamFormat"), m_streamFormat->text());
-        settings.setValue(QStringLiteral("plotted"), names);
+        settings.setValue(QStringLiteral("plotted"), plottedNames());
     }
 }
 
@@ -676,10 +785,12 @@ bool MainWindow::openElf(const QString &path, bool quiet)
     try {
         program = probe::readProgram(path.toStdString());
     } catch (const std::exception &e) {
+        m_log->add(tr("Cannot open %1: %2").arg(QDir::toNativeSeparators(path), QString::fromLocal8Bit(e.what())), true);
         if (!quiet)
             QMessageBox::warning(this, tr("Cannot open ELF"), QString::fromLocal8Bit(e.what()));
         return false;
     }
+    m_log->add(tr("Opened %1").arg(QDir::toNativeSeparators(path)));
     stop();
     leaveRecording();
     m_hover = {};
@@ -753,7 +864,7 @@ bool MainWindow::openElf(const QString &path, bool quiet)
     for (const auto &name : plotted)
         setPlotted(name, true);
 
-    setWindowTitle(QStringLiteral("%1 – bmdebug").arg(QFileInfo(path).fileName()));
+    showTitle();
     showStatus(m_sampler.status());
     return true;
 }
@@ -1452,8 +1563,10 @@ void MainWindow::askExport(bool visibleOnly)
     const QString path = dialog.selectedFiles().first();
     settings.setValue(QStringLiteral("exportFolder"), QFileInfo(path).absolutePath());
     QString error;
-    if (!exportCsv(path, from, to, &error))
+    if (!exportCsv(path, from, to, &error)) {
+        m_log->add(tr("Could not write %1: %2").arg(path, error), true);
         QMessageBox::warning(this, tr("Cannot export"), tr("Could not write %1: %2").arg(path, error));
+    }
 }
 
 bool MainWindow::exportCsv(const QString &path, double from, double to, QString *error)
@@ -1942,10 +2055,10 @@ void MainWindow::loadRegisters()
 {
     if (m_registersDock->isHidden() || m_registersLoading.valid())
         return;
-    const auto c = chip();
+    const auto c = registerChip();
     if (!c) {
         m_registersOf.reset();
-        m_registers->setNote(tr("Which chip is this? Its registers are described in the same CMSIS pack that programming the flash uses."), true);
+        m_registers->setNote(tr("Which chip is this? Its registers are described in the same CMSIS pack that programming the flash uses, or in an SVD file."), true);
         return;
     }
     if (m_registersOf == c)
@@ -2205,6 +2318,7 @@ void MainWindow::checkProgramming()
 
 void MainWindow::showStatus(const probe::LiveSampler::Status &status)
 {
+    m_log->collect();
     m_programAction->setText(m_programming ? tr("Cancel") : tr("Program"));
     m_programAction->setIcon(m_programming ? QIcon::fromTheme(QStringLiteral("process-stop"), style()->standardIcon(QStyle::SP_BrowserStop))
                                      : QIcon::fromTheme(QStringLiteral("run-build-install"), style()->standardIcon(QStyle::SP_ArrowDown)));
@@ -2270,6 +2384,12 @@ void MainWindow::showStatus(const probe::LiveSampler::Status &status)
             m_state->setText(QStringLiteral("%1  ·  %2").arg(QString::fromStdString(status.connection), haltText(status)));
         else if (!status.liveReads)
             m_state->setText(tr("%1  ·  running").arg(QString::fromStdString(status.connection)));
+        if (!halted) {
+            m_loggedHalt.clear();
+        } else if (status.haltReason != probe::RunControl::Reason::Step && status.haltReason != probe::RunControl::Reason::Request) {
+            if (const QString text = haltText(status); text != m_loggedHalt)
+                m_log->add(m_loggedHalt = text);
+        }
         if (gdb)
             m_state->setText(m_state->text() + QStringLiteral("  ·  ") + tr("GDB connected"));
         break;
@@ -2301,9 +2421,6 @@ void MainWindow::showStatus(const probe::LiveSampler::Status &status)
                                       : tr("⚠ The target does not hold this version of %1").arg(wrong.join(QStringLiteral(", "))));
     if (running && !m_programming && !m_running.isEmpty() && m_running != shownProgram())
         warnings << tr("⚠ The core is in %1, so the values of %2 may be left over or overwritten").arg(nameOf(m_running), nameOf(shownProgram()));
-    if (status.restarts && !m_programming)
-        warnings << (status.restarts == 1 ? tr("⚠ The target was reset at %1 s, but not from here").arg(status.restartTimes.back(), 0, 'f', 1)
-                                          : tr("⚠ The target was reset %L1 times, but not from here. Last at %2 s").arg(status.restarts).arg(status.restartTimes.back(), 0, 'f', 1));
     if (status.streamOverrun)
         warnings << tr("⚠ RTT buffer full: the firmware is probably dropping data");
     if (running && !halted && status.core == probe::RunControl::State::LockedUp)
@@ -2312,5 +2429,17 @@ void MainWindow::showStatus(const probe::LiveSampler::Status &status)
         warnings << tr("⚠ The program is in a fault handler: %1").arg(m_fault);
     if (status.dropped)
         warnings << tr("⚠ %L1 samples dropped").arg(status.dropped);
+    QStringList now; // without their numbers, or some would come again and again
+    for (const QString &w : warnings) {
+        static const QRegularExpression digits(QStringLiteral("[0-9][0-9.,]*"));
+        now << QString(w).remove(digits);
+        if (!m_loggedWarnings.contains(now.last()))
+            m_log->add(w, true);
+    }
+    m_loggedWarnings = now;
+    if (status.restarts && !m_programming)
+        // Last, as the log has each of them already.
+        warnings << (status.restarts == 1 ? tr("⚠ The target was reset at %1 s, but not from here").arg(status.restartTimes.back(), 0, 'f', 1)
+                                          : tr("⚠ The target was reset %L1 times, but not from here. Last at %2 s").arg(status.restarts).arg(status.restartTimes.back(), 0, 'f', 1));
     m_warning->setText(warnings.join(QStringLiteral("   ")));
 }

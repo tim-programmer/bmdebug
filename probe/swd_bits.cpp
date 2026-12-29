@@ -1,6 +1,10 @@
 #include "probe/swd_bits.h"
 
+#include "probe/log.h"
+
 #include <bit>
+#include <cstdio>
+#include <string>
 
 namespace probe {
 namespace {
@@ -92,6 +96,28 @@ Bytes SwdBits::command(std::span<const uint8_t> r)
     }
 }
 
+// A target answers a read of its debug port's ID with OK, whatever state it is in. If it seems
+// not to, then the bits may only be in another place than they should. The parity and the ID's
+// lowest bit, which is always set, tell whether they are.
+bool SwdBits::align(const Bytes &in)
+{
+    for (const int skew : {0, -1, 1, -2, 2}) {
+        const auto at = size_t(9 + skew);
+        const uint64_t data = field(in, at + 3, 33);
+        if (field(in, at, 3) != 1 || !(data & 1) || std::popcount(data) & 1 || uint32_t(data) == 0xFFFFFFFF)
+            continue;
+        if (skew != m_skew)
+            log("The probe returns the SWD bits " + std::to_string(std::abs(skew)) + " clock cycle(s) " + (skew < 0 ? "early" : "late") + ", which is now allowed for");
+        m_skew = skew;
+        return true;
+    }
+    std::string text = "No valid answer with the debug port's ID. The line, first bit first: ";
+    for (size_t i = 0; i < 48; i++)
+        text += field(in, i, 1) ? '1' : '0';
+    logProblem(text);
+    return false;
+}
+
 Bytes SwdBits::transfer(std::span<const uint8_t> r)
 {
     std::vector<Step> steps;
@@ -137,9 +163,11 @@ Bytes SwdBits::transfer(std::span<const uint8_t> r)
         }
         b.put(0, 8, true); // the target needs some clocks to finish
         const Bytes in = shift(b.drive, b.out, b.count);
+        if (steps.size() == 1 && steps[0].reg == kRead)
+            align(in);
         for (const size_t start : starts) {
             const Step &s = steps[next];
-            const auto ack = uint8_t(field(in, start + 9, 3));
+            const auto ack = uint8_t(field(in, start + size_t(9 + m_skew), 3));
             if (ack == 2 && retries > 0) { // WAIT: the rest was refused too, so go on from here
                 retries--;
                 Bits clear;
@@ -148,7 +176,7 @@ Bytes SwdBits::transfer(std::span<const uint8_t> r)
                 break;
             }
             if (ack == 1 && s.reg & kRead) {
-                const uint64_t data = field(in, start + 12, 33);
+                const uint64_t data = field(in, start + size_t(12 + m_skew), 33);
                 if (std::popcount(data) & 1)
                     status = 8; // parity error
                 else if (s.result >= 0)

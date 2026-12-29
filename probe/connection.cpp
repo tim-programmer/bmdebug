@@ -8,6 +8,7 @@
 #include "probe/pause.h"
 
 #include <chrono>
+#include <cstdio>
 
 namespace probe {
 namespace {
@@ -20,6 +21,12 @@ public:
     Memory &memory() override { return m_memory; }
     RunControl &core() override { return m_core; }
     bool unlocked() const override { return m_unlocked; }
+    std::string details() const override
+    {
+        char text[80];
+        std::snprintf(text, sizeof text, "debug port ID 0x%08x, access port ID 0x%08x", m_memory.dpIdr(), m_memory.apIdr());
+        return text;
+    }
 
 private:
     std::unique_ptr<DapLink> m_link;

@@ -41,6 +41,7 @@ public:
     virtual bool recorded() const { return false; }
     // Whether Endpoint::mailbox was needed, and worked. The chip was reset then.
     virtual bool unlocked() const { return false; }
+    virtual std::string details() const { return {}; } // for the log
 };
 
 // Leaves the core running. A probe attaches without halting it; most GDB servers halt it

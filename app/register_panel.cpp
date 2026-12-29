@@ -411,6 +411,10 @@ RegisterPanel::RegisterPanel(QWidget *parent) : QWidget(parent)
     m_note->setWordWrap(true);
     m_choose = new QPushButton(tr("Choose the chip…"));
     connect(m_choose, &QPushButton::clicked, this, &RegisterPanel::chooseChip);
+    m_svd = new QPushButton(tr("Open an SVD file…"));
+    m_svd->setObjectName(QStringLiteral("openSvd"));
+    m_svd->setToolTip(tr("Takes the registers from a CMSIS-SVD file of the chip maker instead of a CMSIS pack"));
+    connect(m_svd, &QPushButton::clicked, this, &RegisterPanel::chooseSvd);
     m_tree = new QTreeView;
     m_tree->setModel(m_filter);
     m_tree->setUniformRowHeights(true);
@@ -425,6 +429,7 @@ RegisterPanel::RegisterPanel(QWidget *parent) : QWidget(parent)
     layout->setContentsMargins(4, 4, 4, 4);
     layout->addWidget(m_note);
     layout->addWidget(m_choose, 0, Qt::AlignLeft);
+    layout->addWidget(m_svd, 0, Qt::AlignLeft);
     layout->addWidget(m_filterText);
     layout->addWidget(m_tree);
     setNote({}, true);
@@ -435,6 +440,7 @@ void RegisterPanel::setMap(std::shared_ptr<const RegisterMap> map)
     m_model->setMap(std::move(map));
     m_note->hide();
     m_choose->hide();
+    m_svd->hide();
     m_filterText->show();
     m_tree->show();
 }
@@ -445,6 +451,7 @@ void RegisterPanel::setNote(const QString &text, bool choose)
     m_note->setText(text);
     m_note->setVisible(!text.isEmpty());
     m_choose->setVisible(choose);
+    m_svd->setVisible(choose);
     m_filterText->hide();
     m_tree->setVisible(false);
 }

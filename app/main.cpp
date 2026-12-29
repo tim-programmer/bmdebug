@@ -2,6 +2,7 @@
 
 #include <QApplication>
 #include <QCommandLineParser>
+#include <QFileInfo>
 #include <QSettings>
 
 int main(int argc, char **argv)
@@ -14,7 +15,7 @@ int main(int argc, char **argv)
     QCommandLineParser args;
     args.setApplicationDescription(QStringLiteral("Live plots of Cortex-M variables over CMSIS-DAP."));
     args.addHelpOption();
-    args.addPositionalArgument(QStringLiteral("elf"), QStringLiteral("Firmware ELF, and those of any bootloaders, or a snapshot. Default: the last ones used."),
+    args.addPositionalArgument(QStringLiteral("elf"), QStringLiteral("Firmware ELF, and those of any bootloaders, a project or a snapshot. Default: the last ones used."),
                                QStringLiteral("[elf...]"));
     args.process(app);
 
@@ -28,6 +29,14 @@ int main(int argc, char **argv)
         window.openSnapshot(first);
         return app.exec();
     }
+    if (first.endsWith(QLatin1String(".bmdebug"), Qt::CaseInsensitive)) {
+        window.openProject(first);
+        return app.exec();
+    }
+    if (const QString project = settings.value(QStringLiteral("project")).toString(); first.isEmpty() && QFileInfo::exists(project))
+        window.setProjectPath(project); // what is remembered goes on from there
+    else
+        window.setProjectPath({});
     const bool opened = !args.positionalArguments().isEmpty() ? window.openElf(args.positionalArguments().first())
                                                               : !last.isEmpty() && window.openElf(last, true);
     for (const QString &other : args.positionalArguments().mid(1))

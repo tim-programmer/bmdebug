@@ -19,8 +19,10 @@ protected:
 
 private:
     Bytes transfer(std::span<const uint8_t> request);
+    bool align(const Bytes &in);
 
     unsigned m_idle = 2, m_retries = 100;
+    int m_skew = 0; // how many cycles later than expected the probe returns the bits
 };
 
 } // namespace probe

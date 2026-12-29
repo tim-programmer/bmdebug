@@ -19,6 +19,9 @@
 #include "probe/rsp.h"
 #include "probe/rtt.h"
 #include "probe/elf_symbols.h"
+#include "probe/log.h"
+#include "probe/mem_ap.h"
+#include "probe/swd_bits.h"
 #include "probe/source_lines.h"
 #include "app/profile.h"
 #include "probe/stages.h"
@@ -825,6 +828,222 @@ private slots:
         for (int i = 0; i < 50; i++)
             probe::pauseFor(std::chrono::microseconds(1000));
         QVERIFY2(t.nsecsElapsed() >= 49'000'000 && t.nsecsElapsed() < 400'000'000, qPrintable(QString::number(t.nsecsElapsed())));
+    }
+
+    void refusedAccess()
+    {
+        using namespace probe;
+        // A chip whose debug port answers, but not its access port, and later not some memory.
+        struct Refusing : DapLink {
+            std::string n = "chip";
+            uint32_t id = 0x2BA01477, power = 0;
+            bool locked = true, failed = false;
+            int waits = 0;
+            const std::string &name() const override { return n; }
+            size_t packetSize() const override { return 512; }
+            size_t packetCount() const override { return 1; }
+            Bytes command(std::span<const uint8_t> r) override
+            {
+                if (r[0] == 0x02)
+                    return {2, 1};
+                if (r[0] != 0x05)
+                    return {r[0], 0};
+                Bytes out{5, 0, 1};
+                uint32_t tar = 0;
+                size_t at = 3;
+                for (int i = 0; i < r[2]; i++) {
+                    const uint8_t t = r[at++];
+                    uint32_t v = 0;
+                    if (!(t & 2)) {
+                        std::memcpy(&v, &r[at], 4);
+                        at += 4;
+                        if (t == 0) // ABORT
+                            failed = false;
+                        if (t == 4)
+                            power = v | v << 1;
+                        if (t == 5)
+                            tar = v;
+                    }
+                    const bool bad = (t & 1) && (locked || ((t & 0xD) == 0xD && tar >= 0x30000000));
+                    if (bad || (failed && (t & 1))) {
+                        failed = true;
+                        out[2] = 4;
+                        return out;
+                    }
+                    if (t & 2) {
+                        v = t == 2 ? id : t == 6 ? power | (failed ? 0x20 : 0) : t == 0xF ? 0x24770011 : 0;
+                        for (int b = 0; b < 4; b++)
+                            out.push_back(uint8_t(v >> (8 * b)));
+                    }
+                    if ((t & 0xD) == 0xD)
+                        tar += 4;
+                    out[1]++;
+                }
+                return out;
+            }
+        } chip;
+        const auto error = [](auto f) -> std::string {
+            try {
+                f();
+            } catch (const std::exception &e) {
+                return e.what();
+            }
+            return "";
+        };
+        const std::string refusal = error([&] { MemAp m(chip, 1000000); });
+        QVERIFY2(refusal.find("access port 0: reading AP DRW/IDR failed: the chip answered FAULT") != std::string::npos, refusal.c_str());
+        QVERIFY(refusal.find("Debug port ID 0x2ba01477, status 0xf0000000") != std::string::npos);
+        chip.locked = false;
+        MemAp m(chip, 1000000);
+        QCOMPARE(error([&] { m.read32(0x30000010); }), "reading memory at 0x30000010 failed: the chip answered FAULT");
+        QVERIFY(m.condition().find("access error") != std::string::npos);
+        m.clearErrors();
+        QCOMPARE(error([&] { m.write32(0x30000020, 1); }), "writing memory at 0x30000020 failed: the chip answered FAULT");
+        m.clearErrors();
+        const Memory::Op ops[] = {{0x20000000, 3}, {0x2FFFFFFC, 1}, {0x30000040, 2}};
+        QCOMPARE(error([&] { m.batch(ops); }), "reading memory at 0x30000040 failed: the chip answered FAULT");
+    }
+
+    void findsAccessPort()
+    {
+        using namespace probe;
+        // Knows SELECT, and has registers of access ports by the address that ADIv6 gives them, or
+        // by port << 24 | register for ADIv5. Everything else faults.
+        struct Ports : DapLink {
+            std::string n = "ports";
+            uint32_t id = 0x2BA01477, select = 0, base = 0;
+            std::map<uint32_t, uint32_t> registers; // to read
+            uint32_t good = 0, tar = 0; // the port with a core: its SELECT
+            bool failed = false;
+            const std::string &name() const override { return n; }
+            size_t packetSize() const override { return 512; }
+            size_t packetCount() const override { return 1; }
+            Bytes command(std::span<const uint8_t> r) override
+            {
+                if (r[0] == 0x02)
+                    return {2, 1};
+                if (r[0] != 0x05)
+                    return {r[0], 0};
+                Bytes out{5, 0, 1};
+                size_t at = 3;
+                for (int i = 0; i < r[2]; i++) {
+                    const uint8_t t = r[at++], reg = t & 0xC;
+                    uint32_t v = 0;
+                    const bool ap = t & 1, reading = t & 2;
+                    if (!reading) {
+                        std::memcpy(&v, &r[at], 4);
+                        at += 4;
+                    }
+                    const uint32_t where = (select & ~0xFu) | reg;
+                    const bool main = ap && select == good;
+                    if ((failed && (ap || (t == 8))) || (ap && !main && !registers.contains(where))) {
+                        failed = true;
+                        out[2] = 4;
+                        return out;
+                    }
+                    if (t == 0)
+                        failed = false;
+                    if (t == 8)
+                        select = v;
+                    if (main && !reading && reg == 4)
+                        tar = v;
+                    if (reading) {
+                        v = t == 2 ? ((select & 0xF) == 2 ? base : id) : t == 6 ? 0xF0000000
+                            : main ? (reg == 0xC ? (tar == 0xE000ED00 ? 0x410FD214 : tar + 1) : 0) : ap ? registers[where] : 0;
+                        for (int b = 0; b < 4; b++)
+                            out.push_back(uint8_t(v >> (8 * b)));
+                    }
+                    out[1]++;
+                }
+                return out;
+            }
+        };
+        {
+            Ports chip; // port 0 refuses, 1 is no memory port, 2 has memory but no core
+            chip.registers = {{0x010000FC, 0x002A0000}, {0x020000FC, 0x54770002}, {0x030000FC, 0x84770001}};
+            chip.good = 0x03000000;
+            MemAp m(chip, 1000000);
+            QCOMPARE(m.read32(0x20000000), 0x20000001u);
+            m.reconnect();
+            QCOMPARE(m.apIdr(), 0x84770001u);
+        }
+        {
+            Ports chip; // ADIv6: a ROM table that names another one, which has the port
+            chip.id = 0x4C013477;
+            chip.base = 0x1001;
+            chip.registers = {{0x1FBC, 0x47700AF7}, {0x1FF4, 0x90}, {0x1000, 0x2002}, {0x1004, 0x3003}, {0x1008, 0x7003}, {0x100C, 0},
+                              {0x4FBC, 0x47700AF7}, {0x4FF4, 0x90}, {0x4000, 0x2003}, {0x4004, 0},
+                              {0x6FBC, 0x47700A17}, {0x6FF4, 0x90}, {0x6DFC, 0x34770008}};
+            chip.good = 0x6D00;
+            MemAp m(chip, 1000000);
+            QCOMPARE(m.read32(0x20000000), 0x20000001u);
+            QVERIFY(!m.openMailbox());
+            chip.base = 0;
+            try {
+                MemAp none(chip, 1000000);
+                QFAIL("found a port");
+            } catch (const std::exception &e) {
+                QVERIFY2(std::string(e.what()).find("no access ports in the ROM table") != std::string::npos, e.what());
+            }
+        }
+    }
+
+    void alignsSwdBits()
+    {
+        using namespace probe;
+        struct Wire : SwdBits {
+            std::string n = "wire";
+            int skew = 0;
+            bool silent = false;
+            const std::string &name() const override { return n; }
+            void holdReset(bool) override { }
+            void setSpeed(uint32_t) override { }
+            Bytes shift(const Bytes &drive, const Bytes &out, size_t bits) override
+            {
+                std::vector<bool> line(bits);
+                for (size_t i = 0; i < bits; i++)
+                    line[i] = drive[i / 8] >> (i % 8) & 1 ? out[i / 8] >> (i % 8) & 1 : silent;
+                const uint32_t id = 0x0BC11477; // of a Kinetis KM
+                if (!silent) {
+                    line[9] = true;
+                    for (int i = 0; i < 32; i++)
+                        line[size_t(12 + i)] = id >> i & 1;
+                    line[44] = std::popcount(id) & 1;
+                }
+                Bytes in(bits / 8 + 1);
+                for (int i = 0; i < int(bits); i++)
+                    if (const int from = i - skew; from >= 0 && from < int(bits) && line[size_t(from)])
+                        in[size_t(i / 8)] |= uint8_t(1 << (i % 8));
+                return in;
+            }
+        };
+        const uint8_t request[] = {5, 0, 1, 2};
+        for (const int skew : {0, -1, 1, -2, 2, 0}) {
+            Wire wire;
+            wire.skew = skew;
+            for (int again = 0; again < 2; again++)
+                QCOMPARE(wire.command(request), (Bytes{5, 1, 1, 0x77, 0x14, 0xC1, 0x0B}));
+        }
+        Wire wire;
+        wire.silent = true;
+        QCOMPARE(wire.command(request)[2], uint8_t(7));
+    }
+
+    void log()
+    {
+        using namespace probe;
+        (void)takeLog();
+        for (int i = 0; i < 100; i++)
+            logProblem("again");
+        probe::log("other");
+        probe::log("other");
+        auto all = takeLog();
+        QCOMPARE(all.size(), size_t(3));
+        QVERIFY(all[0].text == "again" && all[0].problem && all[1].text == "other" && !all[2].problem);
+        for (int i = 0; i < 5000; i++)
+            logProblem(std::to_string(i));
+        all = takeLog();
+        QVERIFY(all.size() <= 2000 && all.back().text == "4999" && takeLog().empty());
     }
 
     void flashThroughServer()

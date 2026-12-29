@@ -98,6 +98,7 @@ private:
     const Lines &filesFor(const Die &die) const;
 
     Dwarf_Debug_s *m_dbg;
+    int m_number = -1; // if it was opened here
     std::vector<Unit> m_units;
     mutable std::map<uint64_t, Lines> m_files; // by the place of the line table
 };

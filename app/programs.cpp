@@ -1,6 +1,7 @@
 // The part of the window that deals with several programs in one target: which there are,
 // which of them the core is in, and whose variables are shown.
 #include "app/debugger.h"
+#include "app/log_panel.h"
 #include "app/main_window.h"
 #include "app/variable_panel.h"
 
@@ -61,6 +62,7 @@ bool MainWindow::addProgram(const QString &path, bool quiet)
                 showProgram(full);
         }
     } catch (const std::exception &e) {
+        m_log->add(tr("Cannot open %1: %2").arg(path, QString::fromLocal8Bit(e.what())), true);
         if (!quiet)
             QMessageBox::warning(this, tr("Cannot open ELF"), QString::fromLocal8Bit(e.what()));
         return false;

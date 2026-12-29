@@ -166,6 +166,12 @@ build server, the ELF has paths that do not exist here. There are two ways to fi
 *Machine > Peripherals* in the toolbar opens a tree of the chip's peripherals, registers and fields. The descriptions
 are in the same CMSIS pack that flash programming uses, so the first time it asks which chip this is.
 
+Without a pack, or for a chip that has none, press **Open an SVD file…** there or in the *Target* menu, and choose the chip maker's
+CMSIS-SVD file. It is remembered for each program, and goes before the pack. *Target > Registers from the CMSIS pack again* undoes that.
+Programming the flash still needs the pack.
+
+bmdebug looks for the access port with the core by itself, also behind the newer ADIv6 debug ports. The latter was only tested in simulation.
+
 - **Values** are live, but only for what is open and in view. A register that just changed is bold.
   Registers of 8 and 16 bits are read and written at that size.
 - **Changing:** double-click a value. Fields with named values offer a list. The rest of the register is

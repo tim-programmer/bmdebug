@@ -29,6 +29,7 @@ public:
     // Starts GDB when `on`, and ends it otherwise. Breakpoints are kept.
     void setEnabled(bool on);
     void setElf(const QString &path);
+    void forgetElf() { m_elf.clear(); } // so that setElf() takes everything from the settings again
     // All the programs GDB should know. The first one is usually that of setElf().
     void setPrograms(const std::vector<GdbSession::ProgramFile> &programs);
     // Where definitions are looked up first.

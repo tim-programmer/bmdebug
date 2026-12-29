@@ -1,4 +1,5 @@
 #include "probe/core_debug.h"
+#include "probe/log.h"
 #include "probe/pause.h"
 
 #include <algorithm>
@@ -60,7 +61,8 @@ bool CoreDebug::recover()
         m_mem.read32(CPUID);
         state();
         control(m_hold ? kHalt : 0); // a reset can have ended debugging
-    } catch (const std::exception &) {
+    } catch (const std::exception &e) {
+        logProblem(std::string("Reconnecting: ") + e.what());
         return false;
     }
     return true;
@@ -312,7 +314,11 @@ void CoreDebug::writeRegister(uint8_t number, uint32_t value)
             throw std::runtime_error("the core does not give access to its registers");
 }
 
-bool CoreDebug::hasFpu() { return (m_mem.read32(MVFR0) & 0xF0) != 0; }
+bool CoreDebug::hasFpu()
+{
+    // The small cores (ARMv6-M, such as Cortex-M0+) have nothing at this address.
+    return (m_mem.read32(CPUID) >> 16 & 0xF) != 0xC && (m_mem.read32(MVFR0) & 0xF0) != 0;
+}
 
 // Finds the comparators and empties them: another debugger may have left some set.
 void CoreDebug::prepare()

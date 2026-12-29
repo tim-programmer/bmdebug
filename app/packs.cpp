@@ -202,6 +202,12 @@ Level levelOf(const Chip &chip, const Pack &pack)
 
 QByteArray registerDescription(const Chip &chip)
 {
+    if (!chip.pack.endsWith(QLatin1String(".pack"), Qt::CaseInsensitive) && QFileInfo(chip.pack).isFile()) { // the description itself
+        QFile file(chip.pack);
+        if (!file.open(QIODevice::ReadOnly))
+            fail(tr("cannot read %1: %2").arg(chip.pack, file.errorString()));
+        return file.readAll();
+    }
     const Pack pack(chip.pack);
     const Level level = levelOf(chip, pack);
     // The chip's own comes after that of its family.

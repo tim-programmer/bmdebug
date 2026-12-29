@@ -4,6 +4,10 @@
 #include "tests/fake_jlink.h"
 
 #include <QApplication>
+#include <QClipboard>
+#include <QDockWidget>
+#include <QPlainTextEdit>
+#include <QPushButton>
 #include <QSettings>
 #include <QStandardItemModel>
 #include <QStandardPaths>
@@ -90,6 +94,20 @@ int main(int argc, char **argv)
         CHECK(QTest::qWaitFor([&] { return !one.speeds.empty(); }, 5000));
         w.stop();
         CHECK(two.speeds.empty());
+        // The log tells what happened, and can be copied.
+        auto *text = w.findChild<QPlainTextEdit *>("logText");
+        auto *button = w.findChild<QPushButton *>("logCopy");
+        w.start();
+        CHECK(QTest::qWaitFor([&] { return w.status().state == probe::LiveSampler::State::Failed; }, 8000));
+        QTest::qWait(100);
+        button->click();
+        const QString log = QGuiApplication::clipboard()->text();
+        std::printf("%s\n", qPrintable(log));
+        CHECK(log.startsWith("bmdebug ") && log.contains(" on ") && log.contains(text->toPlainText()));
+        CHECK(log.contains("Opened ") && log.contains("Connecting: J-Link 12345678, SWD at"));
+        CHECK(log.contains("Could not connect: ") && log.contains("Stopped after "));
+        CHECK(text->blockCount() < 40); // not once for each attempt
+        w.findChild<QDockWidget *>("log")->show();
         if (argc > 1) {
             box->refresh();
             w.grab().save(QString(argv[1]) + "/choice.png");

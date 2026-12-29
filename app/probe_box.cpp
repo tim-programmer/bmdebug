@@ -13,15 +13,24 @@ ProbeBox::ProbeBox(QWidget *parent) : QComboBox(parent)
     setToolTip(tr("Which probe to use, by its serial number, or by its USB port if that does not tell them apart.\n"
                   "Takes effect at the next start."));
     connect(this, &QComboBox::activated, this, [this] {
-        const Choice old = m_chosen.value(int(m_kind));
         const QString id = currentData().toString();
-        if (id == old.id) // and it may say "not plugged in" now
-            return;
-        m_chosen[int(m_kind)] = {id, currentText()};
-        QSettings settings;
-        settings.setValue(key(), id);
-        settings.setValue(key() + QStringLiteral("Name"), currentText());
+        if (id != m_chosen.value(int(m_kind)).id) // or it may say "not plugged in" now
+            remember(id, currentText());
     });
+    fill({}, false);
+}
+
+void ProbeBox::remember(const QString &id, const QString &name)
+{
+    m_chosen[int(m_kind)] = {id, name};
+    QSettings settings;
+    settings.setValue(key(), id);
+    settings.setValue(key() + QStringLiteral("Name"), name);
+}
+
+void ProbeBox::choose(const QString &id, const QString &name)
+{
+    remember(id, name);
     fill({}, false);
 }
 

@@ -22,7 +22,7 @@ find_package(Threads REQUIRED)
 add_library(probe STATIC probe/cmsis_dap.cpp probe/mem_ap.cpp probe/elf_file.cpp probe/elf_symbols.cpp probe/dwarf_file.cpp
             probe/variables.cpp probe/values.cpp probe/watcher.cpp probe/rtos.cpp probe/freertos.cpp probe/faults.cpp probe/saved_context.cpp probe/flash.cpp probe/definitions.cpp probe/stages.cpp probe/live_sampler.cpp probe/stream.cpp probe/rtt.cpp probe/sysview.cpp
             probe/core_debug.cpp probe/gdb_server.cpp probe/gdb_remote.cpp probe/swd_bits.cpp probe/tcp_socket.cpp probe/pause.cpp
-            probe/jlink.cpp probe/usb_probe.cpp probe/connection.cpp probe/core_file.cpp probe/source_lines.cpp)
+            probe/jlink.cpp probe/usb_probe.cpp probe/connection.cpp probe/core_file.cpp probe/source_lines.cpp probe/log.cpp)
 target_include_directories(probe PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(probe PRIVATE PkgConfig::LIBUSB PkgConfig::LIBDWARF PUBLIC Threads::Threads)
 if(WIN32)
@@ -43,11 +43,25 @@ add_library(core STATIC app/expression.cpp app/packs.cpp app/zip_file.cpp app/sc
 target_link_libraries(core PUBLIC probe Qt6::Core PRIVATE ZLIB::ZLIB)
 add_executable(bmdebug-cli tools/bmdebug_cli.cpp)
 target_link_libraries(bmdebug-cli PRIVATE core)
-add_library(gui STATIC app/history.cpp app/event_log.cpp app/recording.cpp app/event_panel.cpp app/plot_widget.cpp app/variable_model.cpp app/variable_panel.cpp app/task_panel.cpp app/task_load.cpp app/path_map.cpp app/path_dialog.cpp app/registers.cpp app/register_panel.cpp app/terminal_panel.cpp app/profile.cpp app/profile_panel.cpp app/probe_box.cpp app/memory_panel.cpp app/disassembly_panel.cpp app/cpu_panel.cpp app/programs.cpp app/snapshots.cpp app/chip_dialog.cpp app/breakpoint_panel.cpp app/spectrum.cpp app/csv.cpp
+add_library(gui STATIC app/history.cpp app/event_log.cpp app/recording.cpp app/event_panel.cpp app/plot_widget.cpp app/variable_model.cpp app/variable_panel.cpp app/task_panel.cpp app/task_load.cpp app/path_map.cpp app/path_dialog.cpp app/registers.cpp app/register_panel.cpp app/terminal_panel.cpp app/profile.cpp app/profile_panel.cpp app/probe_box.cpp app/memory_panel.cpp app/disassembly_panel.cpp app/cpu_panel.cpp app/programs.cpp app/snapshots.cpp app/projects.cpp app/chip_dialog.cpp app/log_panel.cpp app/breakpoint_panel.cpp app/spectrum.cpp app/csv.cpp
             app/spectrum_widget.cpp app/main_window.cpp app/mi.cpp app/gdb_session.cpp app/source_view.cpp
             app/debugger.cpp)
 target_include_directories(gui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(gui PUBLIC core Qt6::Widgets)
+# Which commit this is, for the log. Looked up again after each commit.
+set(BMDEBUG_VERSION "of unknown version")
+find_package(Git QUIET)
+if(GIT_FOUND AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/.git)
+    execute_process(COMMAND ${GIT_EXECUTABLE} log -1 --format=%h,\ %cs WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+                    OUTPUT_VARIABLE commit OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+    if(commit)
+        set(BMDEBUG_VERSION "${commit}")
+    endif()
+    if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/.git/logs/HEAD)
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/.git/logs/HEAD)
+    endif()
+endif()
+set_source_files_properties(app/log_panel.cpp PROPERTIES COMPILE_DEFINITIONS "BMDEBUG_VERSION=\"${BMDEBUG_VERSION}\"")
 
 # Colours in the source view are optional.
 find_package(KF6SyntaxHighlighting QUIET)
@@ -81,6 +95,11 @@ target_link_libraries(choice_test PRIVATE gui Qt6::Test PkgConfig::LIBUSB ${CMAK
 target_compile_definitions(choice_test PRIVATE TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
 add_test(NAME choice COMMAND choice_test)
 set_tests_properties(choice PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
+add_executable(project_test tests/project_test.cpp)
+target_link_libraries(project_test PRIVATE gui Qt6::Test)
+target_compile_definitions(project_test PRIVATE TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
+add_test(NAME project COMMAND project_test ${CMAKE_CURRENT_BINARY_DIR})
+set_tests_properties(project PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
 add_executable(script_target tests/script_target.cpp)
 target_link_libraries(script_target PRIVATE probe)
 find_package(Python3 3.9 COMPONENTS Interpreter QUIET)

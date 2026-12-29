@@ -117,6 +117,7 @@ public:
 
 signals:
     void chooseChip();
+    void chooseSvd();
     void readRequested(uint32_t address, uint32_t size); // once
 
 private:
@@ -128,5 +129,5 @@ private:
     QLineEdit *m_filterText;
     QTreeView *m_tree;
     QLabel *m_note;
-    QPushButton *m_choose;
+    QPushButton *m_choose, *m_svd;
 };

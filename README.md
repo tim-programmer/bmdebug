@@ -41,6 +41,25 @@ Tick variables, then press Start (F5). Scroll to zoom in time, drag to look back
 freeze or resume, hover for exact values. The ELF, ticked variables and SWD clock are
 remembered. Right-click a lane to stop plotting it. Up to 8 variables, and the last million samples (about a minute at 17k/s).
 
+### Projects
+
+**File > Save project** (Ctrl+S) keeps how everything is set up in a `.bmdebug` file: the ELF and any bootloaders, the connection and
+the probe, what is plotted and watched, breakpoints, the chip or SVD file, source paths, and the layout of the window.
+**File > Open project** (Ctrl+Shift+O), or `bmdebug my.bmdebug`, goes back to that.
+
+- It is readable JSON. Files near the project are given relative to it, so a folder can be moved, shared or kept in Git.
+- The changes you make are not written to the project until you save it. Without that, bmdebug still remembers them for the next start.
+- If the ELF is not there, it asks for it. Variables that the program does not have any more are named, and left out.
+- The project has the serial number of your probe in it, if you chose one. On another computer, choose the probe there.
+- It does not hold recorded samples. For those there are CSV files and snapshots.
+
+### Log
+
+If something does not work, open the **Log** (Alt+7, or the button at the bottom right). It shows each attempt to connect and why it
+failed, resets, halts, and everything the status bar said, with times. **Copy all** also takes the versions of bmdebug and
+your system along, which is what a bug report needs. File names and the probe's serial number are in it, so look through it before you
+pass it on.
+
 ### Expressions
 
 Below the variables, type something like `(g_a - g_b) * 0.1` or `(g_flags & 4) != 0` and press Enter to plot it.
@@ -222,8 +241,8 @@ the spectrum works on them too. See `docs/block-capture.md`.
 
 ### Export
 
-**Export CSV** saves either the visible part of the plot (Ctrl+S) or everything still
-held (Ctrl+Shift+S): `time_s`, then one column per plotted variable. Integers and floats
+**Export CSV** saves either the visible part of the plot (Ctrl+E) or everything still
+held (Ctrl+Shift+E): `time_s`, then one column per plotted variable. Integers and floats
 read back exactly. A stream goes to a second file ending in `-stream`, because its samples
 have their own times. A cell is empty where a variable was not being sampled yet.
 

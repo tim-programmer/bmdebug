@@ -1,6 +1,7 @@
 // The part of the window that saves what a halted target holds, and opens it again later.
 #include "app/debugger.h"
 #include "app/event_panel.h"
+#include "app/log_panel.h"
 #include "app/main_window.h"
 #include "app/path_map.h"
 #include "app/plot_widget.h"
@@ -152,7 +153,7 @@ bool MainWindow::saveSnapshot(const QString &path)
     if (!recording.empty())
         c->recording = std::move(recording);
     c->connection = status.connection;
-    const auto ofChip = chip();
+    const auto ofChip = registerChip();
     QStringList kept, risky;
     std::shared_ptr<const RegisterMap> map;
     if (ofChip) {
@@ -271,6 +272,7 @@ bool MainWindow::openSnapshot(const QString &path)
         file = probe::readCoreFile(path.toStdString());
     } catch (const std::exception &e) {
         m_snapshotError = QString::fromLocal8Bit(e.what());
+        m_log->add(tr("Cannot open the snapshot: %1").arg(m_snapshotError), true);
         QMessageBox::warning(this, tr("Cannot open the snapshot"), m_snapshotError);
         return false;
     }

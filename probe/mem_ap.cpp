@@ -1,4 +1,5 @@
 #include "probe/mem_ap.h"
+#include "probe/log.h"
 #include "probe/pause.h"
 
 #include <algorithm>
@@ -30,15 +31,55 @@ uint32_t get32(const uint8_t *p)
     return p[0] | uint32_t(p[1]) << 8 | uint32_t(p[2]) << 16 | uint32_t(p[3]) << 24;
 }
 
-void checkTransfer(std::span<const uint8_t> r, size_t transfers, size_t words)
+std::string hex(uint32_t v)
 {
+    char text[12];
+    std::snprintf(text, sizeof text, "0x%08x", v);
+    return text;
+}
+
+// What transfer number `n` of a request does, counted from 0.
+std::string describe(std::span<const uint8_t> request, size_t n)
+{
+    std::optional<uint32_t> tar;
+    size_t at = 3;
+    for (size_t i = 0; at < request.size(); i++) {
+        const uint8_t r = request[at++];
+        const bool read = r & kRead;
+        uint32_t value = 0;
+        if (!read && at + 4 <= request.size()) {
+            value = get32(&request[at]);
+            at += 4;
+        }
+        const uint8_t reg = r & 0xD;
+        if (i == n) {
+            if (reg == AP_DRW && tar)
+                return (read ? "reading memory at " : "writing memory at ") + hex(*tar);
+            if (reg == AP_TAR && !read)
+                return "accessing memory at " + hex(value);
+            static const char *const names[] = {"DP ID", "AP CSW", "DP CTRL/STAT", "AP TAR", "DP SELECT", "AP BD", "DP RDBUFF", "AP DRW/IDR"};
+            return (read ? "reading " : "writing ") + std::string(r == DP_ABORT ? "DP ABORT" : names[(r >> 2 & 3) << 1 | (r & kAp)]);
+        }
+        if (reg == AP_TAR && !read)
+            tar = value;
+        else if (reg == AP_DRW && tar)
+            *tar += 4;
+    }
+    return "an SWD transfer";
+}
+
+bool isMemory(uint32_t id) { return (id >> 13 & 0xF) == 8; }
+
+void checkTransfer(std::span<const uint8_t> request, std::span<const uint8_t> r, size_t words)
+{
+    const size_t transfers = request[2];
     if (r.size() < 3 || r[0] != kTransfer)
         throw std::runtime_error("malformed DAP_Transfer response");
     if (r[2] != 1) {
         const uint8_t ack = r[2] & 7;
         const bool wait = !(r[2] & 8) && ack == 2;
-        const std::string text = "SWD transfer " + std::to_string(r[1]) + " of " + std::to_string(transfers) + " failed: " +
-                                 (r[2] & 8 ? "protocol error" : wait ? "WAIT" : ack == 4 ? "FAULT" : "no answer from target");
+        const std::string text = describe(request, r[1]) + " failed: " +
+                                 (r[2] & 8 ? "SWD protocol error" : wait ? "the chip only answers WAIT" : ack == 4 ? "the chip answered FAULT" : "no answer from the target");
         if (wait)
             throw BusStuck(text);
         throw std::runtime_error(text);
@@ -56,7 +97,6 @@ MemAp::MemAp(DapLink &dap, uint32_t clockHz, uint8_t ap) : m_dap(dap), m_clockHz
 
 void MemAp::reconnect()
 {
-    const uint8_t ap = m_ap;
     const uint8_t connect[] = {0x02, 1}; // SWD
     if (m_dap.command(connect)[1] != 1)
         throw std::runtime_error("probe could not switch to SWD");
@@ -73,7 +113,42 @@ void MemAp::reconnect()
                                 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00};
     m_dap.commandOk(sequence);
 
-    m_dpIdr = readReg(DP_DPIDR);
+    try {
+        m_dpIdr = readReg(DP_DPIDR);
+    } catch (const std::exception &e) {
+        throw std::runtime_error(std::string("the chip does not answer the probe. Check its power, the wires and the SWD clock (") + e.what() + ")");
+    }
+    m_v6 = (m_dpIdr >> 12 & 0xF) >= 3;
+    try {
+        openPort();
+    } catch (const BusStuck &e) {
+        throw BusStuck(e.what() + condition());
+    } catch (const std::exception &e) {
+        throw std::runtime_error(e.what() + condition());
+    }
+}
+
+std::string MemAp::condition()
+{
+    std::string text = ". Debug port ID " + hex(m_dpIdr);
+    try {
+        const uint32_t s = readReg(DP_CTRL_STAT);
+        text += ", status " + hex(s);
+        for (const auto &[bit, name] : {std::pair(5, "access error"), {7, "write error"}, {1, "overrun"}})
+            if (s >> bit & 1)
+                text += std::string(", ") + name;
+        if (!(s >> 29 & 1))
+            text += ", debug power is off";
+        if (!(s >> 31 & 1))
+            text += ", system power is off";
+    } catch (const std::exception &) {
+        text += ", status unreadable";
+    }
+    return text;
+}
+
+void MemAp::openPort()
+{
     writeReg(DP_ABORT, 0x1E); // clear sticky errors
     writeReg(DP_SELECT, 0);
     writeReg(DP_CTRL_STAT, 0x50000000); // request debug and system power
@@ -83,15 +158,123 @@ void MemAp::reconnect()
         pauseFor(std::chrono::milliseconds(1));
     }
 
-    writeReg(DP_SELECT, uint32_t(ap) << 24 | 0xF0);
-    m_apIdr = readReg(AP_IDR);
-    if (((m_apIdr >> 13) & 0xF) != 8) {
-        char text[80];
-        std::snprintf(text, sizeof text, "access port %u is not a memory port (IDR 0x%08x)", ap, m_apIdr);
-        throw std::runtime_error(text);
+    if (!m_known) {
+        m_port = findPort();
+        m_known = true;
     }
-    writeReg(DP_SELECT, uint32_t(ap) << 24);
+    writeReg(DP_SELECT, m_port.id);
+    m_apIdr = readReg(AP_IDR);
+    if (!isMemory(m_apIdr))
+        throw std::runtime_error(m_port.name + " is not a memory port (ID " + hex(m_apIdr) + ")");
+    writeReg(DP_SELECT, m_port.main);
     writeReg(AP_CSW, kCsw);
+}
+
+// Whether there is a Cortex-M behind it.
+bool MemAp::hasCore(const Port &port)
+{
+    try {
+        writeReg(DP_SELECT, port.main);
+        writeReg(AP_CSW, kCsw);
+        writeReg(AP_TAR, 0xE000ED00); // CPUID
+        const uint32_t id = readReg(AP_DRW);
+        return (id >> 24 == 0x41 || id >> 24 == 0x63) && (id >> 4 & 0xC00) == 0xC00;
+    } catch (const BusStuck &) {
+        throw;
+    } catch (const std::exception &) {
+        clearErrors();
+        return false;
+    }
+}
+
+// The port to reach the memory through. Most chips have the core on port 0, but not all.
+MemAp::Port MemAp::findPort()
+{
+    std::string seen;
+    std::optional<Port> any; // that is for memory
+    const auto look = [&](const Port &port, bool sure) -> bool {
+        uint32_t id = 0;
+        try {
+            writeReg(DP_SELECT, port.id);
+            id = readReg(AP_IDR);
+        } catch (const BusStuck &) {
+            throw;
+        } catch (const std::exception &e) {
+            seen += (seen.empty() ? "" : "; ") + port.name + ": " + e.what();
+            clearErrors();
+            return false;
+        }
+        if (!id)
+            return false;
+        seen += (seen.empty() ? "" : "; ") + port.name + ": ID " + hex(id);
+        if (!isMemory(id))
+            return false;
+        // The bus for peripherals (APB) rarely leads to all of the memory.
+        const uint32_t type = id & 0xF;
+        if ((sure && type != 2 && type != 6) || hasCore(port))
+            return true;
+        if (!any)
+            any = port;
+        return false;
+    };
+    if (!m_v6) {
+        for (uint32_t n = 0; n < 16; n++) {
+            const uint32_t ap = (m_ap + n) & 0xFF;
+            const Port port{ap << 24, ap << 24 | 0xF0, "access port " + std::to_string(ap)};
+            // While the chip starts, the core behind port 0 may not answer yet, but it is there.
+            if (look(port, n == 0)) {
+                if (n > 0)
+                    log("The core is on " + port.name + ". Found " + seen);
+                return port;
+            }
+        }
+    } else {
+        writeReg(DP_SELECT, 2);
+        const uint32_t base = readReg(DP_DPIDR); // BASEPTR0, in this bank
+        writeReg(DP_SELECT, 0);
+        std::vector<uint32_t> ports;
+        if (base & 1)
+            listPorts(base & ~0xFFFu, 0, ports);
+        for (const uint32_t at : ports)
+            if (const Port port{at | 0xD00, at | 0xDF0, "access port at " + hex(at)}; look(port, false)) {
+                log("ADIv6 debug port. The core is on the " + port.name + ". Found " + seen);
+                return port;
+            }
+        if (ports.empty())
+            seen = "no access ports in the ROM table at " + hex(base);
+    }
+    if (any)
+        return *any;
+    throw std::runtime_error("cannot reach the chip's memory, as no access port leads there (" + (seen.empty() ? "there are none" : seen) + ")");
+}
+
+// Follows the ROM table of an ADIv6 debug port, which names where its access ports are.
+void MemAp::listPorts(uint32_t base, int depth, std::vector<uint32_t> &ports)
+{
+    const auto read = [&](uint32_t address) {
+        writeReg(DP_SELECT, address & ~0xFu);
+        return readReg(uint8_t(kAp | (address & 0xC)));
+    };
+    try {
+        const uint32_t architecture = read(base + 0xFBC) & 0xFFFF, kind = read(base + 0xFF4) >> 4 & 0xF;
+        if (architecture == 0x0A17) {
+            ports.push_back(base);
+            return;
+        }
+        if (depth >= 4 || (architecture != 0x0AF7 && kind != 1))
+            return;
+        for (uint32_t i = 0; i < 0xF00 / 4 && ports.size() < 64; i++) {
+            const uint32_t entry = read(base + 4 * i);
+            if (!entry)
+                return;
+            if ((entry & 3) == 3 && (entry & ~0xFFFu))
+                listPorts(base + (entry & ~0xFFFu), depth + 1, ports);
+        }
+    } catch (const BusStuck &) {
+        throw;
+    } catch (const std::exception &) { // this part may be switched off
+        clearErrors();
+    }
 }
 
 void MemAp::clearErrors() { writeReg(DP_ABORT, 0x1E); }
@@ -119,9 +302,11 @@ bool MemAp::openMailbox()
             }
         }
     };
+    if (m_v6)
+        return false;
     try {
         clearErrors();
-        writeReg(DP_SELECT, uint32_t(m_ap) << 24);
+        writeReg(DP_SELECT, m_port.main);
         if (readReg(AP_CSW) & kEnabled)
             return false;
         writeReg(DP_SELECT, kMailbox << 24 | 0xF0);
@@ -135,7 +320,7 @@ bool MemAp::openMailbox()
             writeReg(kRequest, 7); // start a debug session
             within(500, [&] { return readReg(kReturn), true; });
         }
-        writeReg(DP_SELECT, uint32_t(m_ap) << 24);
+        writeReg(DP_SELECT, m_port.main);
         const bool open = ready && within(200, [&] { return readReg(AP_CSW) & kEnabled; });
         reconnect();
         return open;
@@ -185,7 +370,7 @@ void MemAp::writeBytes(uint32_t addr, std::span<const uint8_t> data)
             request.push_back(AP_DRW);
             put32(request, uint32_t(data[0] | (n > 1 ? data[1] << 8 : 0)) << (8 * (addr & 3)));
             request.push_back(DP_CTRL_STAT | kRead);
-            checkTransfer(m_dap.command(request), 3, 1);
+            checkTransfer(request, m_dap.command(request), 1);
         } catch (...) {
             clearErrors();
             writeReg(AP_CSW, kCsw);
@@ -222,7 +407,7 @@ uint32_t MemAp::readReg(uint8_t reg)
 {
     const uint8_t r[] = {kTransfer, 0, 1, uint8_t(reg | kRead)};
     const Bytes reply = m_dap.command(r);
-    checkTransfer(reply, 1, 1);
+    checkTransfer(r, reply, 1);
     return get32(&reply[3]);
 }
 
@@ -230,7 +415,7 @@ void MemAp::writeReg(uint8_t reg, uint32_t value)
 {
     Bytes r{kTransfer, 0, 1, reg};
     put32(r, value);
-    checkTransfer(m_dap.command(r), 1, 0);
+    checkTransfer(r, m_dap.command(r), 0);
 }
 
 uint32_t MemAp::read32(uint32_t addr)
@@ -248,7 +433,7 @@ void MemAp::write32(uint32_t addr, uint32_t value)
     r.push_back(AP_DRW);
     put32(r, value);
     r.push_back(DP_CTRL_STAT | kRead); // writes are posted: this read surfaces a fault
-    checkTransfer(m_dap.command(r), 3, 1);
+    checkTransfer(r, m_dap.command(r), 1);
 }
 
 std::vector<uint32_t> MemAp::batch(std::span<const Op> ops)
@@ -300,7 +485,7 @@ std::vector<uint32_t> MemAp::batch(std::span<const Op> ops)
     const std::vector<Bytes> replies = m_dap.commands(packets);
     std::vector<uint32_t> out;
     for (size_t i = 0; i < replies.size(); i++) {
-        checkTransfer(replies[i], packets[i][2], expected[i]);
+        checkTransfer(packets[i], replies[i], expected[i]);
         for (size_t w = 0; w < expected[i]; w++)
             out.push_back(get32(&replies[i][3 + 4 * w]));
     }
@@ -395,7 +580,7 @@ MemAp::ReadPlan MemAp::plan(std::span<const uint32_t> addrs, size_t maxSamples, 
 void MemAp::decode(const ReadPlan &plan, std::span<const uint8_t> response, std::vector<uint32_t> &out)
 {
     const size_t words = plan.words * plan.samples;
-    checkTransfer(response, plan.request[2], words);
+    checkTransfer(plan.request, response, words);
     for (size_t i = 0; i < words; i++)
         out.push_back(get32(&response[3 + 4 * i]));
 }

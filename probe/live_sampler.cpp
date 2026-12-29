@@ -1,9 +1,11 @@
 #include "probe/live_sampler.h"
+#include "probe/log.h"
 #include "probe/pause.h"
 
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <limits>
 #include <span>
 #include <stdexcept>
@@ -49,6 +51,8 @@ double rate(const Mark &a, const Mark &b)
 // while the core sleeps, which would make it useless as a time base.
 double measureClock(Memory &mem)
 {
+    if ((mem.read32(CPUID) >> 16 & 0xF) == 0xC) // ARMv6-M, such as Cortex-M0+: there is no such counter
+        return 0;
     mem.write32(DEMCR, mem.read32(DEMCR) | 1u << 24);
     mem.write32(DWT_CTRL, mem.read32(DWT_CTRL) | 1u);
     const Mark a = mark(mem);
@@ -169,8 +173,23 @@ LiveSampler::Status LiveSampler::status() const
     return m_status;
 }
 
+static std::string describe(const Endpoint &e)
+{
+    const std::string rest = (e.serial.empty() ? "" : " " + e.serial) + ", SWD at " + std::to_string(e.swdHz / 1000) + " kHz" + (e.pinReset ? ", with a reset through the pin" : "");
+    switch (e.kind) {
+    case Endpoint::Kind::CmsisDap: return "CMSIS-DAP probe" + rest;
+    case Endpoint::Kind::JLink: return "J-Link" + rest;
+    case Endpoint::Kind::GdbServer: return "GDB server " + e.host + ":" + std::to_string(e.port);
+    case Endpoint::Kind::File: return "snapshot " + e.path;
+    }
+    return {};
+}
+
 void LiveSampler::run(const Config &config)
 {
+    const auto began = Clock::now();
+    unsigned attempts = 0;
+    log("Connecting: " + describe(config.endpoint));
     try {
         std::unique_ptr<Connection> connection;
         bool live = false, mismatch = false;
@@ -229,9 +248,11 @@ void LiveSampler::run(const Config &config)
         auto giveUp = Clock::now() + std::chrono::seconds(1);
         for (bool first = true;; first = false) {
             try {
+                attempts++;
                 prepare();
                 break;
             } catch (const std::exception &e) {
+                logProblem(std::string("Could not connect: ") + e.what());
                 const std::lock_guard lock(m_mutex);
                 if (m_stop || (first && dynamic_cast<const Unavailable *>(&e)))
                     throw;
@@ -239,6 +260,7 @@ void LiveSampler::run(const Config &config)
                     // Or it is kept out for good. Asking to be let in resets the chip, so do that last.
                     if (std::exchange(endpoint.mailbox, true) || dynamic_cast<const BusStuck *>(&e))
                         throw;
+                    log("If the chip has a debug mailbox, as NXP's MCX N have, asking it to let us in");
                     giveUp = Clock::now() + std::chrono::seconds(1);
                 }
             }
@@ -255,13 +277,25 @@ void LiveSampler::run(const Config &config)
             m_status.programMismatch = mismatch;
             m_status.othersMismatch = others;
         }
+        {
+            char text[60] = "";
+            if (hz > 0)
+                std::snprintf(text, sizeof text, ", core clock %.2f MHz", hz / 1e6);
+            const std::string details = connection->details();
+            log("Connected: " + connection->name() + (details.empty() ? "" : ", " + details) + text + (attempts > 1 ? ", at attempt " + std::to_string(attempts) : "") +
+                (live ? "" : ", no reads while the core runs"));
+        }
         sample(*connection);
+        log("Disconnected");
         finish(State::Stopped, {});
     } catch (const std::exception &e) {
         {
             const std::lock_guard lock(m_mutex);
             m_status.stuck = dynamic_cast<const BusStuck *>(&e);
         }
+        char text[80];
+        std::snprintf(text, sizeof text, "Stopped after %.1f s and %u attempt(s) to connect: ", std::chrono::duration<double>(Clock::now() - began).count(), attempts);
+        logProblem(text + std::string(e.what()));
         finish(State::Failed, e.what());
     }
 }
@@ -441,7 +475,8 @@ void LiveSampler::sample(Connection &connection)
         try {
             sampleUntilError(connection, time);
             return;
-        } catch (const std::exception &) {
+        } catch (const std::exception &e) {
+            logProblem("The connection was interrupted: " + std::string(e.what()) + connection.memory().condition());
             // Most likely the target was reset, and some boot ROMs shut the debugger out for a
             // while. If it can be reached but the same goes wrong again, that is not the reason.
             const double now = time.host();
@@ -543,6 +578,7 @@ void LiveSampler::sampleUntilError(Connection &connection, TimeLine &time)
         if (restarted) {
             restarts = core.restarts();
             standstill = true;
+            logProblem("The target was reset, but not from here");
             const std::lock_guard lock(m_mutex);
             m_status.restarts = restarts;
             auto &times = m_status.restartTimes;

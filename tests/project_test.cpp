@@ -1,0 +1,196 @@
+// Projects, SVD files and the menus in the window. Needs no hardware: project_test FOLDER
+#include "app/debugger.h"
+#include "app/log_panel.h"
+#include "app/main_window.h"
+#include "app/path_map.h"
+#include "app/plot_widget.h"
+#include "app/probe_box.h"
+#include "app/register_panel.h"
+#include "app/spectrum_widget.h"
+#include "app/variable_model.h"
+#include "app/variable_panel.h"
+
+#include <QAction>
+#include <QApplication>
+#include <QComboBox>
+#include <QDir>
+#include <QDockWidget>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QLineEdit>
+#include <QMenuBar>
+#include <QMessageBox>
+#include <QPlainTextEdit>
+#include <QSettings>
+#include <QStandardPaths>
+#include <QTemporaryDir>
+#include <QTest>
+#include <QTimer>
+#include <QTreeView>
+
+static int failures = 0;
+#define CHECK(x) ((x) ? void(std::printf("ok    %s\n", #x)) : void((std::printf("FAIL  %s\n", #x), failures++)))
+using Kind = probe::Endpoint::Kind;
+
+static void write(const QString &path, const QByteArray &text)
+{
+    QFile f(path);
+    if (f.open(QIODevice::WriteOnly))
+        f.write(text);
+}
+static QByteArray read(const QString &path)
+{
+    QFile f(path);
+    return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
+}
+// Opens a project that cannot be, and returns what the message box says.
+static QString refused(MainWindow &w, const QString &path)
+{
+    QString text;
+    QTimer::singleShot(100, [&] {
+        if (auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget())) {
+            text = box->text();
+            box->accept();
+        }
+    });
+    return w.openProject(path) ? "opened" : text;
+}
+
+static const QByteArray kSvd = R"(<device><name>TEST</name><peripherals><peripheral><name>PORT%1</name><baseAddress>0x40000000</baseAddress>
+<registers><register><name>MODE</name><addressOffset>4</addressOffset><size>32</size><fields><field><name>SPEED</name><bitOffset>2</bitOffset><bitWidth>3</bitWidth></field></fields>
+</register></registers></peripheral></peripherals></device>)";
+
+int main(int argc, char **argv)
+{
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
+    QStandardPaths::setTestModeEnabled(true);
+    QApplication app(argc, argv);
+    QApplication::setOrganizationName("bmdebug-test");
+    QApplication::setApplicationName("project-test");
+    QSettings().clear();
+    QTemporaryDir tmp;
+    const QString a = tmp.path() + "/first", b = tmp.path() + "/moved here";
+    QDir().mkpath(a + "/build");
+    QDir().mkpath(b);
+    const QString elf = a + "/build/app.elf", project = a + "/my.bmdebug";
+    QFile::copy(TEST_DATA "/kernel.elf", elf);
+    QFile::copy(TEST_DATA "/rust.elf", a + "/build/boot.elf");
+    write(a + "/chip.svd", QByteArray(kSvd).replace("%1", "A"));
+    QByteArray saved;
+    const auto registers = [](MainWindow &w) {
+        const auto *map = w.registers()->model()->map();
+        return map && !map->peripherals.empty() ? map->peripherals[0].name : QString();
+    };
+    const auto shortcuts = [](MainWindow &w) {
+        QMap<QString, QSet<QString>> all;
+        QStringList twice;
+        for (const auto *x : w.findChildren<QAction *>())
+            for (const auto &k : x->shortcuts())
+                all[k.toString()] << QString::number(quintptr(x));
+        for (auto it = all.begin(); it != all.end(); ++it)
+            if (it->size() > 1)
+                twice << it.key();
+        return twice.join(' ');
+    };
+
+    std::puts("== set up a window, and save that");
+    {
+        MainWindow w;
+        w.show();
+        QString error;
+        CHECK(!w.saveProject(project, &error) && error.contains("ELF") && !QFile::exists(project));
+        CHECK(w.openElf(elf) && w.addProgram(a + "/build/boot.elf"));
+        CHECK(w.setPlotted("xTickCount", true) && w.setPlotted("xTickCount * 2 + 1", true));
+        CHECK(w.setWatched("queue", true) && w.setWatched("tcb[0].uxPriority", true));
+        w.setEndpoint(Kind::JLink);
+        w.findChild<ProbeBox *>("probe")->choose("12345678", "J-Link – 12345678");
+        w.plot()->setSpan(0.5);
+        w.spectrum()->setPoints(4096);
+        w.setStopAtMain(true);
+        PathMap::save({{"/src", a + "/sources", elf}, {"/other", "/elsewhere", "another.elf"}});
+        QSettings().setValue("breakpoints", QVariantMap{{elf, QVariantList{QVariant(QVariantList{"kernel.c", 60, "x > 1", true, 0, ""})}}});
+        w.setSvdFile(a + "/chip.svd");
+        CHECK(QTest::qWaitFor([&] { return registers(w) == "PORTA"; }, 5000));
+        w.findChild<QDockWidget *>("log")->show();
+        CHECK(w.saveProject(project, &error) && w.projectPath() == project);
+        CHECK(w.windowTitle() == "my – app.elf – bmdebug");
+        saved = read(project);
+        std::printf("%s\n", saved.replace("\n", "\n      ").left(2600).constData());
+        CHECK(!saved.contains("\"program\": \"/") && saved.contains("\"program\": \"build/app.elf\"") && saved.contains("\"svd\": \"chip.svd\""));
+        CHECK(!saved.contains("another.elf") && !saved.contains("/elsewhere"));
+        CHECK(!w.saveProject(tmp.path() + "/nowhere/a.bmdebug", &error) && error.contains("nowhere"));
+        CHECK(w.projectPath() == project);
+        std::printf("      twice: %s\n", qPrintable(shortcuts(w)));
+        CHECK(shortcuts(w).isEmpty());
+        QStringList menus;
+        for (auto *m : w.menuBar()->actions())
+            menus << m->text();
+        CHECK(menus.join(' ') == "&File &Target &Debug &View &Help");
+        if (argc > 2)
+            w.grab().save(QString(argv[2]) + "/project.png");
+    }
+
+    std::puts("== open it with nothing remembered, in another folder");
+    QSettings().clear();
+    QDir().rename(a + "/build", b + "/build");
+    for (const char *name : {"/my.bmdebug", "/chip.svd"})
+        QFile::rename(a + name, b + name);
+    const QString there = b + "/my.bmdebug", moved = b + "/build/app.elf";
+    {
+        MainWindow w;
+        w.show();
+        CHECK(w.openElf(TEST_DATA "/rust.elf")); // something else, which must not be mixed in
+        CHECK(w.openProject(there));
+        CHECK(w.programs() == QStringList({moved, b + "/build/boot.elf"}));
+        CHECK(w.history().variables().size() == 2 && w.history().variables()[1].name == "xTickCount * 2 + 1");
+        CHECK(w.watch()->model()->rowCount() == 2);
+        auto *box = w.findChild<ProbeBox *>("probe");
+        CHECK(box->isVisible() && box->id() == "12345678");
+        CHECK(w.plot()->span() == 0.5 && w.spectrum()->points() == 4096);
+        CHECK(QTest::qWaitFor([&] { return registers(w) == "PORTA"; }, 5000));
+        const auto rules = PathMap::load();
+        CHECK(rules.size() == 1 && rules[0].from == "/src" && rules[0].to == b + "/sources" && rules[0].elf == moved);
+        CHECK(QSettings().value("breakpoints").toMap().value(moved).toList().size() == 1);
+        CHECK(!w.findChild<QDockWidget *>("log")->isHidden() && w.windowTitle() == "my – app.elf – bmdebug");
+        CHECK(QSettings().value("recentProjects").toStringList() == QStringList(there));
+
+        std::puts("== again over changes, and saved again it is the same");
+        w.setPlotted("xTickCount", false);
+        w.setWatched("queue", false);
+        w.setEndpoint(Kind::GdbServer, "host:1");
+        w.setSvdFile({});
+        CHECK(w.openProject(there));
+        CHECK(w.history().variables().size() == 2 && w.watch()->model()->rowCount() == 2 && box->isVisible());
+        CHECK(QTest::qWaitFor([&] { return registers(w) == "PORTA"; }, 5000));
+        const auto before = QJsonDocument::fromJson(read(there)).object();
+        CHECK(w.saveProject(there));
+        auto after = QJsonDocument::fromJson(read(there)).object();
+        for (const QString &k : before.keys())
+            if (k != "window" && before[k] != after[k])
+                std::printf("FAIL  %s changed\n", qPrintable(k)), failures++;
+        write(b + "/chip.svd", QByteArray(kSvd).replace("%1", "B"));
+        w.setSvdFile(b + "/chip.svd"); // the same file, but changed
+        CHECK(QTest::qWaitFor([&] { return registers(w) == "PORTB"; }, 5000));
+
+        std::puts("== what cannot be opened changes nothing");
+        write(b + "/bad.bmdebug", "{ nonsense");
+        CHECK(refused(w, b + "/bad.bmdebug").contains("bad.bmdebug"));
+        write(b + "/bad.bmdebug", "[1]");
+        CHECK(refused(w, b + "/bad.bmdebug").contains("not a project"));
+        write(b + "/bad.bmdebug", R"({"format": 99, "program": "build/app.elf"})");
+        CHECK(refused(w, b + "/bad.bmdebug").contains("newer"));
+        write(b + "/bad.bmdebug", R"({"format": 1, "program": "bad.bmdebug"})");
+        CHECK(refused(w, b + "/bad.bmdebug").contains("bad.bmdebug"));
+        CHECK(w.projectPath() == there && w.history().variables().size() == 2);
+        CHECK(w.findChild<QPlainTextEdit *>("logText")->toPlainText().contains("Cannot open the project"));
+        // Wrong types and missing things do no harm.
+        write(b + "/odd.bmdebug", R"({"format": 1, "program": "build/app.elf", "plotted": ["gone", 5, "xTickCount"], "watched": 7, "breakpoints": [1, {}],
+            "connection": "x", "window": {"layout": "AAAA", "geometry": "zz"}, "timeSpan": -1, "svd": "gone.svd", "sourcePaths": [{}], "terminal": {"ending": 99}})");
+        CHECK(w.openProject(b + "/odd.bmdebug"));
+        CHECK(w.history().variables().size() == 1 && w.programs().size() == 1);
+        CHECK(w.findChild<QPlainTextEdit *>("logText")->toPlainText().contains("not plotted: gone"));
+    }
+    QSettings().clear();
+    std::printf("%d failure(s)\n", failures);
+    return failures != 0;
+}

@@ -9,7 +9,7 @@
 
 struct Chip {
     QString name, vendor;
-    QString pack; // a .pack file, or the folder of an unpacked one
+    QString pack; // a .pack file, or the folder of an unpacked one. For registerDescription() also an SVD file
     bool operator==(const Chip &) const = default;
 };
 

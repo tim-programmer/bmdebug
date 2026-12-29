@@ -4,6 +4,11 @@
 #include <dwarf.h>
 #include <libdwarf.h>
 #include <span>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#include <windows.h>
+#endif
 
 namespace probe {
 namespace {
@@ -312,18 +317,39 @@ Die Die::bare() const
     return {};
 }
 
+static void closeFile([[maybe_unused]] int number)
+{
+#ifdef _WIN32
+    if (number >= 0)
+        _close(number);
+#endif
+}
+
 std::unique_ptr<DwarfFile> DwarfFile::open(const std::string &path)
 {
     // Debug information is large, and most of it is never looked at.
     [[maybe_unused]] static const auto before = dwarf_set_load_preference(Dwarf_Alloc_Mmap);
     Dwarf_Debug dbg = nullptr;
     Dwarf_Error error = nullptr;
+#ifdef _WIN32
+    // Files stay open, so allow others to delete and replace this one: it may be built again.
+    const HANDLE handle = CreateFileA(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (handle == INVALID_HANDLE_VALUE)
+        return nullptr;
+    const int number = _open_osfhandle(intptr_t(handle), _O_RDONLY | _O_BINARY);
+    const int result = dwarf_init_b(number, DW_GROUPNUMBER_ANY, nullptr, nullptr, &dbg, &error);
+#else
+    constexpr int number = -1;
     const int result = dwarf_init_path(path.c_str(), nullptr, 0, DW_GROUPNUMBER_ANY, nullptr, nullptr, &dbg, &error);
+#endif
     if (result == DW_DLV_ERROR)
         dwarf_dealloc_error(dbg, error);
-    if (result != DW_DLV_OK)
+    if (result != DW_DLV_OK) {
+        closeFile(number);
         return nullptr;
+    }
     std::unique_ptr<DwarfFile> file(new DwarfFile(dbg));
+    file->m_number = number;
     for (const bool info : {true, false})
         for (;;) {
             Dwarf_Die root = nullptr;
@@ -341,7 +367,11 @@ std::unique_ptr<DwarfFile> DwarfFile::open(const std::string &path)
     return file;
 }
 
-DwarfFile::~DwarfFile() { dwarf_finish(m_dbg); }
+DwarfFile::~DwarfFile()
+{
+    dwarf_finish(m_dbg);
+    closeFile(m_number);
+}
 
 Die DwarfFile::at(uint64_t offset, bool info) const
 {
