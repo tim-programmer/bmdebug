@@ -9,7 +9,8 @@ class ProbeBox : public QComboBox {
     Q_OBJECT
 
 public:
-    explicit ProbeBox(QWidget *parent = nullptr); // reads what was chosen before
+    // Starts with what was chosen before. Without `keep`, a new choice is not remembered.
+    explicit ProbeBox(QWidget *parent = nullptr, bool keep = true);
 
     // Each kind of probe has its own choice.
     void setKind(probe::Endpoint::Kind kind);
@@ -26,5 +27,6 @@ private:
 
     probe::Endpoint::Kind m_kind = probe::Endpoint::Kind::CmsisDap;
     struct Choice { QString id, text; };
+    bool m_keep;
     QMap<int, Choice> m_chosen; // by kind; an empty id takes the only one
 };

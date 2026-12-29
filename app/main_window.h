@@ -1,4 +1,5 @@
 #pragma once
+#include "app/new_project_dialog.h"
 #include "app/packs.h"
 #include "app/register_panel.h"
 #include "app/traffic_panel.h"
@@ -41,6 +42,8 @@ class Debugger;
 class PlotWidget;
 class ProbeBox;
 class SpectrumWidget;
+class QDir;
+class QJsonObject;
 class QAction;
 class QComboBox;
 class QDockWidget;
@@ -92,6 +95,8 @@ public:
     // Keeps the open programs and how the window is set up for them in a file, and goes back to that.
     bool saveProject(const QString &path, QString *error = nullptr);
     bool openProject(const QString &path);
+    void askNewProject();
+    bool newProject(const NewProjectDialog::Setup &setup, QString *error = nullptr); // writes it and opens it
     void clearPlot(); // forgets the samples so far, and goes on
     void setProjectPath(const QString &path); // what Save writes to
     const QString &projectPath() const { return m_projectPath; }
@@ -461,6 +466,7 @@ private:
     void collectSamples();
     void letGoOfGdb();
     void saveSettings();
+    QJsonObject projectOf(const QDir &folder, const QStringList &programs) const;
     double m_clearedAt = -1; // no marks of resets before that
     QAction *m_clearPlot;
     QStringList plottedNames() const;

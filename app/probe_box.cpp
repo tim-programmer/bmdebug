@@ -6,7 +6,7 @@
 #include <algorithm>
 #include <exception>
 
-ProbeBox::ProbeBox(QWidget *parent) : QComboBox(parent)
+ProbeBox::ProbeBox(QWidget *parent, bool keep) : QComboBox(parent), m_keep(keep)
 {
     setObjectName(QStringLiteral("probe"));
     setSizeAdjustPolicy(QComboBox::AdjustToContents);
@@ -23,6 +23,8 @@ ProbeBox::ProbeBox(QWidget *parent) : QComboBox(parent)
 void ProbeBox::remember(const QString &id, const QString &name)
 {
     m_chosen[int(m_kind)] = {id, name};
+    if (!m_keep)
+        return;
     QSettings settings;
     settings.setValue(key(), id);
     settings.setValue(key() + QStringLiteral("Name"), name);

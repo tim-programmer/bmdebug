@@ -96,38 +96,26 @@ void MainWindow::showTitle()
     setWindowTitle((parts << QStringLiteral("bmdebug")).join(QStringLiteral(" – ")));
 }
 
-bool MainWindow::saveProject(const QString &path, QString *error)
+// How everything is set up, but for these programs, which need not be open.
+QJsonObject MainWindow::projectOf(const QDir &folder, const QStringList &programs) const
 {
-    const auto fail = [&](const QString &text) {
-        if (error)
-            *error = text;
-        return false;
-    };
-    if (m_elfPath.isEmpty())
-        return fail(tr("Open the firmware's ELF first."));
-    if (!m_elfOrigin.isEmpty())
-        return fail(tr("This program is from a snapshot. Open the ELF itself first."));
-    saveSettings();
-    const QString file = QFileInfo(path).absoluteFilePath();
-    const QDir folder = QFileInfo(file).absoluteDir();
-    const QStringList all = programs();
-
+    const QString elf = programs.first();
     QJsonArray others, watched, hexadecimal, breakpoints, paths;
-    for (const QString &p : all.mid(1))
+    for (const QString &p : programs.mid(1))
         others << toFile(folder, p);
-    for (const QString &p : all) { // in the order of the programs
+    for (const QString &p : programs) { // in the order of the programs
         watched << QJsonArray::fromStringList(ofElf("watched", p).toStringList());
         hexadecimal << QJsonArray::fromStringList(ofElf("hexadecimal", p).toStringList());
     }
-    for (const QVariant &v : ofElf("breakpoints", m_elfPath).toList())
+    for (const QVariant &v : ofElf("breakpoints", elf).toList())
         if (const QVariantList b = v.toList(); b.size() >= 4)
             breakpoints << QJsonObject{{"file", b[0].toString()}, {"line", b[1].toInt()}, {"condition", b[2].toString()}, {"enabled", b[3].toBool()},
                                        {"kind", b.value(4).toInt()}, {"expression", b.value(5).toString()}};
     for (const auto &r : PathMap::load())
-        if (r.elf.isEmpty() || r.elf == m_elfPath)
+        if (r.elf.isEmpty() || r.elf == elf)
             paths << QJsonObject{{"from", r.from}, {"to", toFile(folder, r.to)}, {"onlyThisProgram", !r.elf.isEmpty()}};
 
-    QJsonObject o{{"format", kFormat}, {"program", toFile(folder, m_elfPath)}, {"otherPrograms", others}};
+    QJsonObject o{{"format", kFormat}, {"program", toFile(folder, elf)}, {"otherPrograms", others}};
     const auto kind = Kind(m_kind->currentData().toInt());
     QString kindName;
     for (const auto &[k, name] : kKinds)
@@ -157,7 +145,24 @@ bool MainWindow::saveProject(const QString &path, QString *error)
     o["taskInterrupts"] = QSettings().value(key("taskInterrupts"), false).toBool();
     o["window"] = QJsonObject{{"layout", QString::fromLatin1(saveState(kLayout).toBase64())}, {"geometry", QString::fromLatin1(saveGeometry().toBase64())},
                               {"main", QString::fromLatin1(m_area->save())}};
+    return o;
+}
 
+bool MainWindow::saveProject(const QString &path, QString *error)
+{
+    const auto fail = [&](const QString &text) {
+        if (error)
+            *error = text;
+        return false;
+    };
+    if (m_elfPath.isEmpty())
+        return fail(tr("Open the firmware's ELF first."));
+    if (!m_elfOrigin.isEmpty())
+        return fail(tr("This program is from a snapshot. Open the ELF itself first."));
+    saveSettings();
+    const QString file = QFileInfo(path).absoluteFilePath();
+    const QDir folder = QFileInfo(file).absoluteDir();
+    const QJsonObject o = projectOf(folder, programs());
     QSaveFile out(file);
     const QByteArray text = QJsonDocument(o).toJson();
     if (!out.open(QIODevice::WriteOnly) || out.write(text) != text.size() || !out.commit())
@@ -165,6 +170,73 @@ bool MainWindow::saveProject(const QString &path, QString *error)
     setProjectPath(file);
     statusBar()->showMessage(tr("Saved the project %1").arg(QDir::toNativeSeparators(file)), 5000);
     return true;
+}
+
+bool MainWindow::newProject(const NewProjectDialog::Setup &setup, QString *error)
+{
+    if (m_elfOrigin.isEmpty())
+        saveSettings(); // of what is open now
+    const QDir folder = QFileInfo(setup.file).absoluteDir();
+    QJsonObject o = projectOf(folder, QStringList{setup.elf} + setup.others);
+    auto connection = o["connection"].toObject();
+    for (const auto &[k, name] : kKinds)
+        if (k == setup.kind)
+            connection["kind"] = key(name);
+    connection["probe"] = setup.probe;
+    connection["probeName"] = setup.probeName;
+    connection["gdbServer"] = setup.gdbServer;
+    connection["swdHz"] = setup.swdHz;
+    connection["serveGdb"] = connection["haltAtResets"] = false;
+    o["connection"] = connection;
+    // These are of the program that is open now. The layout stays as it is.
+    for (const char *name : {"chip", "svd", "registersInSnapshots", "stream", "window"})
+        o.remove(key(name));
+    o["plotted"] = QJsonArray();
+    o["expressions"] = QJsonArray::fromStringList(ofElf("expressions", setup.elf).toStringList());
+    if (setup.chip)
+        o["chip"] = QJsonObject{{"name", setup.chip->name}, {"vendor", setup.chip->vendor}, {"pack", toFile(folder, setup.chip->pack)}};
+    if (!setup.svd.isEmpty())
+        o["svd"] = toFile(folder, setup.svd);
+    if (!setup.keep)
+        for (const char *name : {"watched", "hexadecimal", "breakpoints", "expressions"})
+            o[key(name)] = QJsonArray();
+    QSaveFile out(setup.file);
+    const QByteArray text = QJsonDocument(o).toJson();
+    if (!out.open(QIODevice::WriteOnly) || out.write(text) != text.size() || !out.commit()) {
+        if (error)
+            *error = tr("Could not write %1: %2").arg(QDir::toNativeSeparators(setup.file), out.errorString());
+        return false;
+    }
+    return openProject(setup.file);
+}
+
+void MainWindow::askNewProject()
+{
+    NewProjectDialog::Setup start;
+    if (m_projectPath.isEmpty() && !m_elfPath.isEmpty() && m_elfOrigin.isEmpty()) { // what is open, but in no project yet
+        start.elf = m_elfPath;
+        start.others = programs().mid(1);
+        start.svd = svdFile();
+    }
+    start.kind = Kind(m_kind->currentData().toInt());
+    if (start.kind != Kind::CmsisDap && start.kind != Kind::JLink && start.kind != Kind::GdbServer)
+        start.kind = Kind::CmsisDap;
+    start.gdbServer = m_address->text();
+    start.swdHz = m_clock->currentData().toInt();
+    start.chip = chip();
+    std::vector<std::pair<QString, int>> clocks;
+    for (int i = 0; i < m_clock->count(); i++)
+        clocks.emplace_back(m_clock->itemText(i), m_clock->itemData(i).toInt());
+    const auto known = [](const QString &elf) {
+        return !elf.isEmpty() && (!ofElf("breakpoints", elf).toList().isEmpty() || !ofElf("watched", elf).toStringList().isEmpty() || !ofElf("expressions", elf).toStringList().isEmpty());
+    };
+    NewProjectDialog dialog(start, clocks, known, this);
+    if (dialog.exec() != QDialog::Accepted || !askStop())
+        return;
+    if (QString error; !newProject(dialog.setup(), &error) && !error.isEmpty()) {
+        m_log->add(error, true);
+        QMessageBox::warning(this, tr("Cannot make the project"), error);
+    }
 }
 
 bool MainWindow::openProject(const QString &path)

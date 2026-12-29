@@ -16,10 +16,13 @@
 #include "app/variable_panel.h"
 
 #include <QAction>
+#include <QCheckBox>
+#include <QLabel>
 #include <QApplication>
 #include <QComboBox>
 #include <QDir>
 #include <QDockWidget>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMenuBar>
@@ -343,6 +346,75 @@ int main(int argc, char **argv)
         CHECK(w.expressions()->topLevelItemCount() == 2 && w.expressions()->topLevelItem(1)->text(0) == "xTickCount + 5" &&
               w.expressions()->topLevelItem(0)->checkState(0) == Qt::Checked && w.expressions()->topLevelItem(1)->checkState(0) == Qt::Unchecked);
         CHECK(w.findChild<QPlainTextEdit *>("logText")->toPlainText().contains("Cannot open the project"));
+
+        std::puts("== a new project by the dialog");
+        const QString fresh = b + "/fresh.bmdebug", boot = b + "/build/boot.elf", app2 = b + "/build/app.elf";
+        CHECK(w.setPlotted("xTickCount", true) && w.setWatched("queue", true));
+        // Fills the dialog that askNewProject() shows, and any question that it asks.
+        const auto ask = [&](const std::function<void(NewProjectDialog &)> &fill, QMessageBox::StandardButton answer) {
+            bool seen = false;
+            QTimer::singleShot(0, &w, [&] {
+                auto *d = qobject_cast<NewProjectDialog *>(QApplication::activeModalWidget());
+                if (!d)
+                    return;
+                seen = true;
+                fill(*d);
+                QTimer::singleShot(50, d, [d, answer] {
+                    if (auto *question = d->findChild<QMessageBox *>())
+                        question->button(answer)->click();
+                });
+                d->accept();
+                if (d->isVisible())
+                    d->reject();
+            });
+            w.askNewProject();
+            CHECK(seen);
+        };
+        QString note;
+        const auto noteOf = [&](NewProjectDialog &d) { return d.findChild<QLabel *>("newNote")->text(); };
+        ask([&](NewProjectDialog &d) {
+            CHECK(d.setup().elf.isEmpty()); // as a project is open
+            d.accept();
+            CHECK(d.isVisible() && noteOf(d).contains("ELF"));
+            d.setElf(b + "/chip.svd");
+            d.accept();
+            CHECK(d.isVisible() && noteOf(d).contains("chip.svd"));
+            d.setElf(app2);
+            CHECK(d.setup().file == b + "/build/app.bmdebug" && noteOf(d).size() > 0 && d.findChild<QLabel *>("newNote")->isHidden());
+            d.findChild<QComboBox *>("newKind")->setCurrentIndex(2);
+            d.findChild<QLineEdit *>("newAddress")->clear();
+            d.accept();
+            CHECK(d.isVisible() && noteOf(d).contains("address"));
+            d.findChild<QLineEdit *>("newFile")->setText(b + "/nowhere/x.bmdebug");
+            d.findChild<QComboBox *>("newKind")->setCurrentIndex(0);
+        }, QMessageBox::No);
+        CHECK(w.projectPath() == there && w.history().variables().size() >= 1); // it was given up
+        const auto fill = [&](NewProjectDialog &d) {
+            d.setElf(app2);
+            d.addOther(boot);
+            d.addOther(boot);
+            d.findChild<QComboBox *>("newKind")->setCurrentIndex(1);
+            d.findChild<QComboBox *>("newClock")->setCurrentIndex(1);
+            d.findChild<ProbeBox *>("probe")->choose("777", "J-Link – 777");
+            d.findChild<QLineEdit *>("newSvd")->setText(b + "/chip.svd");
+            d.findChild<QLineEdit *>("newFile")->setText(b + "/fresh");
+            if (argc > 2)
+                d.grab().save(QString(argv[2]) + "/new-project.png");
+        };
+        ask(fill, QMessageBox::No);
+        const auto made = QJsonDocument::fromJson(read(fresh)).object();
+        CHECK(w.projectPath() == fresh && w.programs() == QStringList({app2, boot}) && w.history().variables().empty());
+        CHECK(made["program"] == "build/app.elf" && made["svd"] == "chip.svd" && made["connection"].toObject()["kind"] == "jlink" &&
+              made["connection"].toObject()["probe"] == "777" && made["connection"].toObject()["swdHz"] == 2'000'000);
+        CHECK(!made["watched"].toArray().at(0).toArray().isEmpty()); // was remembered
+        CHECK(QTest::qWaitFor([&] { return registers(w) == "PORTB"; }, 5000));
+        const auto untouched = read(fresh);
+        ask([&](NewProjectDialog &d) { fill(d); d.findChild<QComboBox *>("newClock")->setCurrentIndex(0); }, QMessageBox::No);
+        CHECK(read(fresh) == untouched); // it asks before it replaces one
+        ask([&](NewProjectDialog &d) { fill(d); d.findChild<QCheckBox *>("newKeep")->setChecked(false); }, QMessageBox::Yes);
+        const auto empty = QJsonDocument::fromJson(read(fresh)).object();
+        CHECK(read(fresh) != untouched && empty["watched"].toArray().isEmpty() && empty["breakpoints"].toArray().isEmpty() && !empty["sourcePaths"].toArray().isEmpty());
+
         // Wrong types and missing things do no harm.
         write(b + "/odd.bmdebug", R"({"format": 1, "program": "build/app.elf", "plotted": ["gone", 5, "xTickCount"], "watched": 7, "breakpoints": [1, {}],
             "connection": "x", "window": {"layout": "AAAA", "geometry": "zz"}, "timeSpan": -1, "svd": "gone.svd", "sourcePaths": [{}], "terminal": {"ending": 99}})");

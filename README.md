@@ -49,6 +49,9 @@ remembered. Right-click a lane to stop plotting it. Up to 8 variables, and the l
 
 ### Projects
 
+**File > New project** (Ctrl+Shift+N) asks for the ELF and any bootloaders, the probe, the clock and the chip or SVD file, and starts
+a project with them. It keeps the source paths, and if you want the breakpoints and watches, that are remembered for that ELF.
+
 **File > Save project** (Ctrl+S) keeps how everything is set up in a `.bmdebug` file: the ELF and any bootloaders, the connection and
 the probe, what is plotted and watched, breakpoints, the chip or SVD file, source paths, and the layout of the window.
 **File > Open project** (Ctrl+Shift+O), or `bmdebug my.bmdebug`, goes back to that.

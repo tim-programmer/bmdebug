@@ -729,6 +729,7 @@ void MainWindow::setUpMenus(QAction *openAction, QMenu *programMenu)
             addProgram(path);
     });
     file->addSeparator();
+    file->addAction(QIcon::fromTheme(QStringLiteral("project-development-new-template"), QIcon::fromTheme(QStringLiteral("document-new"))), tr("New project…"), this, &MainWindow::askNewProject)->setShortcut(Qt::CTRL | Qt::SHIFT | Qt::Key_N);
     file->addAction(QIcon::fromTheme(QStringLiteral("project-open")), tr("Open project…"), this, &MainWindow::askOpenProject)->setShortcut(Qt::CTRL | Qt::SHIFT | Qt::Key_O);
     auto *recent = file->addMenu(tr("Recent projects"));
     connect(file, &QMenu::aboutToShow, this, [this, recent] { fillRecentProjects(recent); });
