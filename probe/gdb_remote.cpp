@@ -1,4 +1,5 @@
 #include "probe/gdb_remote.h"
+#include "probe/log.h"
 #include "probe/pause.h"
 #include "probe/rsp.h"
 #include "probe/tcp_socket.h"
@@ -7,13 +8,14 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <deque>
 #include <utility>
 
 namespace probe {
 namespace {
 
 using Clock = std::chrono::steady_clock;
-constexpr uint32_t CPUID = 0xE000ED00;
+constexpr uint32_t CPUID = 0xE000ED00, DHCSR = 0xE000EDF0;
 
 std::string text(const char *format, auto... args)
 {
@@ -45,6 +47,7 @@ public:
     void sendPacket(const std::string &payload)
     {
         const std::string framed = rsp::frame(payload);
+        note('>', payload);
         send(framed);
         const auto end = Clock::now() + std::chrono::milliseconds(1000);
         while (!noAck && Clock::now() < end) {
@@ -75,6 +78,7 @@ public:
                 if (result != rsp::Parse::Incomplete) {
                     if (!noAck)
                         send(result == rsp::Parse::Packet ? "+" : "-");
+                    note('<', payload);
                     if (result == rsp::Parse::Packet)
                         return payload;
                     continue;
@@ -86,6 +90,20 @@ public:
         }
     }
 
+    // Keeps the start of the latest packets.
+    void note(char way, std::string_view payload)
+    {
+        std::string s(1, way);
+        for (const char c : payload.substr(0, 40))
+            s += c >= ' ' && c < 127 ? c : '.';
+        if (payload.size() > 40)
+            s += "… (" + std::to_string(payload.size()) + ")";
+        latest.push_back(std::move(s));
+        if (latest.size() > 24)
+            latest.pop_front();
+    }
+
+    std::deque<std::string> latest;
     bool noAck = false;
     int stale = 0; // replies still to come for requests that were given up on
 
@@ -162,6 +180,7 @@ std::unique_ptr<GdbRemote::Socket> GdbRemote::open()
         isStop(*reply);
     }
     m_asked = Reason::Request;
+    m_told = false; // it runs with some, but they have to be told to let it run all the same
     return s;
 }
 
@@ -175,6 +194,7 @@ bool GdbRemote::isStop(const std::string &r)
         throw std::runtime_error("the GDB server ended the session");
     m_stop = r;
     m_running = false;
+    m_told = true;
     return true;
 }
 
@@ -202,9 +222,15 @@ std::vector<std::string> GdbRemote::askAll(Socket &s, const std::vector<std::str
     for (size_t sent = 0; replies.size() < packets.size();) {
         std::string out;
         // Refill once half of them are answered, so that several go out together.
-        if (sent - replies.size() <= ahead / 2)
+        if (sent - replies.size() <= ahead / 2) {
             for (; sent < packets.size() && sent - replies.size() < ahead; sent++)
-                s.noAck ? void(out += rsp::frame(packets[sent])) : s.sendPacket(packets[sent]);
+                if (s.noAck) {
+                    s.note('>', packets[sent]);
+                    out += rsp::frame(packets[sent]);
+                } else {
+                    s.sendPacket(packets[sent]);
+                }
+        }
         if (!out.empty())
             s.send(out);
         const auto reply = s.receive(3000);
@@ -362,10 +388,60 @@ RunControl::State GdbRemote::state()
         const auto news = m_control->receive(0);
         if (!news)
             break;
-        if (!isStop(*news) && m_control->stale > 0)
-            m_control->stale--;
+        if (!isStop(*news)) {
+            m_control->stale -= m_control->stale > 0;
+        }
+    }
+    if (!m_running && std::exchange(m_told, false) && reallyHalted() == false) {
+        logProblem("The GDB server says that the core stopped (" + m_stop + "), but it runs");
+        explain();
+        m_running = true;
     }
     return m_running ? State::Running : State::Halted;
+}
+
+void GdbRemote::explain()
+{
+    std::string all;
+    for (const auto *s : {m_control.get(), m_second.get()})
+        if (s) {
+            for (const std::string &p : s->latest)
+                all += (all.empty() ? "" : "  ") + p;
+            if (s == m_control.get() && m_second)
+                all += "  | second connection:";
+        }
+    log("Latest packets of the GDB server: " + all);
+}
+
+std::optional<bool> GdbRemote::reallyHalted()
+{
+    try {
+        const std::string r = ask(*m_control, text("m%x,4", DHCSR), 1000);
+        if (r.size() != 8)
+            return std::nullopt;
+        const Bytes b = rsp::unhex(r);
+        if (!(b[0] & 1)) // there is no debugger, by this, so it is not the real register
+            return std::nullopt;
+        return (b[2] & 2) != 0;
+    } catch (const std::exception &) {
+        return std::nullopt;
+    }
+}
+
+// Servers may take the core for halted while it runs, such as SEGGER's with -nohalt, or after a
+// reset. The program would then go on underneath what we do.
+void GdbRemote::makeSureHalted()
+{
+    if (reallyHalted() != false)
+        return;
+    logProblem("The GDB server takes the core for halted, but it runs. Halting it");
+    explain();
+    ask(*m_control, "qRcmd," + rsp::hex(std::string("halt")), 3000);
+    if (reallyHalted() != false)
+        return;
+    ask(*m_control, text("M%x,4:", DHCSR) + "03005fa0"); // C_HALT, with the key
+    if (reallyHalted() == false)
+        throw std::runtime_error("the GDB server says that the core is halted, but it runs and cannot be halted");
 }
 
 RunControl::Reason GdbRemote::reason(uint32_t *address)
@@ -407,10 +483,20 @@ void GdbRemote::waitForStop(const char *what)
 void GdbRemote::halt()
 {
     if (state() == State::Halted)
-        return;
+        return makeSureHalted();
+    m_control->note('>', "(interrupt)");
     m_control->send("\x03");
     m_asked = Reason::Request;
-    waitForStop("on request");
+    try {
+        waitForStop("on request");
+    } catch (const std::exception &) { // it may take the core for halted already
+        m_running = false;
+        if (reallyHalted() == std::nullopt) {
+            m_running = true;
+            throw;
+        }
+    }
+    makeSureHalted();
 }
 
 void GdbRemote::step()
@@ -471,12 +557,25 @@ void GdbRemote::reset(bool stop)
         throw std::runtime_error("the GDB server has no working reset command");
     }
     m_running = false;
+    makeSureHalted();
     if (guard && (readRegister(15) & ~1u) != m_entry) {
         resume();
         const auto end = Clock::now() + std::chrono::seconds(1);
         while (state() == State::Running && Clock::now() < end)
             pauseFor(std::chrono::milliseconds(2));
         halt();
+        // Nor did it get there by itself, so perhaps there was no reset at all. SEGGER's server takes what
+        // follows "reset" for the kind of reset, and halts without being told. With others the
+        // breakpoint stops it.
+        if ((readRegister(15) & ~1u) != m_entry && works("reset")) {
+            m_running = false;
+            const auto last = Clock::now() + std::chrono::seconds(1);
+            while (reallyHalted() == false && Clock::now() < last)
+                pauseFor(std::chrono::milliseconds(5));
+            makeSureHalted();
+            const uint32_t pc = readRegister(15) & ~1u;
+            log(text("The server's \"reset halt\" did not take the core to 0x%08x. After \"reset\" it is at 0x%08x", m_entry, pc));
+        }
     }
     done();
     m_asked = Reason::Request;

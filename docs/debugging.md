@@ -44,6 +44,8 @@ Start the server yourself and give its address, such as `localhost:3333`.
 - If a server does not answer while the core runs, the app tries a second connection for
   reading memory, which pyOCD needs. If that fails too, only run control works, and the
   app says so.
+- SEGGER's server with `-nohalt` may take the core for halted while it runs. The app asks the core itself, and halts it if that
+  is needed. If a server and the core do not agree, the log has the latest packets that went back and forth.
 - OpenOCD takes one GDB connection by default. To use GDB as well, either allow more with
   `-gdb-max-connections 2`, or connect GDB to the app with **Serve GDB**.
 - OpenOCD returns zeros for unreadable addresses unless `gdb_report_data_abort enable` is set.

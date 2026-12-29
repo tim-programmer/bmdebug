@@ -19,6 +19,7 @@ public:
     bool liveReads() const override { return m_live; }
 
     std::vector<uint32_t> batch(std::span<const Op> ops) override;
+    void explain() override;
     void repeat(std::span<const uint32_t> addrs,
                 const std::function<bool(std::span<const uint32_t>)> &onSamples, bool prompt = false,
                 Errands *errands = nullptr) override;
@@ -61,6 +62,8 @@ private:
     std::vector<std::string> askAll(Socket &s, const std::vector<std::string> &packets);
     bool isStop(const std::string &reply); // and if so, takes note of it
     void waitForStop(const char *what);
+    std::optional<bool> reallyHalted(); // by the core itself. Nothing if that cannot be told
+    void makeSureHalted();
     void readDescription();
     std::string transfer(const std::string &what); // reads a whole document, or as much as there is
     void point(char action, char type, uint32_t address, uint32_t size);
@@ -74,6 +77,7 @@ private:
     std::unique_ptr<Socket> m_second; // for memory, if `m_control` is deaf while the core runs
     size_t m_packetSize = 400;
     bool m_live = false, m_running = false;
+    bool m_told = false; // the server said that the core stopped, which has not been checked
     std::string m_stop;
     std::optional<Reason> m_asked; // what we did that makes the next stop expected
     std::map<std::string, Register> m_registers;

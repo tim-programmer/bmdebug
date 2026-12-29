@@ -121,9 +121,15 @@ public:
         Bytes blob = {0x00, 0xBE, 0x00, 0xBE, 0x00, 0xBE, 0x00, 0xBE};
         blob.insert(blob.end(), a.code.begin(), a.code.end());
         blob.resize((blob.size() + 3) & ~size_t(3));
+        Bytes before;
+        try { // some RAM cannot be read before it is written
+            before = m_memory.readBytes(a.ramStart, uint32_t(blob.size()));
+        } catch (const std::exception &) {
+            m_memory.clearErrors();
+        }
         m_memory.writeBytes(a.ramStart, blob);
-        if (m_memory.readBytes(a.ramStart, uint32_t(blob.size())) != blob)
-            throw std::runtime_error("the RAM at " + hex(a.ramStart) + " does not hold what was written to it");
+        if (const Bytes now = m_memory.readBytes(a.ramStart, uint32_t(blob.size())); now != blob)
+            refuse(before, blob, now);
     }
 
     void init(uint32_t why) { call("prepare", m_a.init, {m_a.start, 0, why}, 2000); }
@@ -140,6 +146,42 @@ public:
     }
 
 private:
+    // The RAM does not hold the routines. Says as much as can be told about why.
+    [[noreturn]] void refuse(const Bytes &before, const Bytes &wanted, const Bytes &now)
+    {
+        const auto differ = [](const Bytes &a, const Bytes &b) {
+            size_t n = 0;
+            for (size_t i = 0; i < a.size(); i++)
+                n += a[i] != b[i];
+            return n;
+        };
+        const auto word = [](const Bytes &b, size_t at) {
+            uint32_t v = 0;
+            std::memcpy(&v, &b[at], 4);
+            return hex(v);
+        };
+        const size_t first = size_t(std::mismatch(now.begin(), now.end(), wanted.begin()).first - now.begin()) & ~size_t(3);
+        std::string text = "the RAM at " + hex(m_a.ramStart) + " does not hold what was written to it: " + std::to_string(differ(now, wanted)) + " of " +
+                           std::to_string(wanted.size()) + " bytes are wrong. At " + hex(m_a.ramStart + uint32_t(first)) + " it has " + word(now, first) + ", not " +
+                           word(wanted, first);
+        const bool running = m_core.state() != RunControl::State::Halted;
+        pauseFor(std::chrono::milliseconds(20));
+        bool changes = false;
+        try {
+            changes = m_memory.readBytes(m_a.ramStart, uint32_t(wanted.size())) != now;
+        } catch (const std::exception &) { // what is known already says more
+        }
+        if (running)
+            text += ". The core runs, though it was halted";
+        else if (changes)
+            text += ". It changes by itself, so something else on the chip is using it";
+        else if (now == before)
+            text += ". The writing changed nothing, as if there is no RAM or it is protected";
+        text += ". The routines are for \"" + m_a.name + "\". Is that the right chip?";
+        m_memory.explain();
+        throw std::runtime_error(text);
+    }
+
     void call(const char *what, uint32_t function, std::array<uint32_t, 3> arguments, uint32_t timeoutMs, std::optional<uint32_t> where = {})
     {
         const std::string failed = std::string("could not ") + what + " the flash" + (where ? " at " + hex(*where) : std::string());
@@ -514,6 +556,7 @@ ProgramResult programTarget(Memory &memory, RunControl &core, std::span<const Fl
             programByServer(*server, changed, bytes, progress);
             continue;
         }
+        log("Programming with the routines for " + a.name + " in the RAM at " + hex(a.ramStart) + (server ? ", as the GDB server offers no flash there" : ""));
         Routines flash(memory, core, a);
         begin(progress, Step::Erase, bytes);
         flash.init(1);

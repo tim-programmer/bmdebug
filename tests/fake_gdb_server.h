@@ -20,6 +20,13 @@ struct FakeGdbServer {
     bool refusing = false; // fails to write
     bool lying = false;    // says OK, and writes nothing
     uint32_t counter = 0;  // the address of a word in RAM that goes up at each read while it runs
+    // As SEGGER's with -nohalt: takes the core for halted while it runs. Does "monitor halt" help?
+    std::atomic<bool> loose = false;
+    bool plainReset = false; // only knows "reset", and says OK to "reset halt" too
+    uint32_t pc = 0, resetTo = 0; // the latter: where a reset takes it
+    bool halts = true, resets = true; // the latter: a reset stops it
+    bool deaf = false;                // still does after it was told to let it run
+    bool imagines = false;            // says that it stopped right after it was started
     size_t packetSize = 0x400;
     unsigned mostRead = 0xFFFF; // sends no more bytes than this at a time
 
@@ -73,12 +80,20 @@ private:
         if (p.starts_with("qRcmd,")) {
             const auto text = rsp::unhex(p.substr(6));
             commands.emplace_back(text.begin(), text.end());
+            if (commands.back() == "halt" && halts)
+                loose = false;
+            if (commands.back().starts_with("reset") && (!plainReset || commands.back() == "reset")) {
+                loose = !resets;
+                pc = resetTo;
+            }
             return "OK";
         }
         if (std::sscanf(p.c_str(), "m%x,%x", &a, &n) == 2) {
             n = std::min(n, mostRead);
             if (counter && running)
                 ++*reinterpret_cast<uint32_t *>(at(counter, 4));
+            if (a == 0xE000EDF0 && n == 4)
+                return loose || running ? "01000100" : "03000300";
             if (a >= 0xE0000000)
                 return std::string(2 * n, '0');
             const uint8_t *data = at(a, n);
@@ -88,10 +103,14 @@ private:
             if (a < flash.size())
                 complaints.push_back("a plain write to flash");
             const auto data = rsp::unhex(p.substr(p.find(':') + 1));
+            if (a == 0xE000EDF0 && data == probe::Bytes{0x03, 0x00, 0x5F, 0xA0})
+                loose = false;
             if (uint8_t *to = at(a, n))
                 std::copy(data.begin(), data.end(), to);
             return "OK";
         }
+        if (p == "pf")
+            return rsp::hex({reinterpret_cast<const uint8_t *>(&pc), 4});
         if (p[0] == 'p')
             return "00000000";
         if (p[0] == 'P' || p[0] == 'Z' || p[0] == 'z')
@@ -153,8 +172,16 @@ private:
                             break;
                         // Real ones acknowledge until told not to; more does no harm here.
                         client.send("+", 1000);
-                        if (payload == "c")
+                        if (payload == "c") {
                             running = true;
+                            loose = false;
+                            if (imagines)
+                                client.send(probe::rsp::frame("T05thread:0;"), 1000);
+                            if (deaf) { // to the request to halt
+                                running = false;
+                                loose = true;
+                            }
+                        }
                         else
                             client.send(probe::rsp::frame(answer(payload)), 1000);
                     }

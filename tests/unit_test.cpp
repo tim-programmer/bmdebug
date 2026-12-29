@@ -65,6 +65,7 @@ struct FakeChip final : probe::Memory, probe::RunControl {
     std::vector<std::string> calls;
     bool halted = false;
     uint32_t failAt = 0, hangAt = 0; // addresses
+    bool deaf = false, restless = false; // the RAM: keeps what it had, or changes by itself
     uint32_t vtor = 0;
     int resetCount = 0;
 
@@ -88,6 +89,8 @@ struct FakeChip final : probe::Memory, probe::RunControl {
     probe::Bytes readBytes(uint32_t x, uint32_t n) override
     {
         probe::Bytes b;
+        if (restless)
+            ram[4]++;
         for (uint32_t i = 0; i < n; i++)
             b.push_back(at(x + i));
         return b;
@@ -97,7 +100,9 @@ struct FakeChip final : probe::Memory, probe::RunControl {
         for (const uint8_t b : data) {
             if (x < 0x20000000)
                 throw std::runtime_error("flash cannot be written like that");
-            at(x++) = b;
+            if (!deaf)
+                at(x) = b;
+            x++;
         }
     }
     void write32(uint32_t x, uint32_t v) override 
@@ -1048,6 +1053,72 @@ private slots:
         QVERIFY(all.size() <= 2000 && all.back().text == "4999" && takeLog().empty());
     }
 
+    void serverThatIsWrongAboutTheCore()
+    {
+        using namespace probe;
+        for (const bool byCommand : {true, false}) {
+            FakeGdbServer server;
+            server.halts = byCommand;
+            server.resets = false;
+            const uint16_t port = server.start();
+            {
+                GdbRemote remote("localhost", port);
+                remote.halt();
+                QVERIFY(!server.running && !server.loose);
+                server.loose = true; // it runs again, and nobody says so
+                remote.halt();
+                QVERIFY(!server.loose);
+                remote.reset(true);
+                QVERIFY(!server.loose && remote.state() == RunControl::State::Halted);
+            }
+            server.stop();
+        }
+        {
+            FakeGdbServer server;
+            server.deaf = true;
+            const uint16_t port = server.start();
+            {
+                GdbRemote remote("localhost", port);
+                remote.halt();
+                QVERIFY(!server.loose && remote.state() == RunControl::State::Halted);
+            }
+            server.stop();
+        }
+        for (const bool plain : {true, false}) { // whether it only knows "reset"
+            FakeGdbServer server;
+            server.plainReset = plain;
+            server.pc = 0x5000;
+            server.resetTo = 0x100;
+            const uint16_t port = server.start();
+            {
+                GdbRemote remote("localhost", port);
+                remote.halt();
+                remote.setEntry(0x100);
+                remote.reset(true);
+                QCOMPARE(remote.readRegister(15), 0x100u);
+                QCOMPARE(remote.state(), RunControl::State::Halted);
+            }
+            server.stop();
+            QCOMPARE(std::count(server.commands.begin(), server.commands.end(), "reset"), plain ? 1 : 0);
+        }
+        FakeGdbServer server;
+        server.imagines = true;
+        const uint16_t port = server.start();
+        (void)takeLog();
+        {
+            GdbRemote remote("localhost", port);
+            for (int i = 0; i < 20; i++) {
+                QCOMPARE(remote.state(), RunControl::State::Running);
+                QTest::qWait(5);
+            }
+            remote.halt();
+            QVERIFY(remote.state() == RunControl::State::Halted && !server.running);
+        }
+        server.stop();
+        const auto all = takeLog();
+        QVERIFY(std::any_of(all.begin(), all.end(), [](const auto &e) { return e.text.find("T05") != std::string::npos && e.text.find("packets") != std::string::npos; }));
+    }
+
     void flashThroughServer()
     {
         using namespace probe;
@@ -1567,8 +1638,19 @@ private slots:
         const int resets = chip.resetCount;
         QVERIFY(why(wrong).contains("0x0801fff0"));
         QVERIFY(chip.flash == before && chip.resetCount == resets);
-        // Errors of the routines.
+        // RAM that is not what it should be. Again nothing is touched.
         image.segments[0].data[0] ^= 1;
+        std::fill(chip.ram.begin(), chip.ram.end(), 0);
+        chip.deaf = true;
+        const QString deaf = why(image);
+        qInfo("%s", qPrintable(deaf));
+        QVERIFY(deaf.contains("the RAM at 0x20000000 does not hold") && deaf.contains("it has 0x00000000, not 0xbe00be00") && deaf.contains("changed nothing"));
+        chip.deaf = false;
+        chip.restless = true;
+        QVERIFY(why(image).contains("changes by itself"));
+        chip.restless = false;
+        QVERIFY(chip.flash == before);
+        // Errors of the routines.
         chip.failAt = 0x08000000;
         // Both preparing and erasing get that address, so either may be blamed.
         QVERIFY(why(image).contains("error 1"));
