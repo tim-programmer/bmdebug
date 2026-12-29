@@ -8,6 +8,7 @@
 #include "app/path_map.h"
 #include "app/plot_widget.h"
 #include "app/probe_box.h"
+#include "app/profile_panel.h"
 #include "app/register_panel.h"
 #include "app/source_view.h"
 #include "app/spectrum_widget.h"
@@ -200,6 +201,10 @@ int main(int argc, char **argv)
 #endif
         source->back(); // as after a jump to a definition
         CHECK(source->current()->path() == data + "/other/helper.c");
+        w.showSource(false);
+        emit w.findChild<ProfilePanel *>()->placeRequested("/home/dev/fw/src/main.c", 3); // also where the paths are replaced
+        CHECK(w.area()->isSourceShown() && source->current()->path() == data + "/src/main.c" && source->current()->cursorLine() == 3);
+        source->back();
         QTest::keyClick(functions->filter(), Qt::Key_Return);
         CHECK(source->current()->path() == data + "/src/main.c");
         QTest::qWait(300);

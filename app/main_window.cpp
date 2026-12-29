@@ -280,8 +280,7 @@ MainWindow::MainWindow()
     });
     connect(m_profilePanel, &ProfilePanel::rangeChanged, this, [this] { m_profileTimer.invalidate(); });
     connect(m_profilePanel, &ProfilePanel::placeRequested, this, [this](const QString &file, int line) {
-        showSource(true);
-        m_debugger->source()->open(file, line);
+        m_debugger->showPlace(file, line, {}); // the path is that of the ELF
     });
     connect(m_profilePanel, &ProfilePanel::codeRequested, m_cpu, &CpuPanel::codeRequested);
     m_traffic = new TrafficPanel;
