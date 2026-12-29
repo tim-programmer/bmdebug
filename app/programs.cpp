@@ -3,6 +3,7 @@
 #include "app/debugger.h"
 #include "app/log_panel.h"
 #include "app/main_window.h"
+#include "app/code_lists.h"
 #include "app/variable_panel.h"
 
 #include <QAction>
@@ -392,6 +393,7 @@ void MainWindow::showVariables()
     for (auto *panel : {m_variables, m_watch})
         panel->setHexadecimal(m_hexadecimal);
     m_variables->setProgram(&shown(), shown().variables);
+    m_code->setProgram(shownProgram());
     fillWatch();
 }
 

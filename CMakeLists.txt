@@ -22,7 +22,7 @@ find_package(Threads REQUIRED)
 add_library(probe STATIC probe/cmsis_dap.cpp probe/mem_ap.cpp probe/elf_file.cpp probe/elf_symbols.cpp probe/dwarf_file.cpp
             probe/variables.cpp probe/values.cpp probe/watcher.cpp probe/rtos.cpp probe/freertos.cpp probe/faults.cpp probe/saved_context.cpp probe/flash.cpp probe/definitions.cpp probe/stages.cpp probe/live_sampler.cpp probe/stream.cpp probe/rtt.cpp probe/sysview.cpp
             probe/core_debug.cpp probe/gdb_server.cpp probe/gdb_remote.cpp probe/swd_bits.cpp probe/tcp_socket.cpp probe/pause.cpp
-            probe/jlink.cpp probe/usb_probe.cpp probe/connection.cpp probe/core_file.cpp probe/source_lines.cpp probe/log.cpp)
+            probe/jlink.cpp probe/usb_probe.cpp probe/connection.cpp probe/core_file.cpp probe/source_lines.cpp probe/code_index.cpp probe/log.cpp)
 target_include_directories(probe PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(probe PRIVATE PkgConfig::LIBUSB PkgConfig::LIBDWARF PUBLIC Threads::Threads)
 if(WIN32)
@@ -43,7 +43,7 @@ add_library(core STATIC app/expression.cpp app/packs.cpp app/zip_file.cpp app/sc
 target_link_libraries(core PUBLIC probe Qt6::Core PRIVATE ZLIB::ZLIB)
 add_executable(bmdebug-cli tools/bmdebug_cli.cpp)
 target_link_libraries(bmdebug-cli PRIVATE core)
-add_library(gui STATIC app/history.cpp app/event_log.cpp app/recording.cpp app/event_panel.cpp app/plot_widget.cpp app/variable_model.cpp app/variable_panel.cpp app/task_panel.cpp app/task_load.cpp app/path_map.cpp app/path_dialog.cpp app/registers.cpp app/register_panel.cpp app/terminal_panel.cpp app/profile.cpp app/profile_panel.cpp app/probe_box.cpp app/memory_panel.cpp app/disassembly_panel.cpp app/cpu_panel.cpp app/programs.cpp app/snapshots.cpp app/projects.cpp app/main_area.cpp app/script_server.cpp app/window_scripts.cpp app/chip_dialog.cpp app/log_panel.cpp app/breakpoint_panel.cpp app/spectrum.cpp app/csv.cpp
+add_library(gui STATIC app/history.cpp app/event_log.cpp app/recording.cpp app/event_panel.cpp app/plot_widget.cpp app/variable_model.cpp app/variable_panel.cpp app/task_panel.cpp app/task_load.cpp app/path_map.cpp app/path_dialog.cpp app/registers.cpp app/register_panel.cpp app/terminal_panel.cpp app/profile.cpp app/profile_panel.cpp app/probe_box.cpp app/memory_panel.cpp app/disassembly_panel.cpp app/cpu_panel.cpp app/programs.cpp app/snapshots.cpp app/projects.cpp app/main_area.cpp app/code_lists.cpp app/script_server.cpp app/window_scripts.cpp app/chip_dialog.cpp app/log_panel.cpp app/breakpoint_panel.cpp app/spectrum.cpp app/csv.cpp
             app/spectrum_widget.cpp app/main_window.cpp app/mi.cpp app/gdb_session.cpp app/source_view.cpp
             app/debugger.cpp)
 target_include_directories(gui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})

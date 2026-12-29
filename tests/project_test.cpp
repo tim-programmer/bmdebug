@@ -1,6 +1,7 @@
 // Projects, SVD files and the menus in the window. Needs no hardware: project_test FOLDER
 #include "app/debugger.h"
 #include "app/log_panel.h"
+#include "app/code_lists.h"
 #include "app/main_area.h"
 #include "app/main_window.h"
 #include "app/path_map.h"
@@ -19,12 +20,12 @@
 #include <QDockWidget>
 #include <QJsonDocument>
 #include <QJsonObject>
-#include <QLineEdit>
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QSettings>
 #include <QStandardPaths>
+#include <QLineEdit>
 #include <QTabBar>
 #include <QTemporaryDir>
 #include <QTest>
@@ -132,6 +133,69 @@ int main(int argc, char **argv)
         CHECK(menus.join(' ') == "&File &Target &Debug &View &Help");
         if (argc > 2)
             w.grab().save(QString(argv[2]) + "/project.png");
+    }
+
+    std::puts("== lists of functions and files");
+    {
+        // Built in another place: /home/dev/fw, which is now here. It works without GDB too.
+        const QByteArray programs = qgetenv("PATH");
+        qputenv("PATH", "/nowhere");
+        CHECK(GdbSession::findGdb().isEmpty());
+        QSettings().clear();
+        const QString data = QStringLiteral(TEST_DATA "/paths");
+        PathMap::save({{QStringLiteral("/home/dev/fw"), data, {}}});
+        MainWindow w;
+        w.resize(1200, 720);
+        w.show();
+        CHECK(w.openElf(data + "/wsl.elf"));
+        auto *functions = w.codeLists()->functions();
+        auto *files = w.codeLists()->files();
+        const auto rows = [](CodeList *l) { return l->view()->model()->rowCount(); };
+        const auto text = [](CodeList *l, int row, int column) { return l->view()->model()->index(row, column).data().toString(); };
+        const auto click = [](CodeList *l, int row) {
+            QTest::mouseClick(l->view()->viewport(), Qt::LeftButton, {}, l->view()->visualRect(l->view()->model()->index(row, 0)).center());
+        };
+        const auto seen = [](QWidget *l) { return !l->visibleRegion().isEmpty(); };
+        QTest::qWait(300);
+        CHECK(seen(w.findChild<QDockWidget *>("variables")) && !seen(functions) && !seen(files) && rows(functions) == 0); // nothing is read before it is wanted
+        for (const char *name : {"functions", "files"}) {
+            auto *dock = w.findChild<QDockWidget *>(name);
+            CHECK(dock && !dock->isHidden());
+            dock->raise();
+            CHECK(QTest::qWaitFor([&] { return seen(dock->widget()) && rows(functions) > 0 && rows(files) > 0; }, 10000));
+        }
+        for (int i = 0; i < rows(functions); i++)
+            std::printf("      %s | %s\n", qPrintable(text(functions, i, 0)), qPrintable(text(functions, i, 1)));
+        for (int i = 0; i < rows(files); i++)
+            std::printf("      %s | %s\n", qPrintable(text(files, i, 0)), qPrintable(text(files, i, 1)));
+        files->filter()->setText("helper.c");
+        CHECK(rows(files) == 1);
+        click(files, 0);
+        auto *source = w.debugger()->source();
+        CHECK(w.area()->isSourceShown() && source->current() && source->current()->path() == data + "/other/helper.c");
+        w.findChild<QDockWidget *>("functions")->raise();
+        CHECK(QTest::qWaitFor([&] { return seen(functions); }, 2000));
+        functions->filter()->setText("MAIN.C:");
+        CHECK(rows(functions) > 0);
+        functions->filter()->setText("main");
+        int row = 0;
+        while (row < rows(functions) && text(functions, row, 0) != "main")
+            row++;
+        CHECK(row < rows(functions));
+        click(functions, row);
+        CHECK(source->current() && source->current()->path() == data + "/src/main.c" && source->current()->textCursor().selectedText() == "main");
+        source->back(); // as after a jump to a definition
+        CHECK(source->current()->path() == data + "/other/helper.c");
+        QTest::keyClick(functions->filter(), Qt::Key_Return);
+        CHECK(source->current()->path() == data + "/src/main.c");
+        QTest::qWait(300);
+        if (argc > 2)
+            w.grab().save(QString(argv[2]) + "/lists.png");
+        CHECK(w.openElf(elf)); // another program
+        CHECK(QTest::qWaitFor([&] { return functions->filter()->clear(), rows(functions) > 0 && text(functions, 0, 0) != "main"; }, 10000) || rows(functions) == 0);
+        w.showSource(false);
+        QSettings().clear();
+        qputenv("PATH", programs);
     }
 
     std::puts("== the source is in the middle");

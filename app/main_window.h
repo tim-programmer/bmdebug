@@ -26,6 +26,7 @@
 #include <future>
 #include <memory>
 
+class CodeLists;
 class LogPanel;
 class MainArea;
 class CpuPanel;
@@ -134,6 +135,7 @@ public:
     TaskPanel *tasks() const { return m_tasks; }
     // Adds a variable, or a part of one, to the watch list or takes it off again.
     bool setWatched(const QString &path, bool on);
+    CodeLists *codeLists() const { return m_code; }
     MainArea *area() const { return m_area; }
     PlotWidget *plot() const { return m_plot; }
     SpectrumWidget *spectrum() const { return m_spectrum; }
@@ -399,6 +401,7 @@ private:
     QString m_fault; // what is wrong while the core is in a fault handler, or else empty
     bool m_tasksAsked = false; // whether the round under way is for the tasks as well
     PlotWidget *m_plot;
+    CodeLists *m_code; // functions and files
     MainArea *m_area; // the plot and the source
     SpectrumWidget *m_spectrum;
     QAction *m_run, *m_pause, *m_exportView, *m_exportAll;

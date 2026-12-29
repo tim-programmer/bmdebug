@@ -143,6 +143,10 @@ your own GDB debug through the app's connection while the plots go on:
 `target remote :3334`. Details,
 limits and what was tested: `docs/debugging.md`.
 
+**Functions** and **Files**, next to the variables on the left, list what the program was built from. Click one to
+open it in the source view, or type in the filter and press Enter for the first match. Neither needs a probe or GDB.
+Functions without debug info, such as those of the C library, are grey and have no source to go to.
+
 If the firmware ends up in a fault handler, the status bar says why, such as "division by
 zero", even while you are only plotting.
 

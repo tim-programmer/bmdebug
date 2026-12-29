@@ -12,6 +12,7 @@
 #include "app/zip_file.h"
 #include "app/task_load.h"
 #include "app/spectrum.h"
+#include "probe/code_index.h"
 #include "probe/core_file.h"
 #include "probe/definitions.h"
 #include "probe/flash.h"
@@ -1806,6 +1807,28 @@ private slots:
             QVERIFY(!(f.address & 1) && !lines.symbol(f.address).empty());
         QVERIFY(probe::readFunctions("/nowhere").empty());
         QVERIFY(probe::SourceLines("/nowhere").symbol(0).empty());
+    }
+
+    void codeIndex()
+    {
+        const auto index = probe::readCodeIndex(std::string(TEST_DATA) + "/kernel.elf");
+        QVERIFY(!index.functions.empty() && std::is_sorted(index.files.begin(), index.files.end()));
+        int placed = 0;
+        QFile source(TEST_DATA "/kernel.c");
+        QVERIFY(source.open(QIODevice::ReadOnly));
+        const auto lines = source.readAll().split('\n');
+        for (const auto &f : index.functions)
+            if (QString::fromStdString(f.file).endsWith("kernel.c")) {
+                placed++;
+                // Or that of its {, just below.
+                const QByteArray near = lines.mid(std::max(0, f.line - 2), f.line > 1 ? 2 : 1).join('\n');
+                QVERIFY2(f.line <= lines.size() && near.contains(f.name.c_str()), f.name.c_str());
+            }
+        QVERIFY(placed > 0);
+        const auto rust = probe::readCodeIndex(std::string(TEST_DATA) + "/rust.elf");
+        QVERIFY(std::any_of(rust.files.begin(), rust.files.end(), [](const auto &f) { return f.ends_with("rust.rs"); }));
+        const auto none = probe::readCodeIndex("/nowhere");
+        QVERIFY(none.functions.empty() && none.files.empty());
     }
 
     void cpuRegisters()

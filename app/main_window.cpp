@@ -1,4 +1,5 @@
 #include "app/main_window.h"
+#include "app/code_lists.h"
 #include "app/log_panel.h"
 #include "app/main_area.h"
 #include "app/cpu_panel.h"
@@ -187,6 +188,18 @@ MainWindow::MainWindow()
     splitDockWidget(stackDock, localsDock, Qt::Vertical);
     resizeDocks({stackDock}, {300}, Qt::Horizontal);
     connect(m_debugger, &Debugger::message, this, [this](const QString &text) { statusBar()->showMessage(text, 8000); });
+    m_code = new CodeLists(this);
+    for (const auto &[title, name, list] : {std::tuple{tr("Functions"), "functions", m_code->functions()}, {tr("Files"), "files", m_code->files()}}) {
+        auto *d = new QDockWidget(title);
+        d->setObjectName(QLatin1String(name));
+        d->setWidget(list);
+        addDockWidget(Qt::LeftDockWidgetArea, d);
+        tabifyDockWidget(dock, d);
+        connect(d, &QDockWidget::visibilityChanged, m_code, [code = m_code, l = list](bool seen) { code->setSeen(l, seen); });
+    }
+    dock->raise(); // the variables
+    connect(m_code, &CodeLists::placeRequested, m_debugger, &Debugger::showPlace);
+    connect(m_code, &CodeLists::message, this, [this](const QString &text) { statusBar()->showMessage(text, 8000); });
     m_breaksDock = new QDockWidget(tr("Breakpoints"));
     m_breaksDock->setObjectName(QStringLiteral("breakpoints"));
     m_breaksDock->setWidget(m_debugger->breakpointPanel());

@@ -43,6 +43,8 @@ public:
     // Shows where something in the source is defined. Works without a connection.
     void goToDefinition(const QString &expression, int line);
     void goToDefinitionAtCursor();
+    // Opens a file by its name in the ELF, at a line unless that is 0.
+    void showPlace(const QString &file, int line, const QString &name = {});
 
     // Where to find source files that have moved since the program was built.
     void setPathRules(const std::vector<PathMap::Rule> &rules);

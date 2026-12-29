@@ -401,6 +401,13 @@ DwarfFile::Lines DwarfFile::read(const Die &root, bool lines) const
         ok(m_dbg, [&](auto *e) { return dwarf_srclines_include_dir_data(context, i + (version < 5), &name, e); });
         folders.push_back(text(name));
     }
+    // They can be relative to where the compiler ran, such as ../src with Ninja.
+    const auto absolute = [](const std::string &s) {
+        return s[0] == '/' || s[0] == '\\' || (s.size() > 1 && s[1] == ':');
+    };
+    for (auto &f : folders)
+        if (!f.empty() && !absolute(f) && folder && *folder && f != folder)
+            f = text(folder) + "/" + f;
     if (ok(m_dbg, [&](auto *e) { return dwarf_srclines_files_indexes(context, &base, &count, &end, e); })) {
         all.firstFile = uint32_t(base);
         for (Dwarf_Signed i = base; i < end; i++) {
@@ -409,7 +416,7 @@ DwarfFile::Lines DwarfFile::read(const Die &root, bool lines) const
             Dwarf_Form_Data16 *md5 = nullptr;
             ok(m_dbg, [&](auto *e) { return dwarf_srclines_files_data_b(context, i, &name, &in, &time, &size, &md5, e); });
             std::string file = text(name);
-            if (!file.empty() && file[0] != '/' && in < folders.size() && !folders[size_t(in)].empty())
+            if (!file.empty() && !absolute(file) && in < folders.size() && !folders[size_t(in)].empty())
                 file = folders[size_t(in)] + "/" + file;
             all.files.push_back(std::move(file));
         }

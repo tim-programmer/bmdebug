@@ -135,6 +135,7 @@ void Debugger::setElf(const QString &path)
     m_shownElf = path;
     if (path != m_elf) {
         m_elf = path;
+        m_gdb.setPaths(PathMap(PathMap::load(), m_elf)); // files can be opened without GDB
         m_source->closeAll();
         m_open.clear();
         m_kept.clear();
@@ -349,6 +350,12 @@ void Debugger::goToDefinition(const QString &expression, int line)
         menu->addAction(QStringLiteral("%1:%2  –  %3").arg(PathMap::fileName(file)).arg(d.line).arg(file.section(QLatin1Char('/'), 0, -2)), this, [go, d] { go(d); });
     }
     menu->popup(QCursor::pos());
+}
+
+void Debugger::showPlace(const QString &file, int line, const QString &name)
+{
+    emit sourceWanted();
+    m_source->jump(m_gdb.localName(PathMap::tidy(file)), line, name);
 }
 
 void Debugger::breakpointMenu(int number, const QPoint &globalPos)
