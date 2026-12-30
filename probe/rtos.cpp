@@ -3,7 +3,7 @@
 
 namespace probe {
 
-std::unique_ptr<Rtos> findRtos(const Program &program) 
+std::unique_ptr<Rtos> findRtos(const Program &program)
 {
     if (auto rtos = findFreeRtos(program))
         return rtos;
