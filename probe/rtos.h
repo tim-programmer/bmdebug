@@ -50,12 +50,15 @@ public:
     bool complete() const { return m_complete; } // whether these are all the tasks
     uint32_t count() const { return m_total; }   // how many there are, by the kernel's own count
     uint32_t ticks() const { return m_ticks; }
+    // Why what is in the kernel's variables cannot be right. Empty if it can. Then the rest means nothing.
+    const std::string &doubt() const { return m_doubt; }
     // What to change in the program to see more.
     const std::vector<std::string> &hints() const { return m_hints; }
 
 protected:
     std::vector<RtosTask> m_tasks; // in order of `id`
     std::vector<std::string> m_hints;
+    std::string m_doubt;
     bool m_started = false, m_complete = false;
     uint32_t m_ticks = 0, m_total = 0;
 };

@@ -7,9 +7,9 @@ CFLAGS := -mcpu=cortex-m33 -mthumb -mfpu=fpv5-sp-d16 -mfloat-abi=hard -O2 -g3 -s
 LDFLAGS := -T ../firmware/sram.ld -nostartfiles -Wl,--gc-sections --specs=nano.specs --specs=nosys.specs
 SRC := main.c $(addprefix $(FREERTOS_DIR)/,tasks.c queue.c list.c event_groups.c portable/MemMang/heap_4.c) \
        $(PORT)/port.c $(PORT)/portasm.c
-NAME := $(if $(MINIMAL),minimal,rtos)
+NAME := $(if $(MINIMAL),minimal,$(if $(TICK16),ticks16,rtos))
 
 build/$(NAME).elf: main.c FreeRTOSConfig.h Makefile ../firmware/sram.ld
 	mkdir -p build
-	$(CC) $(CFLAGS) $(if $(MINIMAL),-DMINIMAL) $(SRC) $(LDFLAGS) -o $@
+	$(CC) $(CFLAGS) $(if $(MINIMAL),-DMINIMAL) $(if $(TICK16),-DTICK16) $(SRC) $(LDFLAGS) -o $@
 	arm-none-eabi-size $@

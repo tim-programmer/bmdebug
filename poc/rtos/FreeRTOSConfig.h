@@ -3,7 +3,11 @@
 
 #define configCPU_CLOCK_HZ 12000000
 #define configTICK_RATE_HZ 1000
+#ifdef TICK16
+#define configTICK_TYPE_WIDTH_IN_BITS TICK_TYPE_WIDTH_16_BITS
+#else
 #define configTICK_TYPE_WIDTH_IN_BITS TICK_TYPE_WIDTH_32_BITS
+#endif
 #define configUSE_PREEMPTION 1
 #define configMAX_PRIORITIES 6
 #define configMINIMAL_STACK_SIZE 128

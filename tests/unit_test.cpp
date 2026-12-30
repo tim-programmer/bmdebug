@@ -555,6 +555,14 @@ private slots:
         QVERIFY(counted.load() == (std::map<uint32_t, double>{{t.at("tcb[0]"), 1.0}}));
         QVERIFY(!counted.update(*rtos, 9)); // halted: the ticks stand still
 
+        // While a new task is still to be found, the last result stands, and the next one covers the whole time.
+        t.memory[t.at("uxCurrentNumberOfTasks")]++;
+        QVERIFY(!after(30, 10, 9.3) && !rtos->complete());
+        QCOMPARE(counted.load().at(t.at("tcb[0]")), 1.0);
+        t.memory[t.at("uxCurrentNumberOfTasks")]--;
+        QVERIFY(after(30, 10, 9.6));
+        QCOMPARE(counted.load().at(t.at("tcb[0]")), 0.75);
+
         // Another task takes the place of the second one. Nothing of that may stick.
         const uint32_t peak = rtos->tasks()[1].stackPeak.value_or(0);
         for (uint32_t a = 0; a < 240; a += 4)
@@ -565,8 +573,105 @@ private slots:
         for (int i = 0; i < 8; i++)
             t.round(*rtos);
         QVERIFY(peak == 156 && rtos->tasks()[1].stackPeak == 16u && rtos->tasks()[1].number == 3u);
-        QVERIFY(after(150, 0, 10));
+        QVERIFY(after(150, 0, 11));
         QCOMPARE(counted.load().at(t.at("tcb[1]")), 0.25);
+    }
+
+    // With configUSE_16_BIT_TICKS, where the count wraps about once a minute.
+    void shortTicks()
+    {
+        const auto p = probe::readProgram(TEST_DATA "/kernel16.elf");
+        const auto rtos = probe::findRtos(p);
+        QVERIFY(rtos != nullptr);
+        Target t{p, {}};
+        const auto half = [&](uint32_t a, uint32_t v) { // the other half is something else
+            auto &w = t.memory.try_emplace(a & ~3u, 0xABCDABCD).first->second;
+            w = a & 2 ? (w & 0xFFFF) | v << 16 : (w & 0xFFFF0000) | v;
+        };
+        for (int i = 0; i < 3; i++) {
+            const std::string tcb = "tcb[" + std::to_string(i) + "]";
+            const uint32_t stack = t.at("stack[" + std::to_string(i) + "]");
+            t.set(tcb + ".pxStack", stack);
+            t.set(tcb + ".pxTopOfStack", stack + 200);
+            for (const char *item : {".xStateListItem", ".xEventListItem"})
+                t.memory[t.at(tcb + item) + 12] = t.at(tcb);
+            t.memory[t.at(tcb + ".pcTaskName")] = 'a' + uint32_t(i);
+            t.set(tcb + ".uxTCBNumber", uint32_t(i) + 1);
+        }
+        for (const char *list : {"pxReadyTasksLists[1]", "pxReadyTasksLists[2]", "xDelayedTaskList2"})
+            t.list(list, {});
+        t.list("pxReadyTasksLists[0]", {0});
+        t.list("xDelayedTaskList1", {1});
+        t.list("xSuspendedTaskList", {2});
+        t.set("pxDelayedTaskList", t.at("xDelayedTaskList1"));
+        t.set("pxCurrentTCB", t.at("tcb[0]"));
+        t.set("uxCurrentNumberOfTasks", 3);
+        t.set("xSchedulerRunning", 1);
+        half(t.at("xTickCount"), 0xFFF0);
+        half(t.at("tcb[1].xStateListItem.xItemValue"), 0xFFF8);
+        // The third one waits for a queue. The ends of its lists have the longest time there is.
+        t.list("queue.xTasksWaitingToSend", {});
+        t.list("queue.xTasksWaitingToReceive", {2}, "xEventListItem");
+        for (const char *list : {"queue.xTasksWaitingToSend", "queue.xTasksWaitingToReceive"})
+            half(t.at(std::string(list) + ".xListEnd.xItemValue"), 0xFFFF);
+        t.set("queue.uxLength", 1);
+        t.set("queue.uxItemSize", 4);
+        t.set("queue.pcHead", 0x20000000);
+        t.set("handle", t.at("queue"));
+        for (int i = 0; i < 8; i++)
+            t.round(*rtos);
+        QVERIFY(rtos->complete() && rtos->tasks().size() == 3 && rtos->doubt().empty());
+        QCOMPARE(rtos->ticks(), 0xFFF0u);
+        QCOMPARE(rtos->tasks()[1].ticksLeft.value_or(0), 8u);
+        QCOMPARE(rtos->tasks()[2].waitingFor, "data in queue handle");
+        // It wraps. The tasks stay.
+        half(t.at("xTickCount"), 3);
+        t.list("xDelayedTaskList1", {});
+        t.list("xDelayedTaskList2", {1});
+        t.set("pxDelayedTaskList", t.at("xDelayedTaskList2"));
+        half(t.at("tcb[1].xStateListItem.xItemValue"), 10);
+        t.round(*rtos);
+        QVERIFY(rtos->tasks().size() == 3 && rtos->tasks()[1].ticksLeft == 7u);
+        // A reset, on the other hand.
+        half(t.at("xTickCount"), 0x5000);
+        t.round(*rtos);
+        half(t.at("xTickCount"), 1);
+        t.round(*rtos);
+        QVERIFY(!rtos->complete());
+    }
+
+    // What another program has where the kernel's variables would be.
+    void kernelInDoubt()
+    {
+        const auto p = probe::readProgram(TEST_DATA "/kernel.elf");
+        const auto rtos = probe::findRtos(p);
+        Target t{p, {}};
+        const auto rounds = [&](int n) {
+            for (int i = 0; i < n; i++)
+                t.round(*rtos);
+            return rtos->doubt();
+        };
+        t.set("xSchedulerRunning", 1);
+        t.set("uxCurrentNumberOfTasks", 2264014706);
+        t.set("xTickCount", 2263966727);
+        QCOMPARE(rounds(2), ""); // one odd moment is no reason
+        QCOMPARE(rounds(1), "it counts 2264014706 tasks");
+        for (uint32_t i = 1; i < 6; i++) { // it changes all the time, and looks like resets
+            t.set("xTickCount", 2000000000 / (i * i));
+            QCOMPARE(rounds(1), "it counts 2264014706 tasks");
+        }
+        t.set("xSchedulerRunning", 0x20001234);
+        QCOMPARE(rounds(3), "xSchedulerRunning is 536875572, and not 0 or 1");
+        QVERIFY(rtos->tasks().empty() && !rtos->complete());
+        // A likely number, but no tasks.
+        t.set("xSchedulerRunning", 1);
+        t.set("uxCurrentNumberOfTasks", 5);
+        QCOMPARE(rounds(5), "");
+        QCOMPARE(rounds(10), "it counts 5 tasks, but nothing leads to one");
+        // Then the right program runs.
+        t.set("xSchedulerRunning", 0);
+        QCOMPARE(rounds(1), "");
+        QVERIFY(!rtos->started());
     }
 
     // Bad pointers must not lead it astray, or to addresses outside memory.

@@ -323,6 +323,51 @@ static void testStacks(const QString &elf, const QString &shots, bool minimal)
     QTest::qWait(300);
 }
 
+// With 16-bit ticks the count wraps after 65.5 s. The table must not take that for a reset.
+static void testWrap(const QString &elf)
+{
+    MainWindow w;
+    w.show();
+    CHECK(w.openElf(elf));
+    w.start();
+    const auto summary = [&] { return w.tasks()->summary()->text(); };
+    const auto tick = [&] { return summary().section("tick ", 1).section(' ', 0, 0).remove(',').toUInt(); };
+    WAIT(summary().contains(" tasks, tick "));
+    std::printf("      %s\n", qPrintable(summary()));
+    const int rows = w.tasks()->table()->model()->rowCount();
+    uint32_t last = tick(), most = last;
+    size_t fewer = 0, wraps = 0;
+    QElapsedTimer t;
+    for (t.start(); t.elapsed() < 70'000 && !(wraps && tick() > 1500);) {
+        QTest::qWait(50);
+        const uint32_t now = tick();
+        wraps += now < last;
+        last = now;
+        most = std::max(most, now);
+        fewer += w.tasks()->table()->model()->rowCount() < rows - 1; // one of them comes and goes
+    }
+    std::printf("      wrapped after %u, %zu times with fewer tasks; %s\n", most, fewer, qPrintable(summary()));
+    CHECK(wraps == 1 && most > 64'000 && most < 65'536 && fewer == 0 && rows > 8);
+}
+
+// Another program runs than that of the ELF.
+static void testOther(const QString &elf, const QString &shots)
+{
+    MainWindow w;
+    w.resize(1300, 900);
+    w.show();
+    CHECK(w.openElf(elf));
+    w.start();
+    WAIT(w.status().state == LiveSampler::State::Running);
+    QTest::qWait(3000);
+    const QString text = w.tasks()->summary()->text();
+    std::printf("      %s\n      %s\n", qPrintable(text), qPrintable(w.tasks()->hints()->text()));
+    CHECK(text.contains("makes no sense") || text.contains("has not started"));
+    CHECK(!text.contains(" so far") && w.tasks()->table()->model()->rowCount() == 0);
+    CHECK(!text.contains("makes no sense") || (w.tasks()->hints()->isVisible() && w.plot()->tasks().empty()));
+    w.grab().save(shots + "/tasks-other.png");
+}
+
 int main(int argc, char **argv)
 try {
     QStandardPaths::setTestModeEnabled(true);
@@ -331,7 +376,12 @@ try {
     QApplication::setApplicationName("rtos-test");
     QSettings().clear();
     if (argc < 3)
-        return std::puts("usage: rtos_test RTOS_ELF SCREENSHOT_DIR [minimal]"), 2;
+        return std::puts("usage: rtos_test RTOS_ELF SCREENSHOT_DIR [minimal|wrap|other]"), 2;
+    if (argc > 3 && argv[3] != std::string("minimal")) {
+        argv[3] == std::string("wrap") ? testWrap(argv[1]) : testOther(argv[1], argv[2]);
+        std::printf("%d failures\n", failures);
+        return failures != 0;
+    }
     const bool minimal = argc > 3;
     const Program program = readProgram(argv[1]);
     const auto rtos = findRtos(program);

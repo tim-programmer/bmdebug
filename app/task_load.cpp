@@ -63,10 +63,12 @@ bool CountedLoad::update(const probe::Rtos &rtos, double now)
 {
     constexpr double kEvery = 0.9;
     const auto &tasks = rtos.tasks();
-    if (!rtos.complete() || std::none_of(tasks.begin(), tasks.end(), [](const auto &t) { return t.runTime.has_value(); })) {
+    if (std::none_of(tasks.begin(), tasks.end(), [](const auto &t) { return t.runTime.has_value(); })) {
         clear();
         return false;
     }
+    if (!rtos.complete()) // a new task takes a moment to be found; the next result covers this time too
+        return false;
     const bool restarted = rtos.ticks() < m_ticks;
     if (!m_counts.empty() && !restarted && (now - m_since < kEvery || rtos.ticks() == m_ticks))
         return false;

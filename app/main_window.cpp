@@ -1228,6 +1228,12 @@ void MainWindow::updateLoad()
     if (m_taskHistory.variables().empty() || (m_loadTimer.isValid() && m_loadTimer.elapsed() < 250))
         return;
     m_loadTimer.start();
+    if (!m_rtos->doubt().empty()) { // nor does what it says is running
+        m_tasks->setLoad({});
+        m_ran.clear();
+        m_plot->setTasks({});
+        return;
+    }
     const double end = m_plot->viewEnd();
     const auto load = taskLoad(m_taskHistory, end - (m_plot->paused() ? m_plot->span() : 1), end);
     m_tasks->setLoad(load);
@@ -1545,7 +1551,7 @@ void MainWindow::updateValues(const probe::LiveSampler::Status &status)
     finishRtt();
     // Tasks are found by way of others, over a few rounds.
     const bool showTasks = m_rtos && m_tasks->isVisible() && !elsewhere && reads(TrafficPanel::Tasks);
-    const bool searching = showTasks && m_rtos->started() && !m_rtos->complete();
+    const bool searching = showTasks && m_rtos->started() && !m_rtos->complete() && m_rtos->doubt().empty();
     if (watcher.busy() || (m_valueTimer.isValid() && m_valueTimer.elapsed() < (searching || m_rttBusy ? kEveryMs / 4 : kEveryMs)))
         return;
     std::vector<uint32_t> words;

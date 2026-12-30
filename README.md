@@ -236,6 +236,9 @@ with the task's call stack and local variables. See `docs/debugging.md`.
 - The firmware needs no changes for the load. In a test it was within 0.1 percentage points of
   FreeRTOS's own run-time counters. It is sampled, so the timeline can miss a task that runs for
   less than the time between two samples. Interrupts count for the task that they interrupt.
+- **"This makes no sense"** above the table means that the kernel's variables hold something impossible, such as two billion tasks. Usually
+  the target runs another program than the ELF, or another build of it.
+- Ticks of 16 or 32 bits both work.
 - Tested with V11.3.3 on one core. The timeline needs a kernel for one core. Other kernels are
   not supported yet.
 
@@ -310,9 +313,9 @@ changes `g_values`:
 programs in the board's RAM. The first loads its own, and load the PoC program again afterwards:
 
     make -C poc/faults && QT_QPA_PLATFORM=offscreen build/fault_test poc/faults/build/faults.elf /tmp
-    make -C poc/rtos FREERTOS_DIR=...     # and once more with MINIMAL=1, for build/minimal.elf
+    make -C poc/rtos FREERTOS_DIR=...     # and once more with MINIMAL=1, for build/minimal.elf, and TICK16=1 for ticks16.elf
     poc/.venv/bin/python poc/host/load.py poc/rtos/build/rtos.elf
-    QT_QPA_PLATFORM=offscreen build/rtos_test poc/rtos/build/rtos.elf /tmp    # add "minimal" for that one
+    QT_QPA_PLATFORM=offscreen build/rtos_test poc/rtos/build/rtos.elf /tmp    # add "minimal" for that one, "wrap" for ticks16.elf, and "other" while another program runs
 
 `flash_test` programs the board from the window. **It overwrites the start of the board's flash.**
 A program of over 250 KB as a fourth argument also tests cancelling:

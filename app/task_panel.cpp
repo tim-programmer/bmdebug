@@ -257,7 +257,8 @@ void TaskPanel::show(const probe::Rtos &rtos)
         m_table->setColumnHidden(TaskModel::Number, !rtos.tasks().front().number);
     m_counted = rtos.complete() && !rtos.tasks().empty() && rtos.tasks().front().runTime;
     const QString name = QString::fromStdString(rtos.name());
-    m_state = !rtos.started() ? tr("%1 has not started yet").arg(name)
+    m_state = !rtos.doubt().empty() ? tr("%1: this makes no sense, as %2").arg(name, QString::fromStdString(rtos.doubt()))
+                       : !rtos.started() ? tr("%1 has not started yet").arg(name)
                        : rtos.complete() ? tr("%1, %2 tasks, tick %L3").arg(name).arg(rtos.tasks().size()).arg(rtos.ticks())
                                          : tr("%1, %2 of %3 tasks so far, tick %L4").arg(name).arg(rtos.tasks().size()).arg(rtos.count()).arg(rtos.ticks());
     showSummary();
@@ -265,7 +266,9 @@ void TaskPanel::show(const probe::Rtos &rtos)
     for (const auto &h : rtos.hints())
         lines << QString::fromStdString(h);
     m_hints->setText(lines.isEmpty() ? QString() : tr("To see more, set in FreeRTOSConfig.h:") + QLatin1Char('\n') + lines.join(QLatin1Char('\n')));
-    m_hints->setVisible(!lines.isEmpty());
+    if (!rtos.doubt().empty())
+        m_hints->setText(tr("Perhaps the target runs another program than this ELF, or another build of it. Or something has written over the kernel's variables."));
+    m_hints->setVisible(!m_hints->text().isEmpty());
 }
 
 void TaskPanel::clear()

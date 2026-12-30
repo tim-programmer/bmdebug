@@ -7,15 +7,18 @@
 #include <cstring>
 #include <map>
 #include <set>
+#include <tuple>
 
 namespace probe {
 namespace {
 
 using State = RtosTask::State;
-constexpr uint32_t kForever = 0xFFFFFFFF, kFill = 0xA5A5A5A5;
+constexpr uint32_t kFill = 0xA5A5A5A5;
 constexpr size_t kMaxTasks = 256, kMaxHandles = 512;
 constexpr uint32_t kStackWords = 96;    // read per round to check how much was ever used
 constexpr uint32_t kProbes = 7;         // words tried at once in searching for that
+constexpr uint32_t kMostTasks = 1000;
+constexpr unsigned kSure = 3, kEmpty = 10; // rounds that make no sense, until that is said
 constexpr unsigned kMissing = 2;        // rounds until a task that makes no sense is no longer shown
 constexpr unsigned kForgotten = 5;      // and until it is forgotten: a new one often gets the same memory
 
@@ -58,6 +61,9 @@ public:
         m_owner = owner->offset;
         m_container = container->offset;
         m_wake = wake->offset;
+        m_tickSize = std::min(4u, type(wake->type).size); // 2 with configUSE_16_BIT_TICKS
+        if (m_tickSize != 2 && m_tickSize != 4)
+            return;
         m_itemSize = type(state->type).size;
         m_end = end->offset;
         m_listSize = type(ready.element).size;
@@ -130,6 +136,8 @@ public:
         m_objects.clear();
         m_tasks.clear();
         m_started = m_complete = m_filled = false;
+        m_doubt.clear();
+        m_odd = m_empty = 0;
     }
 
     void expect(const std::vector<uint32_t> &ids) override
@@ -144,7 +152,7 @@ public:
     {
         for (const uint32_t a : {m_count, m_tick, m_running, m_delayedNow})
             if (a)
-                words.push_back(a);
+                words.push_back(a & ~3u); // a short one may be in the middle
         words.insert(words.end(), m_current.begin(), m_current.end());
         words.insert(words.end(), m_idle.begin(), m_idle.end());
         for (const auto &[list, kind] : m_lists)
@@ -191,16 +199,34 @@ public:
 
     void update(const Snapshot &s) override
     {
-        const auto count = word(s, m_count), tick = word(s, m_tick), running = word(s, m_running);
+        const auto count = word(s, m_count), tick = ticksAt(s, m_tick), running = word(s, m_running);
         if (!count || !tick || !running)
             return;
         m_started = *running != 0;
-        if (!m_started || *tick < m_ticks / 2) { // reset, or not there yet; the count may also wrap
+        const bool wrapped = m_ticks > longest() / 4 * 3 && *tick < longest() / 4; // with 16 bits that is about once a minute
+        if (!m_started || (*tick < m_ticks / 2 && !wrapped)) { // reset, or not there yet
+            const auto kept = std::tuple(m_odd, m_empty, m_doubt); // as numbers without sense also do that
             clear();
+            std::tie(m_odd, m_empty, m_doubt) = kept;
             m_started = *running != 0;
         }
         m_ticks = *tick;
         m_total = *count;
+        // In a program that is not the one of the ELF, these variables hold something else.
+        const std::string odd = *running > 1 ? "xSchedulerRunning is " + std::to_string(*running) + ", and not 0 or 1"
+                              : m_started && (*count == 0 || *count > kMostTasks) ? "it counts " + std::to_string(*count) + " tasks" : "";
+        m_odd = odd.empty() ? 0 : std::min(m_odd + 1, kSure);
+        if (m_odd == kSure) { // and not just while it starts
+            m_doubt = odd;
+            m_known.clear();
+            m_objects.clear();
+            m_tasks.clear();
+            m_hints.clear();
+            m_complete = false;
+            return;
+        }
+        if (odd.empty())
+            m_doubt.clear();
         if (!m_started)
             return;
 
@@ -258,6 +284,8 @@ public:
         for (const auto &[tcb, task] : m_known)
             if (task.shown)
                 m_tasks.push_back(task.info);
+        m_empty = m_tasks.empty() ? std::min(m_empty + 1, kEmpty) : 0;
+        m_doubt = m_empty == kEmpty ? "it counts " + std::to_string(*count) + (*count == 1 ? " task" : " tasks") + ", but nothing leads to one" : "";
         m_complete = m_tasks.size() >= *count; // one that is gone may still be here for a moment
         m_hints.clear();
         const auto unknown = [&](auto member) {
@@ -331,6 +359,15 @@ private:
             return std::nullopt;
         return v;
     }
+    // A TickType_t.
+    std::optional<uint32_t> ticksAt(const Snapshot &s, uint32_t a) const
+    {
+        uint32_t v = 0;
+        if (!a || s.read(a, m_tickSize, reinterpret_cast<uint8_t *>(&v)) != Snapshot::Result::Ok)
+            return std::nullopt;
+        return v;
+    }
+    uint32_t longest() const { return m_tickSize == 2 ? 0xFFFF : 0xFFFFFFFF; } // portMAX_DELAY
     bool isEnd(uint32_t item) const { return m_lists.contains(item - m_end); }
 
     // Variables that may name a queue or the like, by the types that FreeRTOS gives them.
@@ -376,7 +413,7 @@ private:
     {
         const auto owner = word(s, tcb + m_state + m_owner), owner2 = word(s, tcb + m_event + m_owner),
                    priority = word(s, tcb + m_priority), list = word(s, tcb + m_state + m_container),
-                   event = word(s, tcb + m_event + m_container), wake = word(s, tcb + m_state + m_wake),
+                   event = word(s, tcb + m_event + m_container), wake = ticksAt(s, tcb + m_state + m_wake),
                    stack = word(s, tcb + m_stack);
         if (owner != tcb || owner2 != tcb || !priority || *priority >= m_priorities || !list || !event || !wake || !stack ||
             !isMemory(top) || !isMemory(*stack) || top < *stack)
@@ -432,7 +469,7 @@ private:
             if (!forever) {
                 // In the other list, the time comes after the tick count has wrapped.
                 const auto now = m_delayedNow ? word(s, m_delayedNow) : std::optional(*list);
-                const uint32_t left = *wake - m_ticks;
+                const uint32_t left = (*wake - m_ticks) & longest();
                 t.ticksLeft = now == *list && *wake < m_ticks ? 0 : left;
             }
         }
@@ -564,7 +601,7 @@ private:
 
     void describeObject(const Snapshot &s, uint32_t list, Object &object)
     {
-        const auto ending = [&](uint32_t l) { return word(s, l + m_end + m_wake) == kForever; };
+        const auto ending = [&](uint32_t l) { return ticksAt(s, l + m_end + m_wake) == longest(); };
         const auto called = [&](uint32_t base, const char *what) {
             if (!object.looked) {
                 object.looked = true;
@@ -622,7 +659,8 @@ private:
     const Program &m_program;
     bool m_usable = false, m_filled = false;
     uint32_t m_top = 0, m_state = 0, m_event = 0, m_priority = 0, m_stack = 0, m_name = 0, m_nameSize = 0; // in a task
-    uint32_t m_next = 0, m_previous = 0, m_owner = 0, m_container = 0, m_wake = 0, m_itemSize = 0;        // in a list item
+    uint32_t m_next = 0, m_previous = 0, m_owner = 0, m_container = 0, m_wake = 0, m_itemSize = 0, m_tickSize = 4; // in a list item
+    unsigned m_odd = 0, m_empty = 0; // rounds in a row without any sense, and without any task
     uint32_t m_end = 0, m_listSize = 0;                                                                   // in a list
     std::optional<TypeInfo::Member> m_base, m_stackEnd, m_notify, m_number, m_runTime;
     uint32_t m_priorities = 0, m_count = 0, m_tick = 0, m_running = 0, m_delayedNow = 0;

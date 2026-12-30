@@ -249,6 +249,7 @@ try {
         w.toggleHalt();
         WAIT(w.debugger()->gdb().state() == GdbSession::State::Halted);
         WAIT(!taskTable(w).filter(QRegularExpression("/ $")).size()); // the stacks take a moment
+        QTest::qWait(1500); // what is shown may still be from before the halt
         const QStringList tasks = taskTable(w);
         const QString summary = w.tasks()->summary()->text().section(',', 0, 1);
         const auto stackOf = [&](const char *name) {
