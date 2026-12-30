@@ -69,7 +69,17 @@ failed, resets, halts, and everything the status bar said, with times. **Copy al
 your system along, which is what a bug report needs. File names and the probe's serial number are in it, so look through it before you
 pass it on.
 
-Right-click the plot and choose **Reset the plot's data** (also in *View*) to forget all samples so far, while sampling goes on.
+### Measuring
+
+Right-click the plot, or use *View*:
+
+- **Measure with two markers** (Ctrl+M) freezes the plot and shows two lines to drag. Below the plot are the time between them and
+  what frequency that would be, and above each variable its value at both and the difference.
+- **Statistics** (Ctrl+I) shows the lowest, highest, mean and RMS value of what is in view, or between the markers.
+- **Trigger on it…** freezes the plot when that variable crosses a level, with that moment in the middle. It does so once, and again when you
+  unfreeze the plot (F6), or each time. Moving the plot by hand holds it. It only sees what is sampled, so it can miss something short.
+  The core is not halted: for that there are breakpoints.
+- **Reset the plot's data** forgets all samples so far, while sampling goes on.
 
 ### Expressions
 

@@ -27,6 +27,9 @@
 #include <QApplication>
 #include <QComboBox>
 #include <QDateTime>
+#include <QDialogButtonBox>
+#include <QDoubleValidator>
+#include <QFormLayout>
 #include <QDir>
 #include <QClipboard>
 #include <QMenuBar>
@@ -447,7 +450,46 @@ MainWindow::MainWindow()
     m_clearPlot = new QAction(QIcon::fromTheme(QStringLiteral("edit-clear-history")), tr("Reset the plot's data"), this);
     m_clearPlot->setToolTip(tr("Forgets all samples so far. Sampling goes on, and what is plotted stays"));
     connect(m_clearPlot, &QAction::triggered, this, &MainWindow::clearPlot);
-    m_plot->addAction(m_clearPlot); // for its context menu
+    m_markers = new QAction(tr("Measure with two markers"), this);
+    m_markers->setCheckable(true);
+    m_markers->setShortcut(Qt::CTRL | Qt::Key_M);
+    m_markers->setToolTip(tr("Shows the time and the difference between two lines in the plot, which can be dragged"));
+    connect(m_markers, &QAction::triggered, this, [this](bool on) {
+        if (on)
+            m_plot->placeMarkers();
+        else
+            m_plot->setMarkers({});
+        m_markers->setChecked(m_plot->markers().has_value()); // not without samples
+    });
+    connect(m_plot, &PlotWidget::markersChanged, m_markers, &QAction::setChecked);
+    m_statistics = new QAction(tr("Statistics"), this);
+    m_statistics->setCheckable(true);
+    m_statistics->setShortcut(Qt::CTRL | Qt::Key_I);
+    m_statistics->setToolTip(tr("Shows the lowest, highest, mean and RMS value in the plot, or between the markers"));
+    connect(m_statistics, &QAction::toggled, this, [this](bool on) {
+        m_plot->setStatistics(on);
+        QSettings().setValue(QStringLiteral("plotStatistics"), on);
+    });
+    m_statistics->setChecked(QSettings().value(QStringLiteral("plotStatistics"), false).toBool());
+    m_noTrigger = new QAction(tr("Remove the trigger"), this);
+    m_noTrigger->setEnabled(false);
+    connect(m_noTrigger, &QAction::triggered, this, [this] { setTrigger({}); });
+    connect(m_plot, &PlotWidget::triggerRequested, this, &MainWindow::askTrigger);
+    connect(m_plot, &PlotWidget::pausedChanged, this, [this](bool paused) {
+        if (!m_trigger || m_triggering)
+            return;
+        if (paused)
+            m_trigger->hold();
+        else
+            m_trigger->arm();
+        m_plot->setTrigger(m_trigger->setup());
+    });
+    connect(m_plot, &PlotWidget::viewMoved, this, [this] {
+        if (m_trigger && !m_triggering && m_plot->paused())
+            m_trigger->hold(); // it is being looked at
+    });
+    for (auto *a : {m_markers, m_statistics, m_noTrigger, m_clearPlot}) // for its context menu
+        m_plot->addAction(a);
     auto *spectrum = spectrumDock->toggleViewAction();
     spectrum->setIcon(QIcon::fromTheme(QStringLiteral("view-object-histogram-linear"), QIcon::fromTheme(QStringLiteral("office-chart-line"), drawnIcon(Drawn::Spectrum))));
     spectrum->setShortcut(Qt::Key_F7);
@@ -788,7 +830,7 @@ void MainWindow::setUpMenus(QAction *openAction, QMenu *programMenu)
     auto *view = menuBar()->addMenu(tr("&View"));
     view->setToolTipsVisible(true);
     view->addAction(m_pause);
-    view->addAction(m_clearPlot);
+    view->addActions({m_markers, m_statistics, m_noTrigger, m_clearPlot});
     view->addSeparator();
     view->addAction(m_sourceAction);
     // In the order of their names. What the source view consists of comes and goes with it.
@@ -882,6 +924,7 @@ bool MainWindow::openElf(const QString &path, bool quiet)
     m_ran.clear();
     m_seen.clear();
     m_eventLog.forgetNames();
+    setTrigger({});
     m_plot->setTasks({});
     if (!m_rtos)
         if (const auto kernel = probe::rtosInSymbols(path.toStdString()); !kernel.empty())
@@ -1880,6 +1923,7 @@ void MainWindow::begin(probe::LiveSampler::Config config)
     m_eventPanel->clear();
     m_plot->setResets({});
     m_clearedAt = -1;
+    m_plot->setMarkers({});
     m_plot->setPaused(false);
     m_plot->setEmptyText(config.endpoint.kind == probe::Endpoint::Kind::File ? tr("This snapshot was saved without a plot.") : QString());
     m_counted.clear();
@@ -2158,6 +2202,85 @@ void MainWindow::stop(bool leaveHalted)
     updateGdb();
 }
 
+void MainWindow::setTrigger(const std::optional<Trigger::Setup> &setup)
+{
+    m_noTrigger->setEnabled(setup.has_value());
+    m_plot->setTrigger(setup);
+    m_trigger.reset();
+    if (!setup)
+        return;
+    m_trigger = std::make_unique<Trigger>(*setup);
+    m_plot->setPaused(false);
+}
+
+void MainWindow::updateTrigger()
+{
+    if (!m_trigger || m_recording)
+        return;
+    for (const auto &lane : lanesOf({&m_history, &m_streamHistory})) {
+        if (!(lane.variable() == m_trigger->setup().variable))
+            continue;
+        if (const auto at = m_trigger->look(*lane.history, lane.column, m_plot->span() / 2)) {
+            m_triggering = true;
+            m_plot->showTime(*at);
+            m_triggering = false;
+            m_plot->setTrigger(m_trigger->setup(), at);
+            const QString what = tr("%1 crossed %2 at %3 s.").arg(QString::fromStdString(lane.variable().name)).arg(m_trigger->setup().level).arg(*at, 0, 'f', 6);
+            statusBar()->showMessage(m_trigger->armed() ? what : what + QLatin1Char(' ') + tr("Unfreeze the view (F6) to wait for the next time."), 8000);
+        }
+        return;
+    }
+}
+
+void MainWindow::askTrigger(size_t lane)
+{
+    const auto lanes = lanesOf({&m_history, &m_streamHistory});
+    if (lane >= lanes.size())
+        return;
+    Trigger::Setup setup;
+    if (m_trigger && m_trigger->setup().variable == lanes[lane].variable()) {
+        setup = m_trigger->setup();
+    } else {
+        setup.variable = lanes[lane].variable();
+        const auto s = statistics(*lanes[lane].history, lanes[lane].column, m_plot->viewEnd() - m_plot->span(), m_plot->viewEnd());
+        if (s.samples)
+            setup.level = (s.least + s.most) / 2;
+    }
+    QDialog dialog(this);
+    dialog.setWindowTitle(tr("Trigger"));
+    auto *edge = new QComboBox;
+    edge->addItems({tr("rises to"), tr("falls to"), tr("rises or falls to")});
+    edge->setCurrentIndex(int(setup.edge));
+    auto *level = new QLineEdit(QString::number(setup.level, 'g', 6));
+    auto *validator = new QDoubleValidator(level);
+    validator->setLocale(QLocale::c());
+    level->setValidator(validator);
+    auto *repeat = new QComboBox;
+    repeat->addItems({tr("once, and hold the plot there"), tr("each time, and show the latest")});
+    repeat->setCurrentIndex(setup.repeat);
+    auto *note = new QLabel(tr("Only what is sampled counts, so something shorter than the time between two samples can be missed."));
+    note->setWordWrap(true);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+    const auto check = [=] { buttons->button(QDialogButtonBox::Ok)->setEnabled(level->hasAcceptableInput()); };
+    connect(level, &QLineEdit::textChanged, &dialog, check);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    auto *form = new QFormLayout(&dialog);
+    form->addRow(tr("When %1").arg(QString::fromStdString(setup.variable.name)), edge);
+    form->addRow(tr("Level"), level);
+    form->addRow(tr("Trigger"), repeat);
+    form->addRow(note);
+    form->addRow(buttons);
+    level->selectAll();
+    level->setFocus();
+    if (dialog.exec() != QDialog::Accepted)
+        return;
+    setup.edge = Trigger::Edge(edge->currentIndex());
+    setup.level = level->text().toDouble();
+    setup.repeat = repeat->currentIndex() == 1;
+    setTrigger(setup);
+}
+
 void MainWindow::clearPlot()
 {
     if (m_recording) // the plot is all there is of it
@@ -2173,6 +2296,7 @@ void MainWindow::clearPlot()
     m_ran.clear();
     m_tasks->setLoad({});
     m_plot->setResets({});
+    m_plot->setMarkers({});
     m_plot->setPaused(false);
     m_plot->update();
     statusBar()->showMessage(tr("The plot starts over from here."), 3000);
@@ -2244,6 +2368,7 @@ void MainWindow::tick()
         m_plot->update();
     m_spectrum->refresh(m_plot->viewEnd(), !m_timer.isActive());
     updateValues(status);
+    updateTrigger();
     updateLoad();
     updateProfile();
     updateEvents();
@@ -2674,6 +2799,7 @@ void MainWindow::showStatus(const probe::LiveSampler::Status &status)
     m_exportView->setEnabled(hasData);
     m_exportAll->setEnabled(hasData);
     m_clearPlot->setEnabled(!m_recording && m_plot->recorded());
+    m_markers->setEnabled(m_plot->recorded().has_value());
 
     switch (status.state) {
     case State::Stopped: m_state->setText(tr("Not connected")); break;

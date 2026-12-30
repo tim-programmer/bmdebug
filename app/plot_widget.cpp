@@ -184,6 +184,119 @@ void PlotWidget::setResets(std::vector<double> times)
     update();
 }
 
+void PlotWidget::setMarkers(std::optional<std::pair<double, double>> times)
+{
+    if (times == m_markers)
+        return;
+    const bool changed = times.has_value() != m_markers.has_value();
+    m_markers = times;
+    m_dragMarker = -1;
+    update();
+    if (changed)
+        emit markersChanged(m_markers.has_value());
+}
+
+void PlotWidget::placeMarkers()
+{
+    if (!recorded())
+        return;
+    setPaused(true);
+    setMarkers(std::pair(viewEnd() - m_span * 2 / 3, viewEnd() - m_span / 3));
+}
+
+void PlotWidget::setStatistics(bool on)
+{
+    m_statistics = on;
+    update();
+}
+
+void PlotWidget::setTrigger(std::optional<Trigger::Setup> trigger, std::optional<double> at)
+{
+    m_trigger = std::move(trigger);
+    m_triggeredAt = at;
+    update();
+}
+
+QString PlotWidget::laneNote(size_t lane) const
+{
+    const auto lanes = lanesOf(m_histories);
+    if (lane >= lanes.size())
+        return {};
+    const auto [h, column] = lanes[lane];
+    const auto text = [](double v) { return valueLabel(v, probe::Type::F64); };
+    QStringList parts;
+    double from = viewEnd() - m_span, to = viewEnd();
+    if (m_markers) {
+        const double a = valueAt(*h, column, m_markers->first), b = valueAt(*h, column, m_markers->second);
+        parts << tr("A %1").arg(text(a)) << tr("B %1").arg(text(b)) << tr("B − A %1").arg(text(b - a));
+        std::tie(from, to) = std::minmax(m_markers->first, m_markers->second);
+    }
+    if (m_statistics) {
+        const auto s = statistics(*h, column, from, to);
+        if (s.samples)
+            parts << tr("min %1").arg(text(s.least)) << tr("max %1").arg(text(s.most)) << tr("mean %1").arg(text(s.mean)) << tr("RMS %1").arg(text(s.rms));
+        else
+            parts << tr("no samples");
+    }
+    return parts.join(QStringLiteral("   "));
+}
+
+QString PlotWidget::markerNote() const
+{
+    if (!m_markers)
+        return {};
+    const double d = m_markers->second - m_markers->first;
+    QString text = tr("A %1 s   B %2 s   B − A %3").arg(m_markers->first, 0, 'f', 6).arg(m_markers->second, 0, 'f', 6).arg((d < 0 ? QStringLiteral("−") : QString()) + durationText(std::abs(d)));
+    if (const double hz = std::abs(1 / d); std::isfinite(hz))
+        text += QStringLiteral("   ") + (hz >= 1e6 ? tr("%1 MHz").arg(hz / 1e6, 0, 'g', 5) : hz >= 1e3 ? tr("%1 kHz").arg(hz / 1e3, 0, 'g', 5) : tr("%1 Hz").arg(hz, 0, 'g', 5));
+    return text;
+}
+
+double PlotWidget::timeAt(double x) const
+{
+    const QRectF area = plotArea();
+    return viewEnd() - m_span * (1 - std::clamp((x - area.left()) / area.width(), 0.0, 1.0));
+}
+
+double PlotWidget::headerHeight() const
+{
+    const double line = QFontMetricsF(font()).height();
+    return line + 6 + (m_markers || m_statistics ? line : 0);
+}
+
+int PlotWidget::markerNear(double x) const
+{
+    if (!m_markers)
+        return -1;
+    const QRectF area = plotArea();
+    const auto away = [&](double t) { return std::abs(area.left() + (t - viewEnd() + m_span) / m_span * area.width() - x); };
+    const double a = away(m_markers->first), b = away(m_markers->second);
+    return std::min(a, b) > 6 ? -1 : a < b ? 0 : 1;
+}
+
+void PlotWidget::drawMarkers(QPainter &p, const QRectF &area) const
+{
+    const QFontMetricsF fm(font());
+    const QColor base = palette().color(QPalette::Base), ink = palette().color(QPalette::Text);
+    const double t0 = viewEnd() - m_span;
+    const auto toX = [&](double t) { return area.left() + (t - t0) / m_span * area.width(); };
+    double free = -INFINITY;
+    for (const auto &[t, name] : {std::pair(std::min(m_markers->first, m_markers->second), m_markers->first <= m_markers->second ? "A" : "B"),
+                                  std::pair(std::max(m_markers->first, m_markers->second), m_markers->first <= m_markers->second ? "B" : "A")}) {
+        const double x = toX(t);
+        if (x < area.left() - 0.5 || x > area.right() + 0.5)
+            continue;
+        p.setPen(QPen(ink, 1));
+        p.drawLine(QPointF(x, area.top()), QPointF(x, area.bottom()));
+        const double w = fm.horizontalAdvance(QLatin1String(name)) + 8;
+        const QRectF box(std::max(free, std::min(x, area.right() - w)), area.top(), w, fm.height());
+        free = box.right() + 1;
+        p.fillRect(box, ink);
+        p.setPen(base);
+        p.drawText(box, Qt::AlignCenter, QLatin1String(name));
+    }
+}
+
 void PlotWidget::drawResets(QPainter &p, const QRectF &area) const
 {
     const double t1 = viewEnd(), t0 = t1 - m_span;
@@ -449,7 +562,7 @@ void PlotWidget::paintEvent(QPaintEvent *)
         }
     }
 
-    const double headerH = fm.height() + 6, gap = 8;
+    const double headerH = headerHeight(), gap = 8;
     const QRectF upper = laneArea();
     const double laneH = (upper.height() - gap * double(lanes.size() - 1)) / double(lanes.size());
 
@@ -463,7 +576,7 @@ void PlotWidget::paintEvent(QPaintEvent *)
     for (double t : timeTicks)
         p.drawText(QRectF(toX(t) - 60, area.bottom() + 4, 120, fm.height()), Qt::AlignCenter, tickLabel(t, timeStep));
     p.drawText(QRectF(area.left(), area.bottom() + 6 + fm.height(), area.width(), fm.height()), Qt::AlignCenter,
-               tr("time since start (s)"));
+               m_markers ? markerNote() : tr("time since start (s)"));
 
     if (hasTimeline())
         (this->*(m_events ? &PlotWidget::drawEvents : &PlotWidget::drawTimeline))(p, area.adjusted(0, lanes.empty() ? 0 : upper.height() + gap, 0, 0), timeTicks);
@@ -494,6 +607,10 @@ void PlotWidget::paintEvent(QPaintEvent *)
         p.drawText(QPointF(lane.right() - valueW, lane.top() + fm.ascent()), valueText);
         p.drawText(QPointF(lane.left() + 16, lane.top() + fm.ascent()),
                    fm.elidedText(QString::fromStdString(variable.name), Qt::ElideMiddle, lane.width() - valueW - 30));
+        if (m_markers || m_statistics) {
+            p.setPen(muted);
+            p.drawText(QPointF(lane.left() + 16, lane.top() + fm.height() + fm.ascent()), fm.elidedText(laneNote(v), Qt::ElideRight, lane.width() - 16));
+        }
         if (plot.height() < 8)
             continue;
 
@@ -505,7 +622,11 @@ void PlotWidget::paintEvent(QPaintEvent *)
                 hi = std::max(hi, y);
             }
         }
-        const bool any = lo <= hi;
+        const bool any = lo <= hi, triggers = m_trigger && m_trigger->variable == variable;
+        if (any && triggers) { // or one could not see how far off it is
+            lo = std::min(lo, m_trigger->level);
+            hi = std::max(hi, m_trigger->level);
+        }
         if (!any)
             lo = 0, hi = 1;
         const double pad = hi > lo ? (hi - lo) * 0.06 : std::max(std::abs(hi) * 0.05, 1.0);
@@ -591,6 +712,19 @@ void PlotWidget::paintEvent(QPaintEvent *)
                 points << QPointF(closeX, toY(close));
         }
         flush();
+        if (triggers) {
+            const double y = toY(m_trigger->level);
+            p.setRenderHint(QPainter::Antialiasing, false);
+            p.setPen(QPen(ink, 1, Qt::DashLine));
+            p.drawLine(QPointF(plot.left(), y), QPointF(plot.right(), y));
+            if (m_triggeredAt)
+                p.drawLine(QPointF(toX(*m_triggeredAt), plot.top()), QPointF(toX(*m_triggeredAt), plot.bottom()));
+            const QString text = m_trigger->edge == Trigger::Edge::Rising ? tr("trigger ↑") : m_trigger->edge == Trigger::Edge::Falling ? tr("trigger ↓") : tr("trigger ↕");
+            const QRectF box(plot.left() + 4, y - fm.height() - 2 >= plot.top() ? y - fm.height() - 2 : y + 2, fm.horizontalAdvance(text) + 6, fm.height());
+            p.fillRect(box, base);
+            p.drawText(box, Qt::AlignCenter, text);
+            p.setRenderHint(QPainter::Antialiasing);
+        }
         if (hover[v] && std::isfinite(value)) {
             p.setPen(QPen(base, 2));
             p.setBrush(line);
@@ -600,6 +734,8 @@ void PlotWidget::paintEvent(QPaintEvent *)
     }
 
     drawResets(p, area.adjusted(0, headerH, 0, 0));
+    if (m_markers)
+        drawMarkers(p, area.adjusted(0, headerH, 0, 0));
 
     if (hoverTime) {
         const double t = *hoverTime, x = toX(t);
@@ -634,13 +770,19 @@ void PlotWidget::wheelEvent(QWheelEvent *e)
 
 void PlotWidget::mousePressEvent(QMouseEvent *e)
 {
-    if (e->button() == Qt::LeftButton && recorded())
+    if (e->button() != Qt::LeftButton || !recorded())
+        return;
+    m_dragMarker = markerNear(e->position().x());
+    if (m_dragMarker < 0)
         m_dragX = e->position().x();
 }
 
 void PlotWidget::mouseMoveEvent(QMouseEvent *e)
 {
     const double x = e->position().x();
+    if (m_dragMarker >= 0 && m_markers)
+        (m_dragMarker ? m_markers->second : m_markers->first) = timeAt(x);
+    setCursor(m_dragMarker >= 0 || (!m_dragX && markerNear(x) >= 0) ? Qt::SplitHCursor : Qt::ArrowCursor);
     if (m_dragX && (paused() || std::abs(x - *m_dragX) > 4)) {
         setPaused(true); // dragging a live plot freezes it first
         moveView(*m_viewEnd - (x - *m_dragX) / plotArea().width() * m_span);
@@ -650,7 +792,11 @@ void PlotWidget::mouseMoveEvent(QMouseEvent *e)
     update();
 }
 
-void PlotWidget::mouseReleaseEvent(QMouseEvent *) { m_dragX.reset(); }
+void PlotWidget::mouseReleaseEvent(QMouseEvent *)
+{
+    m_dragX.reset();
+    m_dragMarker = -1;
+}
 
 void PlotWidget::leaveEvent(QEvent *)
 {
@@ -667,21 +813,36 @@ void PlotWidget::contextMenuEvent(QContextMenuEvent *e)
     const size_t index = onLane ? size_t(lane) : 0;
     QMenu menu(this);
     menu.setToolTipsVisible(true);
-    const QAction *remove = nullptr, *change = nullptr;
+    const QAction *remove = nullptr, *change = nullptr, *trigger = nullptr, *markA = nullptr, *markB = nullptr;
+    const double time = timeAt(e->pos().x());
     if (onLane) {
         const QString name = QString::fromStdString(lanes[index].variable().name).replace(QLatin1Char('&'), QStringLiteral("&&"));
         remove = menu.addAction(tr("Stop plotting %1").arg(name));
+        trigger = menu.addAction(tr("Trigger on it…"));
         change = lanes[index].variable().type == probe::Type::F64 ? menu.addAction(tr("Change the expression…")) : nullptr;
         menu.addSeparator();
+    }
+    if (recorded()) {
+        markA = menu.addAction(tr("Put marker A here"));
+        markB = menu.addAction(tr("Put marker B here"));
     }
     menu.addActions(actions());
     if (menu.isEmpty())
         return;
     const QAction *chosen = menu.exec(e->globalPos());
+    if (chosen && (chosen == markA || chosen == markB)) {
+        setPaused(true);
+        auto both = m_markers.value_or(std::pair(time, time));
+        (chosen == markA ? both.first : both.second) = time;
+        setMarkers(both);
+        return;
+    }
     if (!chosen || index >= lanesOf(m_histories).size())
         return;
     if (chosen == remove)
         emit removeRequested(index);
     else if (chosen == change)
         emit changeRequested(index);
+    else if (chosen == trigger)
+        emit triggerRequested(index);
 }

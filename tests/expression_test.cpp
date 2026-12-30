@@ -161,7 +161,7 @@ int main(int argc, char **argv)
 
     std::puts("-- the plot starts over");
     {
-        auto *clear = w.plot()->actions().value(0);
+        auto *clear = w.plot()->actions().last();
         CHECK(clear && clear->isEnabled());
         const double last = w.history().time(w.history().end() - 1);
         const auto plotted = names();
@@ -173,6 +173,67 @@ int main(int argc, char **argv)
         CHECK(w.history().time(w.history().begin()) > last && names() == plotted);
         QTest::qWait(1500);
         CHECK(w.sampleRate() > 1000 && w.sampleRate() < 100000);
+    }
+
+    std::puts("-- markers and statistics");
+    {
+        auto *plot = w.plot();
+        const auto action = [&](const char *text) { for (auto *a : plot->actions()) if (a->text() == text) return a; return static_cast<QAction *>(nullptr); };
+        const auto sine = size_t(names().indexOf("g_sine"));
+        CHECK(sine < 8);
+        plot->setSpan(0.5);
+        action("Statistics")->setChecked(true);
+        action("Measure with two markers")->trigger();
+        CHECK(plot->paused() && plot->markers() && plot->laneNote(sine).contains("min -") && plot->laneNote(sine).contains("RMS 0."));
+        std::printf("      %s\n      %s\n", qPrintable(plot->laneNote(sine)), qPrintable(plot->markerNote()));
+        // The first one, dragged to the left.
+        const auto before = *plot->markers();
+        const auto x = [&](double t) { // the inverse of what the plot does, found by trying
+            const double left = QFontMetricsF(plot->font()).horizontalAdvance("-4294967295") + 12;
+            return left + (t - plot->viewEnd() + plot->span()) / plot->span() * (plot->width() - 14 - left);
+        };
+        const QPoint at(qRound(x(before.first)), plot->height() / 2);
+        QTest::mousePress(plot, Qt::LeftButton, {}, at);
+        QTest::mouseMove(plot, at - QPoint(60, 0));
+        QTest::mouseRelease(plot, Qt::LeftButton, {}, at - QPoint(60, 0));
+        CHECK(plot->markers()->first < before.first - 0.01 && plot->markers()->second == before.second);
+        QTest::mouseMove(plot, at + QPoint(30, 0));
+        CHECK(w.grab().save(shots + "/markers.png"));
+        action("Measure with two markers")->trigger();
+        CHECK(!plot->markers());
+
+        std::puts("-- trigger");
+        Trigger::Setup setup;
+        setup.variable = w.history().variables()[sine];
+        setup.level = 0.25;
+        plot->setSpan(0.2);
+        w.setTrigger(setup);
+        CHECK(!plot->paused());
+        WAIT(plot->paused());
+        const double middle = plot->viewEnd() - plot->span() / 2;
+        const auto near = [&](double t) { return valueAt(w.history(), size_t(names().indexOf("g_sine")), t); };
+        std::printf("      %.3f before, %.3f at it, %.3f after\n", near(middle - 0.002), near(middle), near(middle + 0.002));
+        CHECK(near(middle - 0.002) < 0.25 && near(middle) >= 0.25 && near(middle) < 0.35 && near(middle + 0.002) > 0.25);
+        CHECK(w.grab().save(shots + "/trigger.png"));
+        const double first = plot->viewEnd();
+        QTest::qWait(1500);
+        CHECK(plot->viewEnd() == first); // only once
+        plot->setPaused(false);
+        WAIT(plot->paused() && plot->viewEnd() > first);
+        setup.edge = Trigger::Edge::Falling;
+        setup.repeat = true;
+        w.setTrigger(setup);
+        WAIT(plot->paused());
+        const double one = plot->viewEnd();
+        CHECK(near(one - 0.1 - 0.002) > 0.25);
+        WAIT(plot->viewEnd() > one);
+        plot->showTime(plot->viewEnd() - 0.2); // looking around holds it
+        const double held = plot->viewEnd();
+        QTest::qWait(1500);
+        CHECK(plot->viewEnd() == held);
+        w.setTrigger({});
+        action("Statistics")->setChecked(false);
+        plot->setPaused(false);
     }
 
     std::puts("-- saved, and kept for the same program");

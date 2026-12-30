@@ -2,6 +2,7 @@
 #pragma once
 #include "app/event_log.h"
 #include "app/history.h"
+#include "app/measure.h"
 
 #include <QColor>
 #include <QWidget>
@@ -42,6 +43,19 @@ public:
     void setEvents(const EventLog *log);
     void showTime(double t); // pauses, with that in the middle
 
+    // Two times, in any order, to tell the difference between. They can be dragged.
+    void setMarkers(std::optional<std::pair<double, double>> times);
+    std::optional<std::pair<double, double>> markers() const { return m_markers; }
+    void placeMarkers(); // pauses, with both in view
+    // Of the part between the markers, or without them of all that is in view.
+    void setStatistics(bool on);
+    bool statisticsShown() const { return m_statistics; }
+    QString laneNote(size_t lane) const; // what these two show about it, if anything
+    QString markerNote() const;
+
+    // Shown as a line in the lane of its variable. `at` is where it struck last.
+    void setTrigger(std::optional<Trigger::Setup> trigger, std::optional<double> at = {});
+
     // Times at which the target was reset, in order.
     void setResets(std::vector<double> times);
     void setEmptyText(const QString &text); // shown while there are no samples. Empty: how to get some
@@ -56,6 +70,8 @@ signals:
     void removeRequested(size_t lane);
     void changeRequested(size_t lane); // for an expression
     // The context menu also has the widget's own actions().
+    void triggerRequested(size_t lane);
+    void markersChanged(bool any);
     void viewMoved(); // by the user, not by new samples
 
 protected:
@@ -69,6 +85,10 @@ protected:
 
 private:
     void moveView(double end);
+    double timeAt(double x) const;
+    double headerHeight() const;
+    int markerNear(double x) const; // 0, 1, or -1
+    void drawMarkers(QPainter &p, const QRectF &area) const;
     QRectF plotArea() const;
     QRectF laneArea() const; // without the timeline
     bool hasTimeline() const { return m_events || (m_taskHistory && !m_taskHistory->variables().empty()); }
@@ -89,4 +109,9 @@ private:
     std::optional<double> m_viewEnd; // set while paused
     std::optional<double> m_cursorX, m_dragX;
     QString m_emptyText;
+    std::optional<std::pair<double, double>> m_markers;
+    int m_dragMarker = -1;
+    bool m_statistics = false;
+    std::optional<Trigger::Setup> m_trigger;
+    std::optional<double> m_triggeredAt;
 };

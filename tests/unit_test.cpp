@@ -1774,6 +1774,65 @@ private slots:
         QVERIFY(marked[7] == task);
     }
 
+    void measuring()
+    {
+        const Variable x{"x", 0, Type::F32};
+        History h(1024);
+        h.setVariables({x});
+        const double gap = std::nan("");
+        const auto add = [&](double t, std::initializer_list<double> all) {
+            std::vector<double> rows;
+            for (const double y : all)
+                rows.insert(rows.end(), {t++, y});
+            h.append({x}, rows);
+        };
+        add(0, {3, -4, gap, 5, 100});
+        auto s = statistics(h, 0, 0, 3);
+        QVERIFY(s.samples == 3 && s.least == -4 && s.most == 5);
+        QVERIFY(std::abs(s.mean - 4. / 3) < 1e-12 && std::abs(s.rms - std::sqrt(50. / 3)) < 1e-12);
+        QCOMPARE(statistics(h, 0, 1.5, 2.5).samples, uint64_t(0));
+        QCOMPARE(statistics(h, 0, 5, 9).samples, uint64_t(0));
+        QVERIFY(valueAt(h, 0, 1) == -4 && valueAt(h, 0, 3.9) == 5 && valueAt(h, 0, 99) == 100);
+        QVERIFY(std::isnan(valueAt(h, 0, -1)) && std::isnan(valueAt(h, 0, 2.5)));
+
+        const auto run = [&](Trigger::Edge edge, bool repeat, std::initializer_list<double> all) {
+            h.clear();
+            add(0, {50}); // from before
+            Trigger t({x, edge, 10, repeat});
+            std::vector<double> found;
+            t.look(h, 0, 2);
+            for (const double y : all) {
+                add(h.time(h.end() - 1) + 1, {y});
+                if (const auto at = t.look(h, 0, 2))
+                    found.push_back(*at);
+            }
+            return found;
+        };
+        using E = Trigger::Edge;
+        using V = std::vector<double>;
+        QCOMPARE(run(E::Rising, false, {20, 5, 10, 11, 12, 5, 20, 20, 20}), V{3}); // to the level is enough
+        QCOMPARE(run(E::Falling, false, {20, 5, 10, 11, 12, 5, 20, 20, 20}), V{2});
+        QCOMPARE(run(E::Either, false, {5, 5, 11, 12, 5}), V{3});
+        QVERIFY(run(E::Rising, false, {5, gap, 20, 20, 20, 20}).empty()); // nobody knows when
+        QVERIFY(run(E::Rising, false, {5, 5, 20, 20}).empty()); // not enough after it yet
+        QVERIFY(run(E::Rising, false, {10, 11, 10, 12, 12, 12}).empty());
+        QCOMPARE(run(E::Rising, true, {5, 20, 5, 20, 5, 20, 5, 5, 5}), (V{2, 6})); // skips what comes while it waits
+        // Cleared, and armed again.
+        h.clear();
+        Trigger t({x, E::Rising, 10, false});
+        add(0, {5, 5, 5});
+        t.look(h, 0, 0);
+        h.clear();
+        add(0, {5, 20});
+        QCOMPARE(t.look(h, 0, 0).value_or(-1), 1.0);
+        add(2, {5, 20});
+        QVERIFY(!t.look(h, 0, 0) && !t.armed());
+        t.arm();
+        QVERIFY(!t.look(h, 0, 0));
+        add(4, {5, 20});
+        QCOMPARE(t.look(h, 0, 0).value_or(-1), 5.0);
+    }
+
     void historyWraps()
     {
         History h(8);

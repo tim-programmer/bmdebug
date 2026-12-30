@@ -1,4 +1,5 @@
 #pragma once
+#include "app/measure.h"
 #include "app/new_project_dialog.h"
 #include "app/packs.h"
 #include "app/register_panel.h"
@@ -97,6 +98,8 @@ public:
     bool openProject(const QString &path);
     void askNewProject();
     bool newProject(const NewProjectDialog::Setup &setup, QString *error = nullptr); // writes it and opens it
+    // Holds the plot when a plotted variable crosses a level. Without a setup it no longer does.
+    void setTrigger(const std::optional<Trigger::Setup> &setup);
     void clearPlot(); // forgets the samples so far, and goes on
     void setProjectPath(const QString &path); // what Save writes to
     const QString &projectPath() const { return m_projectPath; }
@@ -468,7 +471,11 @@ private:
     void saveSettings();
     QJsonObject projectOf(const QDir &folder, const QStringList &programs) const;
     double m_clearedAt = -1; // no marks of resets before that
-    QAction *m_clearPlot;
+    QAction *m_clearPlot, *m_markers, *m_statistics, *m_noTrigger;
+    void askTrigger(size_t lane);
+    void updateTrigger();
+    std::unique_ptr<Trigger> m_trigger;
+    bool m_triggering = false; // it is what moves the plot
     QStringList plottedNames() const;
     void showTitle();
     void askSaveProject(bool anew);
