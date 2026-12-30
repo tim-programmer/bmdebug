@@ -288,6 +288,8 @@ void programByServer(FlashServer &server, const std::vector<Sector *> &changed, 
                 progress.done += uint32_t(n);
                 check(progress);
             });
+    } catch (const ServerSilent &) {
+        throw;
     } catch (const std::exception &) {
         try { // or it would add what comes next to this
             server.finishFlash();
@@ -572,6 +574,8 @@ ProgramResult programTarget(Memory &memory, RunControl &core, std::span<const Fl
                 if (wrong == changed.end())
                     continue;
                 throw std::runtime_error("the GDB server took the program, but the flash at " + hex((*wrong)->address) + " does not hold it. Was it started with the name of the chip?");
+            } catch (const ServerSilent &) { // our routines would get in its way
+                throw;
             } catch (const std::exception &e) {
                 if (a.code.empty() || progress.cancel)
                     throw;

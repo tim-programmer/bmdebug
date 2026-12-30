@@ -55,6 +55,8 @@ still compares first, has only changed sectors written, keeps the rest of those 
 
 - SEGGER's server does not offer its flash that way, but programs whatever is written there. The app does that, which needs no chip to be
   chosen here, only the server's own `-device`. If the flash does not have the program after a reset, the app's own routines are tried.
+  The server takes everything at once and then says nothing while it programs, so the app waits for as long as that much could take: a
+  minute, and four more for each megabyte. The log says how long it was. Cancelling has to wait for it too.
 - If another server offers no flash, the app's own routines run through it, provided that a chip was chosen in the menu of **Program** before.
 - NXP LinkServer erases the *whole* chip by default when something is loaded at address 0. The app switches that off first.
 - Cancelling waits until the server has finished what it already has.

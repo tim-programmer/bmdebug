@@ -200,13 +200,21 @@ bool GdbRemote::isStop(const std::string &r)
     return true;
 }
 
+int GdbRemote::patience(int timeoutMs) const
+{
+    return m_putOff ? std::max(timeoutMs, patienceMs + int(m_putOff / 4)) : timeoutMs;
+}
+
 std::string GdbRemote::ask(Socket &s, const std::string &packet, int timeoutMs)
 {
+    timeoutMs = patience(timeoutMs);
     s.sendPacket(packet);
     for (;;) {
         const auto reply = s.receive(timeoutMs);
-        if (!reply)
-            throw std::runtime_error("the GDB server stopped answering");
+        if (!reply) {
+            s.stale++; // or a late answer would pass for that to the next request
+            throw ServerSilent("the GDB server did not answer for " + std::to_string((timeoutMs + 500) / 1000) + " s");
+        }
         if (isStop(*reply))
             continue;
         if (s.stale > 0) {
@@ -235,9 +243,12 @@ std::vector<std::string> GdbRemote::askAll(Socket &s, const std::vector<std::str
         }
         if (!out.empty())
             s.send(out);
-        const auto reply = s.receive(3000);
-        if (!reply)
-            throw std::runtime_error("the GDB server stopped answering");
+        const int timeoutMs = patience(3000);
+        const auto reply = s.receive(timeoutMs);
+        if (!reply) {
+            s.stale += int(sent - replies.size());
+            throw ServerSilent("the GDB server did not answer for " + std::to_string((timeoutMs + 500) / 1000) + " s");
+        }
         if (isStop(*reply))
             continue;
         if (s.stale > 0)
@@ -468,7 +479,7 @@ RunControl::Reason GdbRemote::reason(uint32_t *address)
 
 void GdbRemote::waitForStop(const char *what)
 {
-    const auto end = Clock::now() + std::chrono::seconds(3);
+    const auto end = Clock::now() + std::chrono::milliseconds(patience(3000));
     while (m_running) {
         if (Clock::now() > end)
             throw std::runtime_error(std::string("the core did not halt ") + what);
@@ -532,6 +543,10 @@ void GdbRemote::resume()
 void GdbRemote::reset(bool stop)
 {
     m_resets++;
+    struct Settled { // after this, there is nothing put off any more
+        size_t &bytes;
+        ~Settled() { bytes = 0; }
+    } settled{m_putOff};
     halt();
     // The server may only get hold of the core after a boot ROM, when the program already runs. Or it
     // stops in there, with the chip not set up yet. A breakpoint on the program helps with both.
@@ -764,6 +779,7 @@ void GdbRemote::writeFlash(uint32_t address, std::span<const uint8_t> data, cons
     while (m_segger && !data.empty()) {
         const size_t n = std::min(data.size(), (m_packetSize - 32) / 2 & ~size_t(255));
         expectOk(ask(*m_control, text("M%x,%zx:", address, n) + rsp::hex(data.first(n)), kFlashTimeoutMs), text("write the flash at 0x%08x", address));
+        m_putOff += n;
         address += uint32_t(n);
         data = data.subspan(n);
         written(n);
@@ -787,8 +803,16 @@ void GdbRemote::writeFlash(uint32_t address, std::span<const uint8_t> data, cons
 
 void GdbRemote::finishFlash()
 {
-    if (m_segger)
+    if (m_segger) {
+        if (!m_putOff)
+            return;
+        // It gets to work at the next request, if not at the reset.
+        log(text("The GDB server has it all, and may only be programming now. Waiting up to %d s for that", (patience(0) + 500) / 1000));
+        const auto start = Clock::now();
+        ask(*m_control, text("m%x,4", CPUID));
+        log(text("It answered after %.1f s", std::chrono::duration<double>(Clock::now() - start).count()));
         return;
+    }
     const std::string reply = ask(*m_control, "vFlashDone", kFlashTimeoutMs);
     // NXP's does this at every time but the first.
     expectOk(reply, std::string("program the flash") + (reply == "E22" ? ". Restarting the server may help" : ""));

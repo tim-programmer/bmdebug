@@ -23,6 +23,7 @@ struct FakeGdbServer {
     // As SEGGER's with -nohalt: takes the core for halted while it runs. Does "monitor halt" help?
     std::atomic<bool> loose = false;
     bool segger = false;     // has no map, but programs what is written to flash, at the next reset
+    int busyMs = 0;          // for this long it answers nothing, while it programs that at the next request instead
     bool plainReset = false; // only knows "reset", and says OK to "reset halt" too
     uint32_t pc = 0, resetTo = 0; // the latter: where a reset takes it
     bool halts = true, resets = true; // the latter: a reset stops it
@@ -35,6 +36,7 @@ struct FakeGdbServer {
     std::atomic<int> erased = 0, written = 0, done = 0; // bytes, bytes, and how often
     std::atomic<bool> running = false;
     std::vector<std::string> commands, complaints;
+    std::atomic<size_t> commandsBefore = 0; // it got busy
 
     ~FakeGdbServer() { stop(); }
     uint16_t start()
@@ -64,6 +66,13 @@ private:
     {
         namespace rsp = probe::rsp;
         unsigned a = 0, n = 0;
+        if (busyMs && !m_waiting.empty() && p[0] != 'M') {
+            commandsBefore = commands.size();
+            for (int i = 0; i < busyMs / 10 && !m_stop; i++)
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            for (const auto &[address, value] : std::exchange(m_waiting, {}))
+                flash[address] = value;
+        }
         if (p.starts_with("qSupported"))
             return [&] { char s[100]; std::snprintf(s, sizeof s, "PacketSize=%zx;QStartNoAckMode+%s", packetSize, segger ? ";qXfer:memory-map:read-" : ""); return std::string(s); }();
         if (p == "QStartNoAckMode")

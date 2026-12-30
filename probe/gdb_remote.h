@@ -33,6 +33,9 @@ public:
     void writeFlash(uint32_t address, std::span<const uint8_t> data, const std::function<void(size_t)> &written) override;
     void finishFlash() override;
     bool takesPlainWrites() const override { return m_segger; }
+    // Such a server says at once that it has written, and does it at a later request. How long that may
+    // take: so much, and a millisecond more for every 4 bytes. That is far slower than usual.
+    static inline int patienceMs = 60'000;
 
     State state() override;
     Reason reason(uint32_t *address) override;
@@ -79,6 +82,8 @@ private:
     size_t m_packetSize = 400;
     bool m_live = false, m_running = false;
     bool m_segger = false;
+    size_t m_putOff = 0; // bytes written to flash, that it may not have programmed yet
+    int patience(int timeoutMs) const;
     bool m_told = false; // the server said that the core stopped, which has not been checked
     std::string m_stop;
     std::optional<Reason> m_asked; // what we did that makes the next stop expected

@@ -4,6 +4,7 @@
 #include "probe/memory.h"
 #include "probe/run_control.h"
 
+#include <stdexcept>
 #include <atomic>
 #include <cstdint>
 #include <functional>
@@ -53,6 +54,11 @@ struct ProgramResult {
     uint32_t sectors = 0, written = 0; // sectors that it is in, and those that had to change
 };
 
+// It did not answer in all the time that it could need. It may still be at work, so leave the chip alone.
+struct ServerSilent : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
+
 // A GDB server that programs flash itself.
 class FlashServer {
 public:
@@ -66,7 +72,7 @@ public:
     virtual void writeFlash(uint32_t address, std::span<const uint8_t> data, const std::function<void(size_t)> &written) = 0;
     virtual void finishFlash() = 0;
     // Does not say where its flash is, but programs what is simply written there, as SEGGER's does.
-    // The three above do that then. A reset makes it finish.
+    // The three above do that then. A reset makes it finish, if it has not by then.
     virtual bool takesPlainWrites() const { return false; }
 };
 

@@ -1377,12 +1377,13 @@ private slots:
             code[i] = uint8_t(i * 7 + i / 256);
         std::fill_n(code.begin() + 0x1000, 0x1000, 0xFF); // a whole empty sector
         image.segments = {{0xE400, code}, {0x20000100, Bytes(300, 0x42)}};
+        std::vector<FlashAlgorithm> own; // for when the server cannot do it
         const auto run = [&](FakeGdbServer &server, ProgramProgress &progress) -> std::string {
             const uint16_t port = server.start();
             std::string error;
             try {
                 GdbRemote remote("localhost", port);
-                const auto result = programTarget(remote, remote, {}, image, AfterProgram::Run, progress);
+                const auto result = programTarget(remote, remote, own, image, AfterProgram::Run, progress);
                 error = QStringLiteral("%1 of %2").arg(result.written).arg(result.sectors).toStdString();
             } catch (const std::exception &e) {
                 error = e.what();
@@ -1446,6 +1447,33 @@ private slots:
             again.flash = wanted;
             QCOMPARE(run(again, progress), "0 of 5");
             QCOMPARE(again.written.load(), 0);
+        }
+        {
+            FlashAlgorithm &a = own.emplace_back();
+            a.name = "nothing";
+            a.size = 0x20000;
+            a.code = Bytes(16);
+            a.ramStart = 0x20000000;
+            a.ramSize = 0x8000;
+            a.pageSize = 256;
+            a.sectors = {{0, 0x1000}};
+            FakeGdbServer slow; // takes it all, and then says nothing for longer than most requests may take
+            slow.segger = true;
+            slow.busyMs = 5000;
+            Bytes wanted = slow.flash;
+            std::copy(code.begin(), code.end(), wanted.begin() + 0xE400);
+            ProgramProgress progress;
+            const auto done = run(slow, progress);
+            QVERIFY2(done == "5 of 5" && slow.flash == wanted, done.c_str());
+            FakeGdbServer stuck; // and longer than that much could take
+            stuck.segger = true;
+            stuck.busyMs = 60'000;
+            const int patience = std::exchange(GdbRemote::patienceMs, 0);
+            const auto text = run(stuck, progress);
+            GdbRemote::patienceMs = patience;
+            QVERIFY2(text.find("did not answer for 5 s") != std::string::npos, text.c_str());
+            QCOMPARE(stuck.commands.size(), stuck.commandsBefore.load()); // no reset, nor our own routines
+            own.clear();
         }
         QVERIFY(fails([](auto &s) { s.segger = s.refusing = true; }).contains("could not write the flash at 0x0000e000 (E01)"));
         QVERIFY(fails([](auto &s) { s.segger = s.lying = true; }).contains("does not hold it"));
