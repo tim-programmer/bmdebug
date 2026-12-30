@@ -128,4 +128,186 @@ void Watcher::finish(Memory &memory)
     }
 }
 
+Refresher::Refresher() : m_queue([this] {
+    std::vector<Memory::Errands *> all;
+    for (auto &w : m_rounds)
+        all.push_back(&w);
+    return all;
+}()) { }
+
+void Refresher::forget()
+{
+    for (auto *w : m_begun)
+        w->clear();
+    m_begun.clear();
+}
+
+void Refresher::set(std::vector<uint32_t> words, double perSecond)
+{
+    std::sort(words.begin(), words.end());
+    words.erase(std::unique(words.begin(), words.end()), words.end());
+    const std::lock_guard lock(m_mutex);
+    if (words == m_words && perSecond == m_rate)
+        return;
+    if (words != m_words) {
+        m_words = std::move(words);
+        forget();
+    }
+    m_rate = perSecond;
+    m_wanted = !m_words.empty();
+    m_due = Clock::now();
+}
+
+void Refresher::again()
+{
+    const std::lock_guard lock(m_mutex);
+    forget(); // that round may have begun before
+    m_wanted = !m_words.empty();
+    m_due = Clock::now();
+}
+
+void Refresher::clear()
+{
+    again();
+    const std::lock_guard lock(m_mutex);
+    m_values.clear();
+    m_update.reset();
+}
+
+// Takes in a round that is complete, and begins the next one if it is time for that.
+void Refresher::turn()
+{
+    while (!m_begun.empty()) {
+        auto s = m_begun.front()->take();
+        if (!s)
+            break;
+        m_begun.pop_front();
+        if (!m_update)
+            m_update.emplace();
+        std::map<uint32_t, uint32_t> now;
+        for (const uint32_t a : m_words) {
+            uint8_t b[4];
+            if (s->read(a, 4, b) != Snapshot::Result::Ok)
+                continue;
+            const uint32_t v = uint32_t(b[0] | b[1] << 8 | b[2] << 16) | uint32_t(b[3]) << 24;
+            now.emplace_hint(now.end(), a, v);
+            if (const auto old = m_values.find(a); old != m_values.end() && old->second != v)
+                m_update->changed.push_back(a);
+        }
+        m_values = std::move(now);
+        auto &changed = m_update->changed;
+        std::sort(changed.begin(), changed.end());
+        changed.erase(std::unique(changed.begin(), changed.end()), changed.end());
+        m_update->latest = std::move(*s);
+        m_update->rounds++;
+        m_update->bytes += 4 * m_words.size();
+    }
+    const auto now = Clock::now();
+    if (m_words.empty() || !ready() || (m_rate == kOnce ? !m_wanted : now < m_due))
+        return;
+    m_wanted = false;
+    if (m_rate != kOnce) { // rounds that took too long are not made up for
+        const auto period = std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(1 / m_rate));
+        m_due = std::max(m_due + period, now - period);
+    }
+    for (auto &w : m_rounds)
+        if (!w.busy()) {
+            w.request(m_words);
+            m_begun.push_back(&w);
+            return;
+        }
+}
+
+void Refresher::done(std::span<const uint32_t> values)
+{
+    const std::lock_guard lock(m_mutex);
+    m_queue.done(values);
+}
+
+void Refresher::failed()
+{
+    const std::lock_guard lock(m_mutex);
+    m_queue.failed();
+}
+
+void Refresher::dropped()
+{
+    const std::lock_guard lock(m_mutex);
+    m_queue.dropped();
+}
+
+std::optional<Refresher::Update> Refresher::take()
+{
+    const std::lock_guard lock(m_mutex);
+    return std::exchange(m_update, std::nullopt);
+}
+
+std::vector<uint32_t> Refresher::next(size_t limit) { return next(limit, limit); }
+
+std::vector<uint32_t> Refresher::next(size_t limit, size_t most)
+{
+    const std::lock_guard lock(m_mutex);
+    turn();
+    return m_queue.next(m_rate >= kFast ? most : limit);
+}
+
+void Refresher::finish(Memory &memory)
+{
+    {
+        const std::lock_guard lock(m_mutex);
+        m_queue.dropped();
+        turn();
+    }
+    for (auto &w : m_rounds) // not under the lock, as this takes its time
+        w.finish(memory);
+    const std::lock_guard lock(m_mutex);
+    turn();
+}
+
+double Refresher::wait() const
+{
+    const std::lock_guard lock(m_mutex);
+    if (m_words.empty() || (m_rate == kOnce && !m_wanted && m_begun.empty()))
+        return 1e9;
+    return m_rate == kOnce || !m_begun.empty() ? 0 : std::max(0.0, std::chrono::duration<double>(m_due - Clock::now()).count());
+}
+
+std::vector<uint32_t> ErrandQueue::next(size_t limit, size_t most)
+{
+    for (size_t i = 0; i < m_all.size(); i++) {
+        const size_t at = i == 0 ? 0 : 1 + (m_last + i - 1) % (m_all.size() - 1);
+        auto words = m_all[at]->next(limit, most);
+        if (words.empty())
+            continue;
+        if (at)
+            m_last = at;
+        m_flying.push_back(m_all[at]);
+        return words;
+    }
+    return {};
+}
+
+void ErrandQueue::done(std::span<const uint32_t> values)
+{
+    if (m_flying.empty())
+        return;
+    m_flying.front()->done(values);
+    m_flying.pop_front();
+}
+
+void ErrandQueue::failed()
+{
+    auto *first = m_flying.empty() ? nullptr : m_flying.front();
+    m_flying.clear();
+    for (auto *e : m_all)
+        e == first ? e->failed() : e->dropped();
+}
+
+void ErrandQueue::dropped()
+{
+    m_flying.clear();
+    for (auto *e : m_all)
+        e->dropped();
+}
+
 } // namespace probe

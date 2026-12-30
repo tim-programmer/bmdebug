@@ -266,8 +266,6 @@ MainWindow::MainWindow()
         }
         loadRegisters(); // the chip may have changed meanwhile
     });
-    m_memory = new MemoryPanel;
-    m_memory->resolve = [this](const QString &text) { return addressOf(text); };
     m_disassembly = new DisassemblyPanel(m_debugger->gdb());
     m_cpu = new CpuPanel(m_debugger->gdb());
     const auto addPanel = [&](const QString &title, const char *name, QWidget *widget, Qt::DockWidgetArea area) {
@@ -278,7 +276,24 @@ MainWindow::MainWindow()
         d->hide();
         return d;
     };
-    m_memoryDock = addPanel(tr("Memory"), "memory", m_memory, Qt::BottomDockWidgetArea);
+    for (size_t i = 0; i < kMemories; i++) {
+        auto *m = m_memories[i] = new MemoryPanel;
+        m->resolve = [this](const QString &text) { return addressOf(text); };
+        const QString number = QString::number(i + 1);
+        m_memoryDocks[i] = addPanel(i ? tr("Memory %1").arg(number) : tr("Memory"), i ? qPrintable(QStringLiteral("memory") + number) : "memory", m, Qt::BottomDockWidgetArea);
+        const QString key = QStringLiteral("memoryRate") + number;
+        m->setRate(QSettings().value(key, 5).toDouble());
+        connect(m, &MemoryPanel::rateChanged, this, [m, key] {
+            if (m->updating())
+                QSettings().setValue(key, m->rate());
+        });
+        connect(m, &MemoryPanel::againRequested, this, [this, i] { m_sampler.refresher(i).again(); });
+    }
+    connect(qApp, &QApplication::focusChanged, this, [this](const QWidget *, const QWidget *now) {
+        for (size_t i = 0; now && i < kMemories; i++)
+            if (m_memories[i]->isAncestorOf(now))
+                m_memoryUsed = i;
+    });
     m_disassemblyDock = addPanel(tr("Disassembly"), "disassembly", m_disassembly, Qt::RightDockWidgetArea);
     m_cpuDock = addPanel(tr("CPU registers"), "cpu", m_cpu, Qt::RightDockWidgetArea);
     m_profilePanel = new ProfilePanel;
@@ -325,8 +340,10 @@ MainWindow::MainWindow()
     m_terminalDock = addPanel(tr("Terminal"), "terminal", m_terminal, Qt::BottomDockWidgetArea);
     connect(m_terminal, &TerminalPanel::entered, this, &MainWindow::sendRtt);
     const auto say = [this](const QString &text) { statusBar()->showMessage(text, 8000); };
-    connect(m_memory->view(), &MemoryView::edited, this, &MainWindow::writeValue);
-    connect(m_memory->view(), &MemoryView::message, this, say);
+    for (const auto *m : m_memories) {
+        connect(m->view(), &MemoryView::edited, this, &MainWindow::writeValue);
+        connect(m->view(), &MemoryView::message, this, say);
+    }
     connect(m_disassembly, &DisassemblyPanel::message, this, say);
     connect(m_disassembly, &DisassemblyPanel::breakpointToggled, this, [this](uint32_t address) {
         for (const auto &b : m_debugger->gdb().breakpoints())
@@ -544,12 +561,12 @@ MainWindow::MainWindow()
     machine->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     machine->setPopupMode(QToolButton::InstantPopup);
     auto *machineMenu = new QMenu(machine);
-    for (auto *d : {m_registersDock, m_cpuDock, m_memoryDock, m_disassemblyDock})
+    for (auto *d : {m_registersDock, m_cpuDock, m_disassemblyDock, m_memoryDocks[0], m_memoryDocks[1], m_memoryDocks[2], m_memoryDocks[3]})
         machineMenu->addAction(d->toggleViewAction());
     m_cpuDock->toggleViewAction()->setShortcut(Qt::ALT | Qt::Key_1);
-    m_memoryDock->toggleViewAction()->setShortcut(Qt::ALT | Qt::Key_2);
+    m_memoryDocks[0]->toggleViewAction()->setShortcut(Qt::ALT | Qt::Key_2);
     m_disassemblyDock->toggleViewAction()->setShortcut(Qt::ALT | Qt::Key_3);
-    for (auto *d : {m_cpuDock, m_memoryDock, m_disassemblyDock})
+    for (auto *d : {m_cpuDock, m_memoryDocks[0], m_disassemblyDock})
         addAction(d->toggleViewAction()); // for the shortcuts
     for (auto *d : {m_cpuDock, m_disassemblyDock}) // these come from GDB
         connect(d->toggleViewAction(), &QAction::toggled, this, &MainWindow::updateGdb, Qt::QueuedConnection);
@@ -1200,7 +1217,7 @@ void MainWindow::updateTraffic(const probe::LiveSampler::Status &status)
     wanted[T::Values] = m_variables->isVisible() || m_watch->isVisible();
     wanted[T::Tasks] = m_rtos && m_tasks->isVisible();
     wanted[T::Registers] = m_registers->isVisible();
-    wanted[T::Memory] = m_memory->isVisible();
+    wanted[T::Memory] = std::any_of(m_memories.begin(), m_memories.end(), [](const auto *m) { return m->isVisible(); });
     wanted[T::Terminal] = !m_terminalDock->isHidden();
     wanted[T::Other] = true;
     m_traffic->show(rates, wanted, samples);
@@ -1447,6 +1464,28 @@ void MainWindow::saveDisplay()
     }
 }
 
+void MainWindow::updateMemory(bool live)
+{
+    for (size_t i = 0; i < kMemories; i++) {
+        auto *m = m_memories[i];
+        auto &refresher = m_sampler.refresher(i);
+        m->view()->setLive(live);
+        std::vector<uint32_t> words;
+        if (live)
+            m->view()->addWords(words); // none if it is hidden
+        const bool any = !words.empty();
+        if (const auto update = refresher.take(); update && any) {
+            m->show(*update);
+            m_read[TrafficPanel::Memory] += update->bytes;
+            words.clear();
+            m->view()->addWords(words); // it may know more now
+        }
+        if (!any)
+            m->idle();
+        refresher.set(std::move(words), m->rate());
+    }
+}
+
 // Reads what is in view a few times a second.
 void MainWindow::updateValues(const probe::LiveSampler::Status &status)
 {
@@ -1462,7 +1501,7 @@ void MainWindow::updateValues(const probe::LiveSampler::Status &status)
     m_registers->setLive(live && reads(TrafficPanel::Registers));
     if (live)
         m_registers->model()->setRecorded(status.recorded);
-    m_memory->view()->setLive(live && reads(TrafficPanel::Memory));
+    updateMemory(live && reads(TrafficPanel::Memory));
     if (!live) {
         m_fault.clear();
         m_smallReads.clear();
@@ -1480,7 +1519,6 @@ void MainWindow::updateValues(const probe::LiveSampler::Status &status)
         for (auto *panel : {m_variables, m_watch})
             panel->showValues(*snapshot);
         m_registers->showValues(*snapshot);
-        m_memory->view()->showValues(*snapshot);
         checkRtt(*snapshot);
         const auto faults = probe::readFaults(*snapshot);
         m_fault = faults && probe::inFaultHandler(*faults) ? QString::fromStdString(probe::describeFault(*faults)) : QString();
@@ -1524,7 +1562,6 @@ void MainWindow::updateValues(const probe::LiveSampler::Status &status)
             panel->addWords(words);
     });
     add(TrafficPanel::Registers, [&] { m_registers->addWords(words); });
-    add(TrafficPanel::Memory, [&] { m_memory->view()->addWords(words); });
     add(TrafficPanel::Terminal, [&] { addRttWords(words); });
     add(TrafficPanel::Other, [&] {
         probe::addFaultWords(words);
@@ -1783,9 +1820,10 @@ uint32_t MainWindow::addressOf(const QString &expression) const
 
 void MainWindow::showMemory(const QString &expression)
 {
-    m_memoryDock->show();
-    m_memoryDock->raise();
-    m_memory->open(expression);
+    const size_t i = m_memoryDocks[m_memoryUsed]->isHidden() ? 0 : m_memoryUsed;
+    m_memoryDocks[i]->show();
+    m_memoryDocks[i]->raise();
+    m_memories[i]->open(expression);
 }
 
 void MainWindow::writeValue(const probe::Edit &edit)
@@ -1794,6 +1832,8 @@ void MainWindow::writeValue(const probe::Edit &edit)
         return;
     try {
         m_requests.push_back(m_sampler.post([edit](probe::Memory &m, probe::RunControl &) { probe::write(m, edit); }));
+        for (size_t i = 0; i < kMemories; i++) // after that, or they would still get the old value
+            m_requests.push_back(m_sampler.post([this, i](probe::Memory &, probe::RunControl &) { m_sampler.refresher(i).again(); }));
     } catch (const std::exception &e) {
         statusBar()->showMessage(QString::fromLocal8Bit(e.what()), 8000);
     }
@@ -2533,8 +2573,9 @@ void MainWindow::busStuck()
     for (const uint32_t address : suspects)
         names << m_registers->model()->peripheralsAt(address);
     if (names.isEmpty())
-        if (const auto memory = m_memory->view()->untried(); !memory.empty())
-            m_stuckAt = tr("memory at 0x%1").arg(memory.front(), 8, 16, QLatin1Char('0'));
+        for (const auto *m : m_memories)
+            if (const auto memory = m->view()->untried(); !memory.empty())
+                m_stuckAt = tr("memory at 0x%1").arg(memory.front(), 8, 16, QLatin1Char('0'));
     names.removeDuplicates();
     const QString chip = group >= 0 ? m_capturing->chip : m_registersOf ? m_registersOf->name : QString();
     if (names.isEmpty() || chip.isEmpty())

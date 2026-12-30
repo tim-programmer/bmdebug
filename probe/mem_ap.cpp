@@ -527,7 +527,7 @@ void MemAp::repeat(std::span<const uint32_t> addrs,
             sent.emplace_back();
             if (++since < kEvery)
                 return false;
-            const auto words = errands->next(limit);
+            const auto words = errands->next(limit, std::max(limit, (m_dap.packetSize() - 4) / 5));
             if (words.empty())
                 return false;
             sent.back() = plan(words, 1, true);

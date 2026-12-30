@@ -201,8 +201,12 @@ starts what is in flash, so a program that was only in RAM has to be loaded agai
 All three are in the *Machine* menu in the toolbar.
 
 **Memory** (Alt+2) also works while the core runs, and only reads what is in view. Give it an address, a variable or
-something like `buffer + 16`, or choose *Show in memory* for a variable.
+something like `buffer + 16`, or choose *Show in memory* for a variable. There are up to four such windows, *Memory* to *Memory 4*.
 
+- What is in view is read **once**: when it comes into view, after you changed something, and with the button to read it now. The time of that is at the bottom.
+- Tick **Update** to read it over and over, from once a second to as fast as possible. Each window has its own rate. Below it is how often that
+  really happens, as a fast rate is more than many probes can do. The less is in view, the faster it goes. From 100 per second on, the plotted samples get slower and are less evenly spaced.
+- The window is drawn about 30 times a second. With a faster rate, a value is also bold if it changed in between and changed back.
 - Bytes, 16 or 32 bits, or floats, with text next to them. What just changed is bold.
 - Type at the cursor to change a value, and press Enter. Escape leaves it alone. Numbers are hexadecimal.
 - Dashes mean that there is no memory, or that it cannot be read.

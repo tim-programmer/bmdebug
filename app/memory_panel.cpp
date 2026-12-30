@@ -1,5 +1,6 @@
 #include "app/memory_panel.h"
 
+#include <QCheckBox>
 #include <QComboBox>
 #include <QFontDatabase>
 #include <QHBoxLayout>
@@ -7,7 +8,10 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QPainter>
+#include <QStyle>
+#include <QToolButton>
 #include <QScrollBar>
+#include <QTime>
 #include <QVBoxLayout>
 #include <algorithm>
 #include <bit>
@@ -133,16 +137,17 @@ std::vector<uint32_t> MemoryView::untried() const
     return words;
 }
 
-void MemoryView::showValues(const probe::Snapshot &snapshot)
+void MemoryView::showValues(const probe::Snapshot &snapshot, const std::vector<uint32_t> &changes)
 {
     if (!isVisible())
         return;
     if (m_words.size() > 100'000)
         m_words.clear();
-    std::vector<uint32_t> words;
-    addWords(words);
     bool update = false;
-    for (const uint32_t a : words) {
+    // Whatever it has of what is in view, even if that was asked for before the view changed.
+    const uint64_t end = std::min<uint64_t>(uint64_t(top()) + uint64_t(visibleRows()) * kRow, 0x100000000);
+    for (uint64_t at = top(); at < end; at += 4) {
+        const uint32_t a = uint32_t(at);
         uint8_t b[4];
         const auto result = snapshot.read(a, 4, b);
         if (result == probe::Snapshot::Result::Missing)
@@ -158,7 +163,7 @@ void MemoryView::showValues(const probe::Snapshot &snapshot)
         m_blocks.try_emplace(block, true);
         const uint32_t value = uint32_t(b[0] | b[1] << 8 | b[2] << 16) | uint32_t(b[3]) << 24;
         const auto [it, isNew] = m_words.try_emplace(a, Word{value, false});
-        const bool changed = !isNew && it->second.value != value;
+        const bool changed = (!isNew && it->second.value != value) || std::binary_search(changes.begin(), changes.end(), a);
         update = update || isNew || changed || it->second.changed;
         it->second = {value, changed};
     }
@@ -373,15 +378,92 @@ MemoryPanel::MemoryPanel(QWidget *parent) : QWidget(parent)
     connect(m_address, &QLineEdit::returnPressed, this, [this] { open(m_address->text()); });
     connect(m_format, &QComboBox::currentIndexChanged, this, [this](int i) { m_view->setFormat(MemoryView::Format(i)); });
     connect(m_view, &MemoryView::moved, this, &MemoryPanel::updateNote);
+    m_update = new QCheckBox(tr("Update"));
+    m_update->setToolTip(tr("Reads what is in view over and over. Without it, that is read once, when it comes into view"));
+    m_rate = new QComboBox;
+    for (const int n : {1, 5, 10, 100, 1000})
+        m_rate->addItem(tr("%L1 per second").arg(n), double(n));
+    m_rate->addItem(tr("As fast as possible"), probe::Refresher::kMost);
+    m_rate->setCurrentIndex(1);
+    m_rate->setEnabled(false);
+    m_rate->setToolTip(tr("How often to read it. A word is bold if it changed in any of the readings since it was last drawn, about 30 times a second"));
+    auto *again = new QToolButton;
+    again->setIcon(QIcon::fromTheme(QStringLiteral("view-refresh"), style()->standardIcon(QStyle::SP_BrowserReload)));
+    again->setToolTip(tr("Read now"));
+    m_status = new QLabel;
+    m_status->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    connect(m_update, &QCheckBox::toggled, this, [this](bool on) {
+        m_rate->setEnabled(on);
+        m_since.invalidate();
+        emit rateChanged();
+    });
+    connect(m_rate, &QComboBox::currentIndexChanged, this, [this] {
+        m_since.invalidate();
+        emit rateChanged();
+    });
+    connect(again, &QToolButton::clicked, this, &MemoryPanel::againRequested);
     auto *bar = new QHBoxLayout;
     bar->addWidget(m_address, 1);
     bar->addWidget(m_format);
+    auto *below = new QHBoxLayout; // so that several fit next to each other
+    below->addWidget(m_update);
+    below->addWidget(m_rate);
+    below->addWidget(again);
+    below->addWidget(m_status, 1);
+    m_rate->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    m_rate->setMinimumContentsLength(8);
+    m_status->setMinimumWidth(m_status->fontMetrics().horizontalAdvance(QStringLiteral("00:00:00")) + 2);
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(4, 4, 4, 4);
     layout->addLayout(bar);
     layout->addWidget(m_view, 1);
     layout->addWidget(m_note);
+    layout->addLayout(below);
     updateNote();
+}
+
+bool MemoryPanel::updating() const { return m_update->isChecked(); }
+void MemoryPanel::setUpdating(bool on) { m_update->setChecked(on); }
+double MemoryPanel::rate() const { return updating() ? m_rate->currentData().toDouble() : probe::Refresher::kOnce; }
+QString MemoryPanel::status() const { return m_status->toolTip(); }
+
+void MemoryPanel::setRate(double perSecond)
+{
+    if (const int i = m_rate->findData(perSecond); i >= 0)
+        m_rate->setCurrentIndex(i);
+}
+
+void MemoryPanel::show(const probe::Refresher::Update &update)
+{
+    m_view->showValues(update.latest, update.changed);
+    if (!updating()) {
+        const QString now = QTime::currentTime().toString(QStringLiteral("HH:mm:ss"));
+        m_status->setText(now);
+        m_status->setToolTip(tr("Read at %1").arg(now));
+        return;
+    }
+    if (!m_since.isValid()) { // that may be from before
+        m_since.start();
+        m_rounds = 0;
+        m_status->clear();
+        m_status->setToolTip({});
+        return;
+    }
+    m_rounds += update.rounds;
+    if (const double s = double(m_since.elapsed()) / 1000; s >= 1 && m_rounds > 1) {
+        const double n = double(m_rounds) / s;
+        m_status->setText(tr("%L1/s").arg(n, 0, 'f', n < 20 ? 1 : 0));
+        m_status->setToolTip(tr("%L1 readings per second").arg(n, 0, 'f', n < 20 ? 1 : 0));
+        m_rounds = 0;
+        m_since.start();
+    }
+}
+
+void MemoryPanel::idle()
+{
+    m_since.invalidate();
+    if (updating())
+        m_status->clear();
 }
 
 void MemoryPanel::updateNote()

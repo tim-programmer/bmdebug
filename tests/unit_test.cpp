@@ -651,6 +651,80 @@ private slots:
         QVERIFY(late->read(0x300, 4, out) == Result::Failed && late->read(0x400, 4, out) == Result::Ok && v[0] == 4);
     }
 
+    void refreshing()
+    {
+        using probe::Refresher;
+        uint32_t value = 0;
+        // Answers whatever is asked. Returns how many rounds of three words that made.
+        const auto run = [&](probe::Memory::Errands &e, int ms, uint32_t bad = 0) {
+            size_t words = 0;
+            QElapsedTimer t;
+            t.start();
+            while (t.elapsed() < ms) {
+                const auto next = e.next(16);
+                if (next.empty())
+                    continue;
+                if (std::find(next.begin(), next.end(), bad) != next.end()) {
+                    e.failed();
+                    continue;
+                }
+                e.done(std::vector<uint32_t>(next.size(), value++));
+                words += next.size();
+            }
+            return words / 3;
+        };
+        Refresher r;
+        QCOMPARE(run(r, 20), size_t(0));
+        QVERIFY(r.wait() > 1);
+        r.set({0x108, 0x100, 0x104}, Refresher::kOnce);
+        QCOMPARE(r.wait(), 0.0);
+        QCOMPARE(run(r, 20), size_t(1));
+        r.set({0x100, 0x104, 0x108}, Refresher::kOnce); // the same again
+        QCOMPARE(run(r, 20), size_t(0));
+        auto u = r.take();
+        QVERIFY(u && u->rounds == 1 && u->bytes == 12 && u->changed.empty() && !r.take());
+        r.again();
+        QCOMPARE(run(r, 20), size_t(1));
+        u = r.take();
+        QVERIFY(u && u->changed.size() == 3);
+        r.set({0x100, 0x104, 0x108}, 100);
+        const auto n = run(r, 300);
+        QVERIFY(n >= 20 && n <= 31);
+        u = r.take();
+        QVERIFY(u && u->rounds >= n - 1 && u->changed.size() == 3);
+        r.set({0x100, 0x104, 0x108}, Refresher::kMost);
+        QVERIFY(run(r, 100) > 500);
+        r.set({}, 100);
+        run(r, 5);
+        QCOMPARE(run(r, 20), size_t(0));
+
+        // Taking turns. One that fails does not spoil the others.
+        Refresher a, b;
+        probe::Watcher first;
+        probe::ErrandQueue all({&first, &a, &b});
+        a.set({0x200}, Refresher::kOnce);
+        b.set({0x300}, Refresher::kOnce);
+        first.request({0x100});
+        QCOMPARE(all.next(8), std::vector<uint32_t>{0x100});
+        const auto second = all.next(8), third = all.next(8);
+        QVERIFY(second.size() == 1 && third.size() == 1 && second != third && all.next(8).empty());
+        all.done(std::vector<uint32_t>{1});
+        all.failed();
+        QCOMPARE(all.next(8), third); // was lost with it
+        all.done(std::vector<uint32_t>{3});
+        QVERIFY(first.take() && all.next(8).empty());
+        uint8_t bytes[4];
+        const auto ua = a.take(), ub = b.take();
+        QVERIFY(ua && ub);
+        using Result = probe::Snapshot::Result;
+        QVERIFY(ua->latest.read(0x200, 4, bytes) == (second[0] == 0x200 ? Result::Failed : Result::Ok));
+        QVERIFY(ub->latest.read(0x300, 4, bytes) == (second[0] == 0x200 ? Result::Ok : Result::Failed));
+        a.set({0x200, 0x204}, Refresher::kMost);
+        b.set({0x300, 0x304}, Refresher::kMost);
+        run(all, 50);
+        QVERIFY(std::abs(double(a.take()->rounds) / double(b.take()->rounds) - 1) < 0.2);
+    }
+
     // Records f(t) with the timing the MCU-Link really has: 28 samples 83 us apart, then
     // one gap that is 14 us longer.
     static double record(History &h, const Variable &v, int count, double t, const std::function<double(double)> &f)

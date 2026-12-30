@@ -10,6 +10,7 @@
 #include <QDockWidget>
 #include <QLabel>
 #include <QLineEdit>
+#include <QToolButton>
 #include <QSettings>
 #include <QStatusBar>
 #include <QTemporaryDir>
@@ -74,11 +75,57 @@ int main(int argc, char **argv)
     view.setFormat(MemoryView::Format::Word);
     WAIT(!view.textAt(counter).isEmpty());
     const uint32_t first = view.textAt(counter).toUInt(nullptr, 16);
+    QTest::qWait(500);
+    CHECK(view.textAt(counter).toUInt(nullptr, 16) == first && w.memory()->status().startsWith("Read at ")); // only once
+    w.memory()->findChild<QToolButton *>()->click();
     WAIT(view.textAt(counter).toUInt(nullptr, 16) > first + 100);
+    const uint32_t second = view.textAt(counter).toUInt(nullptr, 16);
+    w.memory()->setUpdating(true);
+    WAIT(view.textAt(counter).toUInt(nullptr, 16) > second + 100);
+    w.memory()->setUpdating(false);
+    w.memory()->setUpdating(true);
     const double shown = rate();
     std::printf("      %.0f samples/s, %.0f with memory in view\n", alone, shown);
     CHECK(shown > 0.85 * alone);
     CHECK(w.status().core != RunControl::State::Halted && gdb.state() != Session::Halted);
+
+    std::puts("-- how often");
+    const auto often = [&](size_t i) { return w.memory(i)->status().section(' ', 0, 0).remove(',').toDouble(); };
+    for (const double wanted : {1.0, 5.0, 10.0, 100.0, 1000.0, Refresher::kMost}) {
+        w.memory()->setRate(wanted);
+        QTest::qWait(wanted < 5 ? 5500 : 2600);
+        std::printf("      %10.0f: %s, %zu bytes; %.0f samples/s\n", wanted, qPrintable(w.memory()->status()), [&] { std::vector<uint32_t> all; view.addWords(all); return 4 * all.size(); }(), w.sampleRate());
+        CHECK(wanted > 100 ? often(0) > 20 : std::abs(often(0) / wanted - 1) < (wanted < 100 ? 0.15 : 0.9));
+    }
+    w.setPlotted("g_counter", false); // nothing else to read
+    for (const double wanted : {100.0, 1000.0, Refresher::kMost}) {
+        w.memory()->setRate(wanted);
+        QTest::qWait(2600);
+        std::printf("      %10.0f: %s, without a plot\n", wanted, qPrintable(w.memory()->status()));
+    }
+    w.setPlotted("g_counter", true);
+    w.memory()->setRate(5);
+
+    std::puts("-- four of them");
+    for (size_t i = 1; i < 4; i++) {
+        auto *d = w.findChild<QDockWidget *>("memory" + QString::number(i + 1));
+        CHECK(d && d->isHidden());
+        d->show();
+        CHECK(w.memory(i)->open("g_counter") && !w.memory(i)->updating());
+        w.memory(i)->view()->setFormat(MemoryView::Format::Word);
+    }
+    w.memory(2)->setRate(10);
+    w.memory(2)->setUpdating(true);
+    QTest::qWait(700);
+    QString once = w.memory(1)->view()->textAt(counter);
+    QTest::qWait(2500);
+    CHECK(!once.isEmpty() && w.memory(1)->view()->textAt(counter) == once && w.memory(3)->status().startsWith("Read at "));
+    CHECK(std::abs(often(0) - 5) < 1 && std::abs(often(2) - 10) < 1.5);
+    CHECK(w.width() == 1600);
+    CHECK(w.grab().save(shots + "/memories.png"));
+    for (size_t i = 1; i < 4; i++)
+        w.findChild<QDockWidget *>("memory" + QString::number(i + 1))->hide();
+    w.memory()->setUpdating(false);
 
     std::puts("-- against what is really there, in every format");
     w.showMemory("0x20020000"); // the program itself

@@ -29,7 +29,7 @@ TrafficPanel::TrafficPanel(QWidget *parent) : QWidget(parent)
         {tr("Variable values"), tr("The numbers in Variables and Watch, for the rows in view")},
         {tr("Task table"), tr("The kernel's lists of tasks, while Tasks is open")},
         {tr("Peripheral registers"), tr("Those in view, while Peripherals is open")},
-        {tr("Memory"), tr("The part in view, while Memory is open")},
+        {tr("Memory"), tr("What the Memory windows show, as often as each is set to")},
         {tr("Terminal"), tr("Text through RTT, while Terminal is open. Nothing is sent either while this is off")},
         {tr("Script"), tr("What a script samples at the moment")},
         {tr("Status and times"), tr("The time of each sample, and whether the core was reset or is in a fault. Always on")}};

@@ -40,6 +40,8 @@ public:
         // outcome is known. Outcomes come in the same order. A word costs one transfer if it
         // follows on from the last one, and otherwise two; `limit` is for their sum.
         virtual std::vector<uint32_t> next(size_t limit) = 0;
+        // Those in a hurry can have up to `most` instead, at the cost of evenly spaced samples.
+        virtual std::vector<uint32_t> next(size_t limit, size_t /*most*/) { return next(limit); }
         virtual void done(std::span<const uint32_t> values) = 0;
         virtual void failed() = 0;  // one of the words cannot be read; later ones were not
         virtual void dropped() = 0; // whatever has no outcome yet was not read

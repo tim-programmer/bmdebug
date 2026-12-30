@@ -1,8 +1,10 @@
 // The target's memory as numbers and text, live and editable.
 #pragma once
 #include "probe/values.h"
+#include "probe/watcher.h"
 
 #include <QAbstractScrollArea>
+#include <QElapsedTimer>
 #include <QWidget>
 #include <functional>
 #include <map>
@@ -10,6 +12,7 @@
 #include <unordered_map>
 #include <vector>
 
+class QCheckBox;
 class QComboBox;
 class QLabel;
 class QLineEdit;
@@ -29,7 +32,7 @@ public:
 
     // Aligned words in view. A block is first tried with one word.
     void addWords(std::vector<uint32_t> &words) const;
-    void showValues(const probe::Snapshot &snapshot);
+    void showValues(const probe::Snapshot &snapshot, const std::vector<uint32_t> &changed = {}); // the latter: also since the last time
     // Reading registers can change them or hang the chip, so memory is all that is read here.
     static bool isMemory(uint32_t address) { return address < 0x40000000 || (address >= 0x60000000 && address < 0xA0000000); }
     std::vector<uint32_t> untried() const; // what of addWords() has not been read so far
@@ -89,11 +92,28 @@ public:
     std::function<uint32_t(const QString &)> resolve;
     bool open(const QString &expression);
 
+    // What is in view is read once, and only over and over if this is on.
+    bool updating() const;
+    void setUpdating(bool on);
+    double rate() const; // as for probe::Refresher
+    void setRate(double perSecond); // one of those on offer
+    void show(const probe::Refresher::Update &update);
+    void idle(); // nothing is being read
+    QString status() const;
+
+signals:
+    void rateChanged();
+    void againRequested();
+
 private:
     void updateNote();
 
     MemoryView *m_view;
     QLineEdit *m_address;
     QComboBox *m_format;
-    QLabel *m_note;
+    QLabel *m_note, *m_status;
+    QCheckBox *m_update;
+    QComboBox *m_rate;
+    QElapsedTimer m_since;
+    size_t m_rounds = 0;
 };

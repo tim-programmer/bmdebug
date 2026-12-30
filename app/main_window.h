@@ -141,7 +141,8 @@ public:
     VariablePanel *variables() const { return m_variables; }
     VariablePanel *watch() const { return m_watch; }
     RegisterPanel *registers() const { return m_registers; }
-    MemoryPanel *memory() const { return m_memory; }
+    static constexpr size_t kMemories = probe::LiveSampler::kRefreshers;
+    MemoryPanel *memory(size_t i = 0) const { return m_memories[i]; }
     DisassemblyPanel *disassembly() const { return m_disassembly; }
     CpuPanel *cpu() const { return m_cpu; }
     TerminalPanel *terminal() const { return m_terminal; }
@@ -417,10 +418,13 @@ private:
     double m_rttTime = 0;
     RegisterPanel *m_registers;
     uint32_t addressOf(const QString &expression) const; // throws if there is none
-    MemoryPanel *m_memory;
+    std::array<MemoryPanel *, kMemories> m_memories;
+    std::array<QDockWidget *, kMemories> m_memoryDocks;
+    size_t m_memoryUsed = 0; // the one that had the focus last
+    void updateMemory(bool live);
     DisassemblyPanel *m_disassembly;
     CpuPanel *m_cpu;
-    QDockWidget *m_memoryDock, *m_disassemblyDock, *m_cpuDock;
+    QDockWidget *m_disassemblyDock, *m_cpuDock;
     QDockWidget *m_registersDock;
     std::optional<Chip> m_registersOf; // whose are shown, or being read
     std::future<std::shared_ptr<const RegisterMap>> m_registersLoading;

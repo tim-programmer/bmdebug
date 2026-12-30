@@ -91,7 +91,7 @@ void LiveSampler::start(Config config)
         m_foundTooMany = false;
         m_queued = 0;
     }
-    m_watcher.clear();
+    clearErrands();
     m_thread = std::thread([this, c = std::move(config)] { run(c); });
 }
 
@@ -507,7 +507,7 @@ void LiveSampler::sample(Connection &connection)
                 lastRestart = time.host();
             if (!back || (errors > 3 && time.host() - lastRestart > 2))
                 throw;
-            m_watcher.clear();
+            clearErrands();
             time.interrupted = true;
             time.seen = -10;
         }
@@ -532,8 +532,12 @@ void LiveSampler::sampleUntilError(Connection &connection, TimeLine &time)
         {
             std::unique_lock lock(m_mutex);
             const auto due = [&] { return m_events != (events ? events->source : nullptr) || (events && events->error.empty()); };
+            double idle = 0.02;
+            if (!halted)
+                for (const auto &r : m_refreshers)
+                    idle = std::min(idle, r.wait());
             if (halted || !live || (m_variables->empty() && !m_stream && !source && !due()))
-                m_wake.wait_for(lock, std::chrono::milliseconds(20), [&] {
+                m_wake.wait_for(lock, std::chrono::duration<double>(idle), [&] {
                     return m_stop || !m_jobs.empty() || (!halted && live && (!m_variables->empty() || m_stream || due()));
                 });
             if (m_stop) {
@@ -612,7 +616,7 @@ void LiveSampler::sampleUntilError(Connection &connection, TimeLine &time)
                 m_status.pc = pc;
             }
             halted = true;
-            m_watcher.finish(mem);
+            finishErrands(mem);
             continue;
         }
         { // before anything that takes long, as the GDB server goes by this
@@ -680,7 +684,7 @@ void LiveSampler::sampleUntilError(Connection &connection, TimeLine &time)
         } else if (!vars->empty()) {
             standstill = sampleFast(mem, vars, time, time.host() - lastJob < 0.5);
         } else {
-            m_watcher.finish(mem);
+            finishErrands(mem);
         }
     }
 }
@@ -705,6 +709,20 @@ struct Words {
 };
 
 } // namespace
+
+void LiveSampler::finishErrands(Memory &mem)
+{
+    m_watcher.finish(mem);
+    for (auto &r : m_refreshers)
+        r.finish(mem);
+}
+
+void LiveSampler::clearErrands()
+{
+    m_watcher.clear();
+    for (auto &r : m_refreshers)
+        r.clear();
+}
 
 // Returns true if it ended because the cycle counter stood still.
 bool LiveSampler::sampleFast(Memory &mem, const VariableList &vars, TimeLine &time, bool prompt)
@@ -755,7 +773,7 @@ bool LiveSampler::sampleFast(Memory &mem, const VariableList &vars, TimeLine &ti
         // Without a cycle counter, go and look for a halt now and then.
         return !m_stop && m_variables == vars && !m_stream && (m_events != nullptr) == (m_status.events == Status::Events::Failed) && m_jobs.empty() && !standstill &&
                ((base && !prompt) || arrival - began < 0.1);
-    }, prompt, &m_watcher);
+    }, prompt, &m_errands);
     return standstill;
 }
 
@@ -842,7 +860,7 @@ void LiveSampler::sampleWithStream(Memory &mem, RunControl &core, const Variable
         constexpr size_t kEvery = 4;
         const size_t errand = polls ? std::max(2 * (base + words.addresses.size()), piece / 4) : 64;
         const size_t helpings = std::max<size_t>(1, polls / kEvery);
-        const std::vector<uint32_t> watched = m_watcher.next(2 * errand * helpings);
+        const std::vector<uint32_t> watched = m_errands.next(2 * errand * helpings);
         const size_t helping = (watched.size() + helpings - 1) / helpings;
         size_t asked = 0;
         const auto ask = [&](size_t count) {
@@ -903,17 +921,17 @@ void LiveSampler::sampleWithStream(Memory &mem, RunControl &core, const Variable
                 throw;
             mem.clearErrors();
             mem.read32(CPUID); // throws if it is the connection that failed
-            m_watcher.failed();
+            m_errands.failed();
             continue;
         }
         if (haltFlag && (raw.back() & 1u << 25)) {
             core.noteRestart();
-            m_watcher.dropped();
+            m_errands.dropped();
             return;
         }
         if (haltFlag ? (raw.back() & 1u << 17) != 0 : core.state() == RunControl::State::Halted) // halted, so this round's times mean nothing
         {
-            m_watcher.dropped();
+            m_errands.dropped();
             return;
         }
         const double ended = time.host();
@@ -944,7 +962,7 @@ void LiveSampler::sampleWithStream(Memory &mem, RunControl &core, const Variable
             p += pieces[i].watched;
         }
         if (!watched.empty())
-            m_watcher.done(seen);
+            m_errands.done(seen);
         if (reader && reader->isOpen()) {
             const double t = base ? time.at(*p++) : ended;
             reader->finish({data.begin(), data.begin() + ptrdiff_t(streamBytes)}, p, t, streamRows);

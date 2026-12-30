@@ -96,6 +96,7 @@ int main(int argc, char **argv)
     std::puts("-- more to read");
     dock("profile")->show();
     w.showMemory("0x20000000");
+    w.memory()->setUpdating(true);
     settle();
     print();
     const double with = w.sampleRate();

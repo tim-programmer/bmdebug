@@ -6,6 +6,7 @@
 #include "probe/variables.h"
 #include "probe/watcher.h"
 
+#include <array>
 #include <condition_variable>
 #include <deque>
 #include <functional>
@@ -106,6 +107,9 @@ public:
 
     // Reads words for display in between samples. They are only read while connected.
     Watcher &watcher() { return m_watcher; }
+    // The same, each at its own rate. These come after the above.
+    static constexpr size_t kRefreshers = 4;
+    Refresher &refresher(size_t i) { return m_refreshers[i]; }
 
     // Hands over what has arrived since the last call.
     std::vector<Batch> poll();
@@ -134,7 +138,11 @@ private:
     void queueEvents(std::vector<TargetEvent> &found);
     void queue(std::vector<Batch> &batches, const VariableList &vars, const std::vector<double> &rows);
 
+    void finishErrands(Memory &mem); // all that is due, in one go
+    void clearErrands();
     Watcher m_watcher;
+    std::array<Refresher, kRefreshers> m_refreshers;
+    ErrandQueue m_errands{{&m_watcher, &m_refreshers[0], &m_refreshers[1], &m_refreshers[2], &m_refreshers[3]}}; // for the thread
     mutable std::mutex m_mutex;
     std::condition_variable m_wake;
     std::thread m_thread;
