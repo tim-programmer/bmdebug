@@ -1648,8 +1648,14 @@ void MainWindow::updateValues(const probe::LiveSampler::Status &status)
     // Tasks are found by way of others, over a few rounds.
     const bool showTasks = m_rtos && m_tasks->isVisible() && !elsewhere && reads(TrafficPanel::Tasks);
     const bool searching = showTasks && m_rtos->started() && !m_rtos->complete() && m_rtos->doubt().empty();
-    if (watcher.busy() || (m_valueTimer.isValid() && m_valueTimer.elapsed() < (searching || m_rttBusy ? kEveryMs / 4 : kEveryMs)))
+    // A kernel can have a hundred, and each may only lead to the next. But some come and go all the time.
+    constexpr int kFastSearches = 200;
+    if (!searching)
+        m_searches = 0;
+    const int every = searching && m_searches < kFastSearches ? 0 : searching || m_rttBusy ? kEveryMs / 4 : kEveryMs;
+    if (watcher.busy() || (m_valueTimer.isValid() && m_valueTimer.elapsed() < every))
         return;
+    m_searches += searching;
     std::vector<uint32_t> words;
     m_asked = {};
     const auto add = [&](TrafficPanel::Use use, const auto &f) {

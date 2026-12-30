@@ -20,6 +20,7 @@ FLASH = ROOT / "poc/firmware/build/poc-flash.elf"
 RTOS = ROOT / "poc/rtos/build/rtos.elf"
 THREADX = ROOT / "poc/threadx/build/threadx.elf"
 RTX = ROOT / "poc/rtx/build/rtx.elf"
+ZEPHYR = ROOT / "poc/zephyr/build/zephyr.elf"
 FAULTS = ROOT / "poc/faults/build/faults.elf"
 WINDOW = os.environ.get("SCRIPT_WINDOW")
 connect = bmdebug.window if WINDOW else bmdebug.connect
@@ -280,6 +281,23 @@ def test_rtx(board):
         load = r.load(1)
         assert math.isclose(sum(load.tasks.values()) + sum(load.interrupts.values()), 1)
         assert 0.2 < load.idle == load["osRtxIdle"] < 0.9 and load["worker"] > 0.1
+        print(load, load.interrupts)
+
+
+@pytest.mark.parametrize("minimal", [False, True])
+def test_zephyr(board, minimal):
+    board.close()
+    with connect(ZEPHYR.with_stem("zephyr-minimal") if minimal else ZEPHYR) as r:
+        r.program()
+        time.sleep(0.5)  # before, RAM can still hold what an earlier run left
+        r.wait_until("curr_tick > 200")
+        tasks = {x["name"]: x for x in r.tasks()}
+        assert tasks["idle"]["idle"] and tasks["wanter"]["priority"] == -2 and tasks["stopped"]["state"] == "suspended"
+        assert tasks["wanter"]["waiting_for"] == "mutex lock, held by holder" and tasks["worker"]["stack_size"] == 640
+        assert tasks["inside"]["waiting_for"] == "semaphore device_data.ready[1]"
+        load = r.load(1)
+        assert math.isclose(sum(load.tasks.values()) + sum(load.interrupts.values()), 1)
+        assert 0.2 < load.idle == load["idle"] < 0.95 and load["worker"] > 0.1
         print(load, load.interrupts)
 
 

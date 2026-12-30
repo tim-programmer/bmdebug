@@ -208,7 +208,7 @@ tasks and call stacks without the board. It holds all of the RAM, which can incl
 
 ### Tasks
 
-If the program contains FreeRTOS, ThreadX or RTX5, a **Tasks** panel appears: every task with its state,
+If the program contains FreeRTOS, ThreadX, RTX5 or Zephyr, a **Tasks** panel appears: every task with its state,
 priority, what it waits for and for how much longer, and its stack. It updates about twice a
 second while the core runs, and cost about 1% of the sampling speed with 17 tasks.
 
@@ -271,6 +271,18 @@ For CMSIS-RTOS2:
 - A thread that has ended and waits for `osThreadJoin()` is not in any of the kernel's lists, so it can be missing.
 - **Ticks left** can be missing for a moment: the kernel counts them along a list, which changes while it is read.
 - Tested on the Cortex-M33 with RTX5 5.9.1, without TrustZone contexts.
+
+For Zephyr:
+
+- It works with the default configuration. Threads are then found as global variables, which includes all from `K_THREAD_DEFINE()`, and called by those.
+  Each of these in `prj.conf` shows more, and the panel says which are missing: `CONFIG_THREAD_MONITOR=y` for threads that are not global variables, such as
+  those on a heap, `CONFIG_THREAD_NAME=y` for the names that the program gives them, and `CONFIG_INIT_STACKS=y` for **Stack peak**.
+- What a thread waits for is called by the variable that it is in, such as `semaphore device_data.ready[1]`.
+- **Ticks left** needs the kernel's usual list of timeouts (`CONFIG_TIMEOUT_BACKEND_...` not changed). It is counted from the kernel's last tick, which can be a while ago if
+  the kernel is tickless. The list changes while it is read, so once in a while a number is wrong until the next update.
+- Low numbers are urgent, as in ThreadX.
+- There are no call stacks of waiting threads with `CONFIG_USE_SWITCH=y`, and no timeline with more than one core.
+- Tested on the Cortex-M33 with Zephyr 4.5.0.
 - Ticks of 16 or 32 bits both work.
 - Tested with V11.3.3 on one core. The timeline needs a kernel for one core. Other kernels are
   not supported yet.
@@ -358,6 +370,7 @@ programs in the board's RAM. The first loads its own, and load the PoC program a
     QT_QPA_PLATFORM=offscreen build/rtos_test poc/rtos/build/rtos.elf /tmp    # add "minimal" for that one, "wrap" for ticks16.elf, and "other" while another program runs
     make -C poc/threadx THREADX_DIR=...    # and "threadx" for its build/threadx.elf
     make -C poc/rtx RTX_DIR=... CMSIS_DIR=...    # and "rtx" for its build/rtx.elf
+    ZEPHYR_BASE=... poc/zephyr/build.sh    # and "zephyr" for its build/zephyr.elf
 
 `flash_test` programs the board from the window. **It overwrites the start of the board's flash.**
 A program of over 250 KB as a fourth argument also tests cancelling:

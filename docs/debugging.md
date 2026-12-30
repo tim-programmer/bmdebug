@@ -295,7 +295,7 @@ something to stop reading it, and the rest gets more. Its panel can stay open, a
 
 ## Call stacks of waiting tasks
 
-While the core is halted, double-click a task of FreeRTOS, ThreadX or RTX5 in the Tasks panel. The call stack is
+While the core is halted, double-click a task of FreeRTOS, ThreadX, RTX5 or Zephyr in the Tasks panel. The call stack is
 then that of the task, and the source shows the line in your own code where it waits, rather than
 the inside of the kernel. The other frames, local variables and hovering work as usual.
 **Back to the core** returns, and so does anything that moves the core: steps and Continue are
@@ -304,7 +304,7 @@ always about the running code, not about the task that is shown.
 - It reads the registers from where the kernel saved them on the task's stack. The order depends on
   the port. It knows those for GCC and clang on all Cortex-M, without the MPU wrappers. On hardware
   only the one for the Cortex-M33 without TrustZone was tested, with and without the FPU in use. The
-  others are tested with made-up stacks. The same goes for ThreadX and RTX5, which have orders of their own when the FPU is in use.
+  others are tested with made-up stacks. The same goes for ThreadX and RTX5, which have orders of their own when the FPU is in use, and for Zephyr, which keeps most of them in the thread.
 - What a task was doing in secure code is not shown.
 - To use it from your own GDB: `monitor registers at ADDRESS`, where the address is that of the task's
   `pxTopOfStack` (ThreadX: `tx_thread_stack_ptr`),
@@ -396,7 +396,7 @@ Front ends that can use a remote target, such as Seer, should work but were not 
 - **Flash:** `load` programs it, once a chip was chosen for the program in the menu of **Program**. It compares first and writes only sectors
   that changed, keeps what else is in them, and checks it all. The core is then halted at its first instruction. The window's log says
   what was done, or why it failed. `flash-erase` does not work. Choose the chip before GDB connects.
-- **Tasks of FreeRTOS, ThreadX and RTX5 are threads,** with their names, states and what they wait for: `info threads`, `thread apply all bt`,
+- **Tasks of FreeRTOS, ThreadX, RTX5 and Zephyr are threads,** with their names, states and what they wait for: `info threads`, `thread apply all bt`,
   `break file.c:42 thread 5`. They come from the program that is open in the window. Registers of a waiting task cannot be changed, and
   only the running one can `step`. In another one, use `finish`, or a breakpoint for that thread.
 - Only one core.

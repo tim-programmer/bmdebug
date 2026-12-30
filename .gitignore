@@ -8,4 +8,5 @@ poc/faults/build/
 poc/boot/build/
 poc/events/build/
 poc/results/
+poc/zephyr/build/
 build/

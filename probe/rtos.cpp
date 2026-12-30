@@ -9,7 +9,9 @@ std::unique_ptr<Rtos> findRtos(const Program &program)
         return rtos;
     if (auto rtos = findThreadX(program))
         return rtos;
-    return findRtx(program);
+    if (auto rtos = findRtx(program))
+        return rtos;
+    return findZephyr(program);
 }
 
 std::string rtosInSymbols(const std::string &elfPath)
@@ -19,6 +21,8 @@ std::string rtosInSymbols(const std::string &elfPath)
         return "ThreadX";
     if (symbols.contains("osRtxInfo"))
         return "RTX5";
+    if (symbols.contains("_kernel") && symbols.contains("z_idle_threads"))
+        return "Zephyr";
     return symbols.contains("pxReadyTasksLists") && (symbols.contains("pxCurrentTCB") || symbols.contains("pxCurrentTCBs")) ? "FreeRTOS" : "";
 }
 

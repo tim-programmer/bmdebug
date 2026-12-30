@@ -982,7 +982,7 @@ std::unique_ptr<Rtos> ScriptHost::readTasks(bool stacks)
 {
     auto rtos = findRtos(elf());
     if (!rtos)
-        fail(QStringLiteral("the program has no FreeRTOS, ThreadX or RTX5, or was built without debug information for it"));
+        fail(QStringLiteral("the program has no FreeRTOS, ThreadX, RTX5 or Zephyr, or was built without debug information for it"));
     Watcher reader;
     for (int i = 0; i < 60; i++) { // each round finds what the next one has to look at
         std::vector<uint32_t> words;

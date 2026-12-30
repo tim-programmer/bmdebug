@@ -208,8 +208,9 @@ public:
             });
         m_complete = closed && named;
         const uint32_t each = stackShare(ring.size());
-        for (const uint32_t at : ring)
-            m_known[at].use.plan(each);
+        if (m_complete) // finding all of them goes first
+            for (const uint32_t at : ring)
+                m_known[at].use.plan(each);
         m_hints.clear();
         if (m_complete && settled && !m_filled)
             m_hints.push_back("no TX_DISABLE_STACK_FILLING, which shows the most stack each thread ever used");

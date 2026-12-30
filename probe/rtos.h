@@ -21,7 +21,7 @@ struct RtosTask {
     std::optional<uint32_t> runTime; // that it had the core, in units of the program's own; wraps
     State state = State::Ready;
     bool idle = false; // runs when there is nothing to do
-    uint32_t priority = 0, basePriority = 0; // they differ while it has inherited one
+    int32_t priority = 0, basePriority = 0; // they differ while it has inherited one
     std::string waitingFor;                  // empty if it does not wait
     std::optional<uint32_t> ticksLeft;       // until it stops waiting
     std::optional<uint32_t> stackSize;       // bytes
@@ -74,5 +74,6 @@ std::string rtosInSymbols(const std::string &elfPath);
 std::unique_ptr<Rtos> findFreeRtos(const Program &program);
 std::unique_ptr<Rtos> findThreadX(const Program &program);
 std::unique_ptr<Rtos> findRtx(const Program &program);
+std::unique_ptr<Rtos> findZephyr(const Program &program);
 
 } // namespace probe

@@ -575,7 +575,7 @@ void findKernelTypes(const Die &unit, TypeReader &types, std::map<std::string, i
     static const std::string_view names[] = {"tskTaskControlBlock", "QueueDefinition", "EventGroupDef_t",
                                               "TX_THREAD_STRUCT", "TX_QUEUE_STRUCT", "TX_SEMAPHORE_STRUCT", "TX_MUTEX_STRUCT",
                                               "TX_EVENT_FLAGS_GROUP_STRUCT", "TX_BLOCK_POOL_STRUCT", "TX_BYTE_POOL_STRUCT",
-                                              "osRtxThread_s", "osRtxMutex_s"};
+                                              "osRtxThread_s", "osRtxMutex_s", "k_thread"};
     for (Die die = unit.child(); die; die = die.next()) {
         const char *name = die.tag() == DW_TAG_structure_type ? die.name() : nullptr;
         if (name && !die.has(DW_AT_declaration) && !found.contains(name) &&

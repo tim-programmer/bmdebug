@@ -202,8 +202,9 @@ public:
         std::erase_if(m_known, [](const auto &k) { return k.second.missing >= kForgotten; });
         m_total = uint32_t(m_tasks.size());
         m_complete = closed && named && !m_tasks.empty();
-        for (auto &[at, thread] : m_known)
-            thread.use.plan(stackShare(m_tasks.size()));
+        if (m_complete) // finding all of them goes first
+            for (auto &[at, thread] : m_known)
+                thread.use.plan(stackShare(m_tasks.size()));
         m_hints.clear();
         if (m_complete && settled && !m_filled)
             m_hints.push_back("OS_STACK_WATERMARK 1, which shows the most stack each thread ever used");

@@ -870,6 +870,152 @@ private slots:
         QVERIFY(rtos->doubt().empty() && rtos->complete());
     }
 
+    void zephyrThreads_data()
+    {
+        QTest::addColumn<bool>("minimal");
+        QTest::newRow("with a list of threads") << false;
+        QTest::newRow("without") << true;
+    }
+    void zephyrThreads()
+    {
+        using State = probe::RtosTask::State;
+        QFETCH(bool, minimal);
+        const std::string path = std::string(TEST_DATA) + (minimal ? "/zephyr-minimal.elf" : "/zephyr.elf");
+        const auto p = probe::readProgram(path);
+        const auto rtos = probe::findRtos(p);
+        QVERIFY(rtos != nullptr);
+        QCOMPARE(rtos->name(), "Zephyr");
+        QCOMPARE(probe::rtosInSymbols(path), "Zephyr");
+        QVERIFY(rtos->lowIsUrgent() && rtos->current() && rtos->current()->address == p.node("_kernel.cpus[0].current")->address);
+        Target t{p, {}};
+        const std::string threads[] = {"z_idle_threads[0]", "z_main_thread", "_k_thread_obj_reader", "_k_thread_obj_writer", "workers[0]", "workers[1]"};
+        const char *const names[] = {"idle", "main", "rd", "wr", "w0", "w1"};
+        const int8_t priorities[] = {15, 0, 5, -2, 7, 7};
+        const auto state = [&](int i, uint32_t s) { t.memory[t.at(threads[i] + ".base.prio")] = uint8_t(priorities[i]) | s << 16; };
+        for (int i = 0; i < 6; i++) {
+            const uint32_t stack = t.at("stack[" + std::to_string(i) + "]");
+            state(i, 0x80);
+            t.set(threads[i] + ".stack_info.start", stack);
+            t.set(threads[i] + ".stack_info.size", 256);
+            t.set(threads[i] + ".callee_saved.psp", stack + 256 - 40);
+            for (uint32_t a = 0; a < 256; a += 4)
+                t.memory[stack + a] = a < 256 - 80 ? 0xAAAAAAAA : a;
+            if (!minimal) {
+                uint32_t name = 0;
+                std::memcpy(&name, names[i], strlen(names[i]));
+                t.memory[t.at(threads[i] + ".name")] = name;
+                if (i < 5)
+                    t.set(threads[i] + ".next_thread", t.at(threads[i + 1]));
+            }
+        }
+        if (!minimal)
+            t.set("_kernel.threads", t.at(threads[0]));
+        // main sleeps, the reader wants an order, the writer the mutex that one of the workers has.
+        const auto timeout = [&](int i) { return t.at(threads[i] + ".base.timeout"); };
+        const uint32_t list = t.at("timeout_list"), timer = t.at("a_timer[0]");
+        const auto link = [&](std::vector<uint32_t> ring) {
+            for (size_t i = 0; i < ring.size(); i++) {
+                t.memory[ring[i]] = ring[(i + 1) % ring.size()];
+                t.memory[ring[(i + 1) % ring.size()] + 4] = ring[i];
+            }
+        };
+        link({list, timeout(1), timer, timeout(2)});
+        t.memory[timeout(1) + 8] = 10;
+        t.memory[timer + 8] = 5; // not a thread's
+        t.memory[timeout(2) + 8] = 20;
+        state(1, 4);
+        state(2, 2);
+        t.set(threads[2] + ".base.pended_on", t.at("orders"));
+        t.set("orders.max_msgs", 4);
+        state(3, 2);
+        t.set(threads[3] + ".base.pended_on", t.at("lock"));
+        t.set("lock.owner", t.at(threads[4]));
+        t.memory[t.at("workers[0].base.prio")] = 0xFE | 0x80 << 16; // raised
+        t.set("workers[0].held_mutexes.head", 0x20000010);
+        t.memory[t.at("workers[0].orig_prio")] = 7;
+        state(5, 2);
+        t.set("workers[1].base.pended_on", t.at("device.ready[1]"));
+        t.memory[t.at("curr_tick")] = 1000;
+        const auto rounds = [&](int n) {
+            for (int i = 0; i < n; i++)
+                t.round(*rtos);
+        };
+        const auto task = [&](int i) {
+            for (const auto &x : rtos->tasks())
+                if (x.id == t.at(threads[i]))
+                    return x;
+            return probe::RtosTask{};
+        };
+        rounds(3);
+        QVERIFY(!rtos->started() && rtos->tasks().empty() && rtos->doubt().empty());
+        t.set("_kernel.cpus[0].idle_thread", t.at(threads[0]));
+        t.set("_kernel.cpus[0].current", t.at(threads[0]));
+        rounds(20);
+        QVERIFY(rtos->started() && rtos->complete() && rtos->doubt().empty());
+        QCOMPARE(rtos->tasks().size(), size_t(6));
+        QCOMPARE(rtos->ticks(), 1000u);
+        QCOMPARE(rtos->hints().size(), size_t(minimal ? 2 : 0));
+        const char *const variables[] = {"idle", "main", "reader", "writer", "workers[0]", "workers[1]"};
+        for (int i = 0; i < 6; i++)
+            QCOMPARE(task(i).name, minimal ? variables[i] : names[i]);
+        QVERIFY(task(0).idle && task(0).state == State::Running && !task(0).stackUsed && !task(1).idle);
+        QVERIFY(task(1).state == State::Blocked && task(1).waitingFor == "delay" && task(1).ticksLeft == 10u);
+        QCOMPARE(task(2).waitingFor, "data in queue orders");
+        QCOMPARE(task(2).ticksLeft.value_or(0), 35u);
+        QCOMPARE(task(3).waitingFor, std::string("mutex lock, held by ") + (minimal ? "workers[0]" : "w0"));
+        QVERIFY(task(3).priority == -2 && task(3).basePriority == -2 && !task(3).ticksLeft);
+        QVERIFY(task(4).state == State::Ready && task(4).priority == -2 && task(4).basePriority == 7);
+        QCOMPARE(task(5).waitingFor, "semaphore device.ready[1]");
+        QVERIFY(task(1).stackSize == 256u && task(1).stackUsed == 40u && task(1).stackPeak == 80u);
+        QVERIFY(task(1).saved.pointer == t.at("z_main_thread.callee_saved.psp") && task(1).saved.low == t.at("z_main_thread.callee_saved.v1"));
+        QVERIFY(task(1).saved.returnByte == t.at("z_main_thread.arch.mode_exc_return") && task(1).saved.high == t.at("z_main_thread.arch.preempt_float"));
+
+        // A number that is far off has to be seen twice.
+        t.memory[timer + 8] = 5000;
+        rounds(1);
+        QCOMPARE(task(2).ticksLeft.value_or(0), 35u);
+        rounds(1);
+        QCOMPARE(task(2).ticksLeft.value_or(0), 5030u);
+        t.memory[timer + 8] = 5;
+        rounds(2);
+        QCOMPARE(task(2).ticksLeft.value_or(0), 35u);
+
+        // The timer was taken out of the list between two of the reads.
+        t.memory[timer] = t.memory[timer + 4] = 0;
+        t.memory[timeout(2) + 4] = timeout(1);
+        t.memory[timeout(2) + 8] = 25;
+        rounds(1);
+        QCOMPARE(task(2).ticksLeft.value_or(0), 35u);
+        link({list, timeout(1), timeout(2)});
+        t.memory[t.at("curr_tick")] = 1010; // the first one wakes, and is suspended
+        t.set("orders.used_msgs", 4);
+        state(1, 0x10);
+        t.memory[timeout(1)] = t.memory[timeout(1) + 4] = 0;
+        link({list, timeout(2)});
+        t.set("workers[1].base.pended_on", t.at("z_main_thread.join_queue"));
+        rounds(3);
+        QCOMPARE(task(2).waitingFor, "space in queue orders");
+        QCOMPARE(task(2).ticksLeft.value_or(0), 25u);
+        QVERIFY(task(1).state == State::Suspended && task(1).waitingFor.empty() && !task(1).ticksLeft);
+        QCOMPARE(task(5).waitingFor, "the end of main");
+        // One ends. The list forgets it.
+        state(1, 8);
+        if (!minimal)
+            t.set(threads[0] + ".next_thread", t.at(threads[2]));
+        rounds(2);
+        QVERIFY(rtos->complete() && rtos->tasks().size() == (minimal ? 6 : 5) && (!minimal || task(1).state == State::Deleted));
+
+        // Another program than this one, for more than a moment.
+        t.set("_kernel.cpus[0].idle_thread", t.at(threads[1]));
+        rounds(2);
+        QVERIFY(rtos->doubt().empty());
+        rounds(4);
+        QVERIFY(!rtos->doubt().empty() && rtos->tasks().empty() && !rtos->complete());
+        t.set("_kernel.cpus[0].idle_thread", t.at(threads[0]));
+        rounds(20);
+        QVERIFY(rtos->doubt().empty() && rtos->complete());
+    }
+
     // What a kernel built with configUSE_TRACE_FACILITY and run-time counters tells as well.
     void tracedTasks()
     {

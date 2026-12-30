@@ -90,7 +90,7 @@ A program made for RAM is gone after a reset: use `board.program()` instead of `
 | Plot | `plot(names...)`, `unplot(names...)`, only with `window()` |
 | Record | `record(names, seconds)`, or `with t.recording(names) as r:` to do other things meanwhile |
 | Recording | `r["name"]`, `r.time`, `len(r)`, `r.rate`, `r.lost`, `r.restarts`, `r.save_csv(path)` |
-| Time | `profile(seconds)` for the functions, `load(seconds)` for tasks (FreeRTOS, ThreadX, RTX5) and interrupts, `tasks()`; `with t.profiling() as p:` and `with t.measuring_load() as l:` to do other things meanwhile |
+| Time | `profile(seconds)` for the functions, `load(seconds)` for tasks (FreeRTOS, ThreadX, RTX5, Zephyr) and interrupts, `tasks()`; `with t.profiling() as p:` and `with t.measuring_load() as l:` to do other things meanwhile |
 | Wait | `wait_until("g_state == 3", timeout)` |
 | Keep | `snapshot("crash.core")`, for the window to open later (see `docs/debugging.md`) |
 | Text | `text(timeout)`, `wait_text(pattern, timeout)`, `send(text)`, through SEGGER RTT |

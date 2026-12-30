@@ -386,6 +386,7 @@ private:
     QDockWidget *m_watchDock;
     QStringList m_watched, m_hexadecimal; // paths
     QElapsedTimer m_valueTimer;
+    int m_searches = 0; // reads in a row to find all tasks
     TaskPanel *m_tasks;
     QDockWidget *m_tasksDock;
     std::optional<probe::RtosTask> m_wantedTask; // to be shown once GDB is there

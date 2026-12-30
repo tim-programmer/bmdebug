@@ -358,6 +358,7 @@ struct Kernel {
     bool idleIsTask;
     const char *first, *raised;                    // the row at the top, and the priority of the holder
     std::vector<std::pair<const char *, const char *>> waits, states;
+    const char *prefix = ""; // of the function that a thread runs
 };
 static const std::map<std::string, Kernel> kKernels = {
     {"threadx", {"ThreadX", "(idle)", false, "System Timer Thread", "3 (own 12)",
@@ -368,6 +369,12 @@ static const std::map<std::string, Kernel> kKernels = {
              {{"sender", "space in queue full"}, {"signalled", "semaphore signal"}, {"signalled2", "semaphore signal"}, {"events", "event flags events (0x5)"},
               {"flags", "thread flags (0x6)"}, {"blocked", "memory pool blocks"}, {"wanter", "mutex lock, held by holder"}, {"joiner", "the end of joined"}},
              {{"stopped", "suspended"}}}},
+    {"zephyr", {"Zephyr", "idle", true, "wanter", "-2 (own 13)",
+                {{"sender", "space in queue full"}, {"signalled", "semaphore signal"}, {"inside", "semaphore device_data.ready[1]"},
+                 {"events", "events happened (0x5)"}, {"ordered", "data in fifo orders"}, {"condition", "condition changed"},
+                 {"blocked", "a block of blocks"}, {"hungry", "memory of heap"}, {"poller", "k_poll()"}, {"wanter", "mutex lock, held by holder"},
+                 {"joiner", "the end of joined"}},
+                {{"stopped", "suspended"}}, "run_"}},
 };
 
 static void testKernel(const QString &elf, const QString &shots, const std::string &which)
@@ -402,6 +409,7 @@ static void testKernel(const QString &elf, const QString &shots, const std::stri
     // The most urgent at the top, which can be the lowest number.
     const auto *rows = w.tasks()->table()->model();
     CHECK(rows->index(0, 0).data().toString() == kernel.first && rows->index(rows->rowCount() - 1, 0).data().toString() == kernel.idle);
+    std::printf("      from %s to %s\n", qPrintable(rows->index(0, 0).data().toString()), qPrintable(rows->index(rows->rowCount() - 1, 0).data().toString()));
     // Always there, however busy the kernel is with its lists.
     int told = 0;
     int least = 1000;
@@ -475,13 +483,17 @@ static void testKernel(const QString &elf, const QString &shots, const std::stri
     w.toggleHalt();
     WAIT(w.status().core == RunControl::State::Halted);
     QTest::qWait(1000);
-    std::vector<std::pair<const char *, const char *>> where = kernel.waits;
-    for (auto &[task, function] : where)
-        function = task;
-    where.insert(where.end(), {{"receiver", "receiver"}, {"stopped", "stopped"}, {"holder", "holder"}, {"sleeper", "sleeper"}, {"filter", "settle"}});
+    std::vector<std::pair<const char *, std::string>> where;
+    for (const auto &[task, what] : kernel.waits)
+        where.push_back({task, std::string(kernel.prefix) + task});
+    for (const char *task : {"receiver", "stopped", "holder", "sleeper"})
+        where.push_back({task, std::string(kernel.prefix) + task});
+    where.push_back({"filter", "settle"});
     for (const auto &[task, function] : where) {
         emit w.tasks()->table()->activated(cell(w, task, 0));
-        CHECK(QTest::qWaitFor([&] { return gdb.shownTask() == task && place().function == function && place().line > 0; }, 5000));
+        CHECK(QTest::qWaitFor([&] { return gdb.shownTask() == task && place().function == QString::fromStdString(function) && place().line > 0; }, 5000));
+        if (place().function != QString::fromStdString(function))
+            std::printf("      %s: shows %s, %s:%d\n", task, qPrintable(gdb.shownTask()), qPrintable(place().function), place().line);
         QStringList calls;
         for (const auto &f : gdb.frames())
             calls << f.function;

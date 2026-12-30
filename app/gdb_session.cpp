@@ -455,8 +455,8 @@ void GdbSession::refresh()
 // A waiting task is always somewhere inside the kernel. What called that is of more interest.
 int GdbSession::firstOwnFrame() const
 {
-    // By a file of FreeRTOS, ThreadX or RTX5, and how many folders up from it the kernel begins.
-    static constexpr std::pair<const char *, int> files[] = {{"/tasks.c", 1}, {"/common/src/tx_thread_create.c", 3}, {"/Source/rtx_thread.c", 2}};
+    // By a file of FreeRTOS, ThreadX, RTX5 or Zephyr, and how many folders up from it the kernel begins.
+    static constexpr std::pair<const char *, int> files[] = {{"/tasks.c", 1}, {"/common/src/tx_thread_create.c", 3}, {"/Source/rtx_thread.c", 2}, {"/kernel/thread.c", 2}};
     QString kernel;
     for (const QString &s : m_sources)
         for (const auto &[file, up] : files)
@@ -464,7 +464,8 @@ int GdbSession::firstOwnFrame() const
                 kernel = s.section(QLatin1Char('/'), 0, -1 - up) + QLatin1Char('/');
     if (!kernel.isEmpty())
         for (size_t i = 0; i < m_frames.size(); i++)
-            if (!m_frames[i].file.isEmpty() && !m_frames[i].file.startsWith(kernel))
+            // Zephyr also generates some of its functions, next to the program. And kernels use those of CMSIS.
+            if (const QString &f = m_frames[i].file; !f.isEmpty() && (!f.startsWith(kernel) || f.startsWith(kernel + QLatin1String("samples/"))) && !f.contains(QLatin1String("/include/generated/")) && !f.contains(QLatin1String("/CMSIS/Core/Include/")))
                 return int(i);
     return 0;
 }
