@@ -1,11 +1,9 @@
 // ThreadX keeps all threads in one ring. Queues and the like have names of their own, and each
 // thread points to the one that it waits for. There is no idle thread: with nothing to do, the
 // kernel waits inside its PendSV handler, and no thread is the current one.
-#include "probe/rtos.h"
-#include "probe/stack_use.h"
+#include "probe/rtos_reader.h"
 
-#include <cstring>
-#include <map>
+#include <cstdio>
 #include <set>
 #include <tuple>
 #include <utility>
@@ -18,17 +16,10 @@ constexpr uint32_t kFill = 0xEFEFEFEF, kThreadId = 0x54485244; // "THRD"
 constexpr uint32_t kInitializing = 0xF0F0F0F0; // _tx_thread_system_state until the first thread runs
 constexpr uint32_t kTimerSlots = 32;           // TX_TIMER_ENTRIES
 constexpr uint32_t kMostThreads = 1000;
-constexpr size_t kMaxThreads = 256;
-constexpr uint32_t kStackWords = 96; // read per round to check how much was ever used
-constexpr uint32_t kNameSize = 32;
-constexpr unsigned kForgotten = 30;  // rounds until a thread that is gone is forgotten
-constexpr unsigned kSure = 3;        // rounds that make no sense, until that is said
 
-bool isMemory(uint32_t a) { return !(a & 3) && ((a >= 0x400 && a < 0x40000000) || (a >= 0x60000000 && a < 0xA0000000)); }
-
-class ThreadX final : public Rtos {
+class ThreadX final : public RtosReader {
 public:
-    explicit ThreadX(const Program &program) : m_program(program)
+    explicit ThreadX(const Program &program) : RtosReader(program)
     {
         const int thread = program.kernelTypes.at("TX_THREAD_STRUCT");
         const auto offset = [&](int in, const std::string &name) -> uint32_t {
@@ -57,10 +48,6 @@ public:
                 m_slot = timer->offset + slot->offset;
             }
         }
-        const auto address = [&](const char *variable) {
-            const auto n = program.node(variable);
-            return n ? n->address : 0;
-        };
         m_first = address("_tx_thread_created_ptr");
         m_count = address("_tx_thread_created_count");
         m_clock = address("_tx_timer_system_clock");
@@ -95,19 +82,14 @@ public:
 
     void clear() override
     {
+        reset();
         m_known.clear();
-        m_texts.clear();
-        m_tasks.clear();
-        m_hints.clear();
-        m_doubt.clear();
-        m_started = m_complete = m_filled = false;
-        m_odd = 0;
     }
 
     void expect(const std::vector<uint32_t> &ids) override
     {
         for (const uint32_t id : ids) // saves the rounds to find them
-            if (isMemory(id) && m_known.size() < kMaxThreads)
+            if (isMemory(id) && m_known.size() < kMaxTasks)
                 m_known.try_emplace(id);
     }
 
@@ -129,14 +111,9 @@ public:
                 for (const auto &offset : {o->second.name, o->second.more})
                     if (offset)
                         words.push_back(thread.object + *offset);
-            for (const auto &[from, count] : thread.use.scan)
-                for (uint32_t i = 0; i < count; i++)
-                    words.push_back(from + 4 * i);
+            addScan(thread.use, words);
         }
-        for (const auto &[at, text] : m_texts)
-            if (!text)
-                for (uint32_t a = at & ~3u; a < at + kNameSize; a += 4)
-                    words.push_back(a);
+        addTexts(words);
     }
 
     void update(const Snapshot &s) override
@@ -146,9 +123,7 @@ public:
             return;
         m_started = *count > 0 && *system < kInitializing;
         m_ticks = *clock;
-        for (auto &[at, text] : m_texts)
-            if (!text)
-                text = textAt(s, at);
+        updateTexts(s);
         if (!m_started) {
             m_known.clear();
             m_tasks.clear();
@@ -183,7 +158,7 @@ public:
         std::vector<uint32_t> ring;
         std::set<uint32_t> seen;
         bool closed = false;
-        for (uint32_t at = *first; ring.size() < kMaxThreads;) {
+        for (uint32_t at = *first; ring.size() < kMaxTasks;) {
             if (!seen.insert(at).second) {
                 closed = at == *first;
                 break;
@@ -232,7 +207,7 @@ public:
                 return missing >= kForgotten;
             });
         m_complete = closed && named;
-        const uint32_t each = std::max<uint32_t>(4, kStackWords / uint32_t(std::max<size_t>(1, ring.size())));
+        const uint32_t each = stackShare(ring.size());
         for (const uint32_t at : ring)
             m_known[at].use.plan(each);
         m_hints.clear();
@@ -252,51 +227,13 @@ private:
         StackUse use;
     };
 
-    std::optional<TypeInfo::Member> field(int id, const std::string &name) const
-    {
-        for (const auto &m : m_program.types[size_t(id)].members)
-            if (m.name == name)
-                return m;
-        return std::nullopt;
-    }
-    static std::optional<uint32_t> word(const Snapshot &s, uint32_t a)
-    {
-        uint32_t v = 0;
-        if (!a || s.read(a, 4, reinterpret_cast<uint8_t *>(&v)) != Snapshot::Result::Ok)
-            return std::nullopt;
-        return v;
-    }
-
-    // Nothing until it was read.
-    static std::optional<std::string> textAt(const Snapshot &s, uint32_t at)
-    {
-        std::string text;
-        for (uint32_t i = 0; i < kNameSize; i++) {
-            uint8_t c = 0;
-            const auto r = s.read(at + i, 1, &c);
-            if (r == Snapshot::Result::Missing)
-                return std::nullopt;
-            if (r != Snapshot::Result::Ok || !c)
-                break;
-            text += c < 0x20 ? '?' : char(c);
-        }
-        return text;
-    }
-    // Asks for it if it is new.
-    std::optional<std::string> nameFrom(uint32_t at)
-    {
-        if (at < 0x400 || (at >= 0x40000000 && at < 0x60000000) || at >= 0xA0000000)
-            return std::string();
-        return m_texts.try_emplace(at).first->second;
-    }
-
     // Returns false while some names are still to be read.
     bool describe(const Snapshot &s, uint32_t at, Thread &thread, bool current, RtosTask &t)
     {
         const auto get = [&](uint32_t offset) { return word(s, at + offset).value_or(0); };
         bool known = true;
         t.id = at;
-        t.savedStack = at + m_top;
+        t.saved = {SavedContext::Order::Stack, at + m_top};
         const auto name = nameFrom(get(m_name));
         known &= name.has_value();
         t.name = name.value_or("");
@@ -362,15 +299,12 @@ private:
         return known;
     }
 
-    const Program &m_program;
-    bool m_usable = false, m_filled = false;
-    unsigned m_odd = 0;
+    bool m_usable = false;
     uint32_t m_id = 0, m_runs = 0, m_top = 0, m_stack = 0, m_size = 0, m_name = 0, m_priority = 0, m_state = 0, m_object = 0, m_info = 0, m_next = 0, m_left = 0, m_slot = 0; // in a thread
     std::optional<uint32_t> m_base;
     uint32_t m_first = 0, m_count = 0, m_clock = 0, m_system = 0, m_timer = 0, m_current = 0;
     std::map<uint32_t, Object> m_objects; // by the state of a thread that waits for one
     std::map<uint32_t, Thread> m_known;
-    std::map<uint32_t, std::optional<std::string>> m_texts;
 };
 
 } // namespace

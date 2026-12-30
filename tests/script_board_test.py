@@ -19,6 +19,7 @@ POC = ROOT / "poc/firmware/build/poc.elf"
 FLASH = ROOT / "poc/firmware/build/poc-flash.elf"
 RTOS = ROOT / "poc/rtos/build/rtos.elf"
 THREADX = ROOT / "poc/threadx/build/threadx.elf"
+RTX = ROOT / "poc/rtx/build/rtx.elf"
 FAULTS = ROOT / "poc/faults/build/faults.elf"
 WINDOW = os.environ.get("SCRIPT_WINDOW")
 connect = bmdebug.window if WINDOW else bmdebug.connect
@@ -264,6 +265,21 @@ def test_threadx(board):
         load = r.load(1)
         assert math.isclose(sum(load.tasks.values()) + sum(load.interrupts.values()), 1)
         assert 0.2 < load.idle == load["(idle)"] < 0.9 and load["worker"] > 0.1 and 0 < sum(load.interrupts.values()) < 0.2
+        print(load, load.interrupts)
+
+
+def test_rtx(board):
+    board.close()
+    with connect(RTX) as r:
+        r.program()
+        time.sleep(0.5)  # before, RAM can still hold what an earlier run left
+        r.wait_until("osRtxInfo.kernel.tick > 500")
+        tasks = {x["name"]: x for x in r.tasks()}
+        assert tasks["osRtxIdle"]["idle"] and tasks["wanter"]["priority"] == 48 and tasks["stopped"]["state"] == "suspended"
+        assert tasks["joiner"]["waiting_for"] == "the end of joined" and 0 < tasks["worker"]["stack_peak"] < tasks["worker"]["stack_size"] == 640
+        load = r.load(1)
+        assert math.isclose(sum(load.tasks.values()) + sum(load.interrupts.values()), 1)
+        assert 0.2 < load.idle == load["osRtxIdle"] < 0.9 and load["worker"] > 0.1
         print(load, load.interrupts)
 
 

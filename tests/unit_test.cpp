@@ -730,6 +730,146 @@ private slots:
         QVERIFY(!rtos->doubt().empty());
     }
 
+    void rtxThreads()
+    {
+        using State = probe::RtosTask::State;
+        const auto p = probe::readProgram(TEST_DATA "/rtx.elf");
+        const auto rtos = probe::findRtos(p);
+        QVERIFY(rtos != nullptr);
+        QCOMPARE(rtos->name(), "RTX5");
+        QCOMPARE(probe::rtosInSymbols(TEST_DATA "/rtx.elf"), "RTX5");
+        QVERIFY(!rtos->lowIsUrgent() && rtos->current() && rtos->current()->address == p.node("osRtxInfo.thread.run.curr")->address);
+        Target t{p, {}};
+        const auto call = [&](const std::string &pointer, int slot, const char *name) {
+            const uint32_t at = t.at("names[" + std::to_string(slot) + "]");
+            uint32_t words[2] = {};
+            std::memcpy(words, name, strlen(name));
+            t.memory[at] = words[0];
+            t.memory[at + 4] = words[1];
+            t.set(pointer, at);
+        };
+        const auto thread = [&](int i, const char *member = "") { return t.at("threads[" + std::to_string(i) + "]" + member); };
+        const auto state = [&](int i, uint32_t s) { t.memory[thread(i)] = 0xF1 | s << 8; };
+        const char *const names[] = {"idle", "one", "two", "three", "four", "five"};
+        for (int i = 0; i < 6; i++) {
+            const uint32_t stack = t.at("stack[" + std::to_string(i) + "]");
+            call("threads[" + std::to_string(i) + "].name", i, names[i]);
+            state(i, 1);
+            t.memory[thread(i, ".stack_mem")] = stack;
+            t.memory[thread(i, ".stack_size")] = 256;
+            t.memory[thread(i, ".sp")] = stack + 256 - 40;
+            t.memory[thread(i, ".priority")] = 24 | 24 << 8;
+            t.memory[stack] = 0xE25A2EA5;
+            for (uint32_t a = 4; a < 256; a += 4)
+                t.memory[stack + a] = a < 256 - 80 ? 0xCCCCCCCC : a;
+        }
+        t.memory[thread(0, ".priority")] = 1 | 1 << 8;
+        t.memory[thread(1, ".priority")] = 48 | 8 << 8;
+        t.memory[t.at("queue")] = 0xFA;
+        t.memory[t.at("mutex")] = 0xF5;
+        call("queue.name", 6, "orders");
+        call("mutex.name", 7, "lock");
+        t.set("mutex.owner_thread", thread(1));
+        // The idle one runs, one is ready, two and three sleep, and four and five want the same mutex.
+        t.set("osRtxInfo.version", 50090001);
+        t.set("osRtxInfo.kernel.tick", 1234);
+        t.set("osRtxInfo.thread.run.curr", thread(0));
+        t.set("osRtxInfo.thread.idle", thread(0));
+        t.set("osRtxInfo.thread.ready.thread_list", thread(1));
+        t.set("osRtxInfo.thread.delay_list", thread(2));
+        t.set("osRtxInfo.thread.wait_list", thread(4));
+        t.memory[thread(2, ".delay_next")] = thread(3);
+        t.memory[thread(2, ".delay")] = 10;
+        t.memory[thread(3, ".delay")] = 25;
+        t.memory[thread(4, ".delay_next")] = thread(5);
+        for (const int i : {4, 5})
+            t.memory[thread(i, ".delay")] = 0xFFFFFFFF;
+        state(0, 2);
+        state(2, 0x13);
+        state(3, 0x83);
+        t.memory[thread(3, ".thread_prev")] = t.at("queue");
+        state(4, 0x53);
+        t.memory[thread(4, ".thread_prev")] = t.at("mutex");
+        state(5, 0x53);
+        t.memory[thread(5, ".thread_prev")] = thread(4);
+        const auto rounds = [&](int n) {
+            for (int i = 0; i < n; i++)
+                t.round(*rtos);
+        };
+        const auto task = [&](const char *name) {
+            for (const auto &x : rtos->tasks())
+                if (x.name == name)
+                    return x;
+            return probe::RtosTask{};
+        };
+        t.memory[t.at("osRtxInfo.kernel.state")] = 1;
+        rounds(4);
+        QVERIFY(!rtos->started() && rtos->tasks().empty() && rtos->doubt().empty());
+        t.memory[t.at("osRtxInfo.kernel.state")] = 2;
+        rounds(20);
+        QVERIFY(rtos->started() && rtos->complete() && rtos->doubt().empty() && rtos->hints().empty());
+        QCOMPARE(rtos->tasks().size(), size_t(6));
+        QCOMPARE(rtos->ticks(), 1234u);
+        QVERIFY(task("idle").idle && task("idle").state == State::Running && !task("idle").stackUsed);
+        QVERIFY(task("one").state == State::Ready && task("one").priority == 48 && task("one").basePriority == 8 && !task("one").idle);
+        QVERIFY(task("one").stackSize == 256u && task("one").stackUsed == 40u && task("one").stackPeak == 80u);
+        QVERIFY(task("two").waitingFor == "delay" && task("two").ticksLeft == 10u);
+        QCOMPARE(task("three").waitingFor, "data in queue orders");
+        QCOMPARE(task("three").ticksLeft.value_or(0), 35u); // counted from the one before
+        QCOMPARE(task("four").waitingFor, "mutex lock, held by one");
+        QCOMPARE(task("five").waitingFor, "mutex lock, held by one");
+        QVERIFY(!task("five").ticksLeft && task("five").state == State::Blocked);
+        // The list is being changed, so nothing leads to the third one. It still wakes at the same time.
+        t.memory[thread(2, ".delay_next")] = 0;
+        t.memory[thread(3, ".delay_prev")] = thread(1);
+        t.set("osRtxInfo.kernel.tick", 1240);
+        rounds(1);
+        QCOMPARE(task("three").ticksLeft.value_or(0), 29u);
+        t.memory[thread(2, ".delay_next")] = thread(3);
+        t.set("osRtxInfo.kernel.tick", 1234);
+        QCOMPARE(task("two").saved.returnByte, thread(2, ".priority") + 2);
+
+        // The first in the list ended while it was read, and what it led to is gone. The next still names it.
+        t.memory[thread(2)] = 0;
+        t.memory[thread(2, ".delay_next")] = 0x2000F000;
+        t.memory[thread(3, ".delay_prev")] = thread(2);
+        t.memory[thread(3, ".delay")] = 60;
+        rounds(1);
+        QCOMPARE(task("three").ticksLeft.value_or(0), 60u);
+        state(2, 0x13);
+        t.memory[thread(2, ".delay_next")] = thread(3);
+        rounds(3);
+
+        // One waits for another to end, one is suspended, one for flags. One is just between two lists.
+        state(4, 0x23);
+        t.memory[thread(2, ".thread_join")] = thread(4);
+        t.memory[thread(4, ".thread_prev")] = 0;
+        state(5, 0x03);
+        t.memory[thread(5, ".thread_prev")] = 0;
+        state(3, 0x33);
+        t.memory[thread(3, ".wait_flags")] = 6;
+        t.set("osRtxInfo.thread.ready.thread_list", 0);
+        rounds(3);
+        QCOMPARE(task("four").waitingFor, "the end of two");
+        QVERIFY(task("five").state == State::Suspended && task("five").waitingFor.empty());
+        QCOMPARE(task("three").waitingFor, "thread flags (0x6)");
+        QVERIFY(rtos->complete() && task("one").state == State::Ready);
+        // And one has ended.
+        t.memory[thread(1)] = 0;
+        rounds(1);
+        QVERIFY(rtos->complete() && rtos->tasks().size() == 5 && task("one").name.empty());
+
+        // Another program than this one, for more than a moment.
+        t.set("osRtxInfo.version", 7);
+        rounds(2);
+        QVERIFY(rtos->doubt().empty());
+        rounds(4);
+        QVERIFY(!rtos->doubt().empty() && rtos->tasks().empty() && !rtos->complete());
+        t.set("osRtxInfo.version", 50090001);
+        rounds(20);
+        QVERIFY(rtos->doubt().empty() && rtos->complete());
+    }
+
     // What a kernel built with configUSE_TRACE_FACILITY and run-time counters tells as well.
     void tracedTasks()
     {
@@ -1797,6 +1937,78 @@ private slots:
         QCOMPARE(learn("/me/src/a.c", "/src/a.c"), "/me > /");
         QCOMPARE(learn("/src/a.c", "/src/a.c"), "");
         QCOMPARE(learn("/src/a.c", "/src/b.c"), "");
+    }
+
+    // Kernels that keep some of it in the control block.
+    void savedInControlBlock()
+    {
+        using probe::SavedContext;
+        struct Ram : probe::Memory {
+            std::vector<uint32_t> words = std::vector<uint32_t>(128);
+            std::vector<uint32_t> batch(std::span<const Op> ops) override
+            {
+                std::vector<uint32_t> r;
+                for (const auto &op : ops)
+                    r.push_back(words.at((op.address - 0x20000000) / 4));
+                return r;
+            }
+            void repeat(std::span<const uint32_t>, const std::function<bool(std::span<const uint32_t>)> &, bool, Errands *) override { }
+            void writeBytes(uint32_t, std::span<const uint8_t>) override { }
+            void write32(uint32_t, uint32_t) override { }
+            probe::Bytes readBytes(uint32_t a, uint32_t n) override
+            {
+                if (a < 0x20000000 || a + n > 0x20000000 + 4 * words.size())
+                    throw std::runtime_error("no memory there");
+                const auto *p = reinterpret_cast<const uint8_t *>(words.data()) + (a - 0x20000000);
+                return probe::Bytes(p, p + n);
+            }
+        };
+        for (const bool zephyr : {false, true})
+            for (const bool fpu : {false, true}) {
+                Ram ram;
+                // The control block: the stack pointer, the return value, and for Zephyr R4-R11 and S16-S31.
+                SavedContext c{zephyr ? SavedContext::Order::Zephyr : SavedContext::Order::Rtx, 0x20000000, 0x20000006, 0x20000010, 0x20000030};
+                ram.words[0] = 0x20000100;
+                ram.words[1] = (fpu ? 0xEDu : 0xFDu) << 16;
+                size_t at = 64;
+                const auto low = [&](size_t to) { for (uint32_t i = 0; i < 8; i++) ram.words[to + i] = 0x104 + i; };
+                const auto high = [&](size_t to) { for (uint32_t i = 0; i < 16; i++) ram.words[to + i] = 0x210 + i; };
+                if (zephyr) {
+                    low(4);
+                    high(12);
+                } else {
+                    if (fpu) {
+                        high(at);
+                        at += 16;
+                    }
+                    low(at);
+                    at += 8;
+                }
+                for (const uint32_t v : {0x100u, 0x101u, 0x102u, 0x103u, 0x10Cu, 0x08000101u, 0x08000200u, 0x61000000u})
+                    ram.words[at++] = v;
+                for (uint32_t i = 0; fpu && i < 16; i++)
+                    ram.words[at++] = 0x200 + i;
+                if (fpu) {
+                    ram.words[at] = 0x03000000;
+                    at += 2;
+                }
+                const auto text = probe::toText(c);
+                const auto back = probe::savedContextFrom(text);
+                QVERIFY(back && probe::toText(*back) == text && back->order == c.order);
+                auto saved = readSavedRegisters(ram, *back);
+                QVERIFY(saved);
+                for (uint8_t i = 0; i < 13; i++)
+                    QCOMPARE((*saved)[i], 0x100u + i);
+                QCOMPARE((*saved)[13], uint32_t(0x20000000 + 4 * at));
+                QCOMPARE((*saved)[15], 0x08000200u);
+                for (uint8_t i = 0; fpu && i < 32; i++)
+                    QCOMPARE((*saved)[uint8_t(64 + i)], 0x200u + i);
+                QCOMPARE((*saved).contains(33), fpu);
+            }
+        const auto plain = probe::savedContextFrom("0x20000040");
+        QVERIFY(plain && plain->pointer == 0x20000040 && plain->order == SavedContext::Order::Stack);
+        for (const char *bad : {"", "x", "20000000 rtx", "20000000 other 1", "20000000 zephyr 1 2", "20000000 rtx 1 2"})
+            QVERIFY(!probe::savedContextFrom(bad));
     }
 
     void savedRegisters_data()

@@ -982,7 +982,7 @@ std::unique_ptr<Rtos> ScriptHost::readTasks(bool stacks)
 {
     auto rtos = findRtos(elf());
     if (!rtos)
-        fail(QStringLiteral("the program has no FreeRTOS or ThreadX, or was built without debug information for it"));
+        fail(QStringLiteral("the program has no FreeRTOS, ThreadX or RTX5, or was built without debug information for it"));
     Watcher reader;
     for (int i = 0; i < 60; i++) { // each round finds what the next one has to look at
         std::vector<uint32_t> words;
@@ -1049,7 +1049,7 @@ QJsonObject ScriptHost::loadOf(const Recording &rec)
         }
         const auto t = std::find_if(rtos->tasks().begin(), rtos->tasks().end(), [id = id](const auto &x) { return x.id == id; });
         const bool there = t != rtos->tasks().end();
-        tasks.append(QJsonObject{{"name", there ? QString::fromStdString(t->name) : QStringLiteral("0x%1").arg(id, 8, 16, QLatin1Char('0'))},
+        tasks.append(QJsonObject{{"name", there ? QString::fromStdString(t->name) : !id ? QStringLiteral("(none)") : QStringLiteral("0x%1").arg(id, 8, 16, QLatin1Char('0'))},
                                  {"idle", there && t->idle}, {"share", share}});
     }
     return {{"tasks", tasks}, {"interrupts", interrupts}};

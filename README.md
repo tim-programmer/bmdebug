@@ -208,7 +208,7 @@ tasks and call stacks without the board. It holds all of the RAM, which can incl
 
 ### Tasks
 
-If the program contains FreeRTOS or ThreadX, a **Tasks** panel appears: every task with its state,
+If the program contains FreeRTOS, ThreadX or RTX5, a **Tasks** panel appears: every task with its state,
 priority, what it waits for and for how much longer, and its stack. It updates about twice a
 second while the core runs, and cost about 1% of the sampling speed with 17 tasks.
 
@@ -260,6 +260,17 @@ For ThreadX (Azure RTOS):
 - **Stack peak** is missing if the kernel was built with `TX_DISABLE_STACK_FILLING`.
 - The CPU load is only there with the timeline on. The kernel's optional execution profile is not used.
 - Tested on the Cortex-M33 with ThreadX 6.5.2, one core and no modules.
+
+For CMSIS-RTOS2:
+
+- This is only an interface, with a kernel below it. With Arm's own kernel RTX5 (Keil RTX), all of the above works. If it is FreeRTOS or ThreadX, that is
+  what the panel shows, with the names of that kernel. This was not tried.
+- RTX5 has to be compiled with `-g`, not linked as a finished library without debug information. Threads and objects are called by the
+  names in their attributes, or shown as an address if there are none.
+- **Stack peak** needs `OS_STACK_WATERMARK 1`.
+- A thread that has ended and waits for `osThreadJoin()` is not in any of the kernel's lists, so it can be missing.
+- **Ticks left** can be missing for a moment: the kernel counts them along a list, which changes while it is read.
+- Tested on the Cortex-M33 with RTX5 5.9.1, without TrustZone contexts.
 - Ticks of 16 or 32 bits both work.
 - Tested with V11.3.3 on one core. The timeline needs a kernel for one core. Other kernels are
   not supported yet.
@@ -346,6 +357,7 @@ programs in the board's RAM. The first loads its own, and load the PoC program a
     poc/.venv/bin/python poc/host/load.py poc/rtos/build/rtos.elf
     QT_QPA_PLATFORM=offscreen build/rtos_test poc/rtos/build/rtos.elf /tmp    # add "minimal" for that one, "wrap" for ticks16.elf, and "other" while another program runs
     make -C poc/threadx THREADX_DIR=...    # and "threadx" for its build/threadx.elf
+    make -C poc/rtx RTX_DIR=... CMSIS_DIR=...    # and "rtx" for its build/rtx.elf
 
 `flash_test` programs the board from the window. **It overwrites the start of the board's flash.**
 A program of over 250 KB as a fourth argument also tests cancelling:

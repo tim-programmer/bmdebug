@@ -1,5 +1,8 @@
 #include "probe/saved_context.h"
 
+#include <cstdio>
+#include <cstdlib>
+#include <sstream>
 #include <cstring>
 #include <vector>
 
@@ -32,9 +35,50 @@ constexpr Layout kLayouts[] = {
     {-1, 0, 8},  // Cortex-M3, and M0 before: R4-R11
 };
 
+using Registers = std::map<uint8_t, uint32_t>;
+
+// From the chip's own frame. S16-S31 are at `high` if the FPU was in use.
+std::optional<Registers> fromFrame(Memory &memory, uint32_t frame, bool fpu, uint32_t lowAt, uint32_t highAt)
+{
+    std::vector<uint32_t> f, low, high;
+    try {
+        f = readWords(memory, frame, fpu ? 26 : 8);
+        low = readWords(memory, lowAt, 8);
+        if (fpu)
+            high = readWords(memory, highAt, 16);
+    } catch (const std::exception &) { // beyond the end of the memory
+        memory.clearErrors();
+        return std::nullopt;
+    }
+    const uint32_t pc = f[6], xpsr = f[7];
+    // Thumb code, not in an exception, and nothing in the bits that are always 0. Bit 20 can
+    // be set on ARMv8-M: secure code that uses the FPU.
+    if (!(xpsr & 1 << 24) || (xpsr & 0x00E001FF) || (pc & 1) || pc == 0 || pc >= 0xE0000000)
+        return std::nullopt;
+    Registers r;
+    for (uint8_t i = 0; i < 4; i++)
+        r[i] = f[i];
+    for (uint8_t i = 0; i < 8; i++)
+        r[uint8_t(4 + i)] = low[i];
+    r[12] = f[4];
+    r[14] = f[5];
+    r[15] = pc;
+    r[16] = xpsr & ~(1u << 9 | 1u << 20);
+    r[13] = r[18] = frame + (fpu ? 104 : 32) + (xpsr & 1 << 9 ? 4 : 0); // that bit: aligned to 8
+    r[20] = (fpu ? 6u : 2u) << 24;                                      // CONTROL
+    if (fpu) {
+        for (uint8_t i = 0; i < 16; i++) {
+            r[uint8_t(64 + i)] = f[size_t(8 + i)];
+            r[uint8_t(80 + i)] = high[i];
+        }
+        r[33] = f[24];
+    }
+    return r;
+}
+
 } // namespace
 
-std::optional<std::map<uint8_t, uint32_t>> readSavedRegisters(Memory &memory, uint32_t sp)
+std::optional<Registers> readSavedRegisters(Memory &memory, uint32_t sp)
 {
     if (sp & 3)
         return std::nullopt;
@@ -44,43 +88,60 @@ std::optional<std::map<uint8_t, uint32_t>> readSavedRegisters(Memory &memory, ui
             continue;
         const bool fpu = l.exceptionReturn >= 0 && !(saved[size_t(l.exceptionReturn)] & 0x10);
         const bool threadX = fpu && l.exceptionReturn == 0; // LR, S16-S31, R4-R11
-        const uint32_t high = threadX ? sp + 4 : sp + 4 * uint32_t(l.frame), frame = sp + 4 * uint32_t(l.frame) + (fpu ? 64 : 0);
-        std::vector<uint32_t> f, low(saved.begin() + l.r4, saved.begin() + l.r4 + 8);
-        try {
-            f = readWords(memory, frame, fpu ? 26 : 8);
-            if (threadX)
-                low = readWords(memory, high + 64, 8);
-        } catch (const std::exception &) { // beyond the end of the memory
-            memory.clearErrors();
-            continue;
-        }
-        const uint32_t pc = f[6], xpsr = f[7];
-        // Thumb code, not in an exception, and nothing in the bits that are always 0. Bit 20 can
-        // be set on ARMv8-M: secure code that uses the FPU.
-        if (!(xpsr & 1 << 24) || (xpsr & 0x00E001FF) || (pc & 1) || pc == 0 || pc >= 0xE0000000)
-            continue;
-        std::map<uint8_t, uint32_t> r;
-        for (uint8_t i = 0; i < 4; i++)
-            r[i] = f[i];
-        for (uint8_t i = 0; i < 8; i++)
-            r[uint8_t(4 + i)] = low[i];
-        r[12] = f[4];
-        r[14] = f[5];
-        r[15] = pc;
-        r[16] = xpsr & ~(1u << 9 | 1u << 20);
-        r[13] = r[18] = frame + (fpu ? 104 : 32) + (xpsr & 1 << 9 ? 4 : 0); // that bit: aligned to 8
-        r[20] = (fpu ? 6u : 2u) << 24;                                      // CONTROL
-        if (fpu) {
-            const auto s = readWords(memory, high, 16);
-            for (uint8_t i = 0; i < 16; i++) {
-                r[uint8_t(64 + i)] = f[size_t(8 + i)];
-                r[uint8_t(80 + i)] = s[i];
-            }
-            r[33] = f[24];
-        }
-        return r;
+        const uint32_t end = sp + 4 * uint32_t(l.frame), low = sp + 4 * uint32_t(l.r4);
+        if (auto r = fromFrame(memory, end + (fpu ? 64 : 0), fpu, threadX ? low + 64 : low, threadX ? sp + 4 : end))
+            return r;
     }
     return std::nullopt;
+}
+
+std::optional<Registers> readSavedRegisters(Memory &memory, const SavedContext &saved)
+{
+    const uint32_t sp = memory.read32(saved.pointer);
+    if (saved.order == SavedContext::Order::Stack)
+        return readSavedRegisters(memory, sp);
+    if (sp & 3)
+        return std::nullopt;
+    const bool fpu = saved.returnByte && !(memory.readBytes(saved.returnByte, 1).at(0) & 0x10);
+    if (saved.order == SavedContext::Order::Zephyr)
+        return fromFrame(memory, sp, fpu, saved.low, saved.high);
+    return fromFrame(memory, sp + (fpu ? 96 : 32), fpu, fpu ? sp + 64 : sp, sp); // S16-S31, R4-R11
+}
+
+std::string toText(const SavedContext &saved)
+{
+    char text[80];
+    if (saved.order == SavedContext::Order::Stack)
+        std::snprintf(text, sizeof text, "%x", saved.pointer);
+    else if (saved.order == SavedContext::Order::Rtx)
+        std::snprintf(text, sizeof text, "%x rtx %x", saved.pointer, saved.returnByte);
+    else
+        std::snprintf(text, sizeof text, "%x zephyr %x %x %x", saved.pointer, saved.returnByte, saved.low, saved.high);
+    return text;
+}
+
+std::optional<SavedContext> savedContextFrom(const std::string &text)
+{
+    std::istringstream in(text);
+    std::string order;
+    SavedContext c;
+    // Also with 0x in front.
+    const auto next = [&](uint32_t &to) {
+        std::string word;
+        if (!(in >> word))
+            return false;
+        char *end = nullptr;
+        to = uint32_t(std::strtoul(word.c_str(), &end, 16));
+        return !*end;
+    };
+    if (!next(c.pointer))
+        return std::nullopt;
+    if (in >> order) {
+        c.order = order == "rtx" ? SavedContext::Order::Rtx : SavedContext::Order::Zephyr;
+        if ((order != "rtx" && order != "zephyr") || !next(c.returnByte) || (order == "zephyr" && !(next(c.low) && next(c.high))))
+            return std::nullopt;
+    }
+    return in >> order ? std::nullopt : std::optional(c);
 }
 
 } // namespace probe

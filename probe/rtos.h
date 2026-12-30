@@ -1,5 +1,6 @@
 // The tasks of whatever RTOS the target runs.
 #pragma once
+#include "probe/saved_context.h"
 #include "probe/values.h"
 #include "probe/variables.h"
 
@@ -14,7 +15,7 @@ namespace probe {
 struct RtosTask {
     enum class State { Running, Ready, Blocked, Suspended, Deleted };
     uint32_t id = 0; // address of its control block, or 0 for a kernel that idles without a task
-    uint32_t savedStack = 0; // address of its stack pointer while it does not run
+    SavedContext saved;      // where its registers are while it does not run
     std::string name;
     std::optional<uint32_t> number; // counts up with every task created
     std::optional<uint32_t> runTime; // that it had the core, in units of the program's own; wraps
@@ -72,5 +73,6 @@ std::unique_ptr<Rtos> findRtos(const Program &program);
 std::string rtosInSymbols(const std::string &elfPath);
 std::unique_ptr<Rtos> findFreeRtos(const Program &program);
 std::unique_ptr<Rtos> findThreadX(const Program &program);
+std::unique_ptr<Rtos> findRtx(const Program &program);
 
 } // namespace probe

@@ -352,9 +352,27 @@ static void testWrap(const QString &elf)
     CHECK(wraps == 1 && most > 62'000 && most < 65'536 && fewer == 0 && rows > 8);
 }
 
-// ThreadX, which has no task for when there is nothing to do.
-static void testThreadX(const QString &elf, const QString &shots)
+// The other kernels, with programs that are much alike.
+struct Kernel {
+    const char *name, *idle; // what the row is called for when there is nothing to do
+    bool idleIsTask;
+    const char *first, *raised;                    // the row at the top, and the priority of the holder
+    std::vector<std::pair<const char *, const char *>> waits, states;
+};
+static const std::map<std::string, Kernel> kKernels = {
+    {"threadx", {"ThreadX", "(idle)", false, "System Timer Thread", "3 (own 12)",
+                 {{"sender", "space in queue full"}, {"signalled", "semaphore signal"}, {"events", "event flags events (0x5)"}, {"hungry", "memory of heap"},
+                  {"blocked", "a block of blocks"}, {"wanter", "mutex lock, held by holder"}},
+                 {{"stopped", "suspended"}, {"finished", "deleted"}}}},
+    {"rtx", {"RTX5", "osRtxIdle", true, "holder", "48 (own 16)",
+             {{"sender", "space in queue full"}, {"signalled", "semaphore signal"}, {"signalled2", "semaphore signal"}, {"events", "event flags events (0x5)"},
+              {"flags", "thread flags (0x6)"}, {"blocked", "memory pool blocks"}, {"wanter", "mutex lock, held by holder"}, {"joiner", "the end of joined"}},
+             {{"stopped", "suspended"}}}},
+};
+
+static void testKernel(const QString &elf, const QString &shots, const std::string &which)
 {
+    const Kernel &kernel = kKernels.at(which);
     using Session = GdbSession::State;
     MainWindow w;
     w.resize(1500, 950);
@@ -363,7 +381,7 @@ static void testThreadX(const QString &elf, const QString &shots)
     w.start();
     const auto summary = [&] { return w.tasks()->summary()->text(); };
     const auto text = [&](const char *task, int column) { return cell(w, task, column).data().toString(); };
-    WAIT(summary().startsWith("ThreadX, ") && summary().contains(" tasks, tick "));
+    WAIT(summary().startsWith(QString(kernel.name) + ", ") && summary().contains(" tasks, tick "));
     std::printf("      %s\n", qPrintable(summary()));
     // One comes and goes all the time. The table should not look unfinished because of that.
     int sure = 0;
@@ -372,20 +390,33 @@ static void testThreadX(const QString &elf, const QString &shots)
     std::printf("      complete in %d of 100\n", sure);
     CHECK(sure > 75);
     WAIT(text("receiver", TaskModel::WaitingFor) == "data in queue commands");
-    CHECK(text("sender", TaskModel::WaitingFor) == "space in queue full");
-    CHECK(text("signalled", TaskModel::WaitingFor) == "semaphore signal");
-    CHECK(text("events", TaskModel::WaitingFor) == "event flags events (0x5)");
-    CHECK(text("hungry", TaskModel::WaitingFor) == "memory of heap");
-    CHECK(text("blocked", TaskModel::WaitingFor) == "a block of blocks");
-    CHECK(text("wanter", TaskModel::WaitingFor) == "mutex lock, held by holder");
-    CHECK(text("holder", TaskModel::Priority) == "3 (own 12)");
-    CHECK(text("stopped", TaskModel::State) == "suspended" && text("finished", TaskModel::State) == "deleted");
+    for (const auto &[task, what] : kernel.waits) {
+        std::printf("      %s: %s\n", task, qPrintable(text(task, TaskModel::WaitingFor)));
+        CHECK(text(task, TaskModel::WaitingFor) == what);
+    }
+    for (const auto &[task, state] : kernel.states)
+        CHECK(text(task, TaskModel::State) == state);
+    CHECK(text("holder", TaskModel::Priority) == kernel.raised);
     CHECK(w.tasks()->hints()->isHidden());
-    CHECK(text("(idle)", TaskModel::Priority).isEmpty() && text("(idle)", TaskModel::StackNow).isEmpty());
-    // The most urgent at the top, and that is the lowest number.
+    CHECK(kernel.idleIsTask || (text(kernel.idle, TaskModel::Priority).isEmpty() && text(kernel.idle, TaskModel::StackNow).isEmpty()));
+    // The most urgent at the top, which can be the lowest number.
     const auto *rows = w.tasks()->table()->model();
-    CHECK(rows->index(0, 0).data().toString() == "System Timer Thread" && rows->index(rows->rowCount() - 1, 0).data().toString() == "(idle)");
-    CHECK(text("worker", TaskModel::TicksLeft).remove(',').toInt() <= 10);
+    CHECK(rows->index(0, 0).data().toString() == kernel.first && rows->index(rows->rowCount() - 1, 0).data().toString() == kernel.idle);
+    // Always there, however busy the kernel is with its lists.
+    int told = 0;
+    int least = 1000;
+    QStringList seen;
+    for (int i = 0; i < 100; i++, QTest::qWait(50)) {
+        const QString left = text("sleeper", TaskModel::TicksLeft);
+        told += !left.isEmpty() && QString(left).remove(',').toInt() <= 5100;
+        if (seen.isEmpty() || seen.back() != left)
+            seen << left;
+        if (const QString worker = text("worker", TaskModel::TicksLeft); !worker.isEmpty())
+            least = std::min(least, worker.toInt());
+    }
+    std::printf("      ticks left in %d of 100: %s; worker at least %d\n", told, qPrintable(seen.join(' ')), least);
+    CHECK(told >= 70); // about ten refreshes, and now and then the list changes too much to tell
+    CHECK(least <= 10);
     // Once the thread has gone as deep as it goes, it counts the rest itself.
     const Program program = readProgram(elf.toStdString());
     CHECK(w.setPlotted("g_deep_free", true));
@@ -403,10 +434,10 @@ static void testThreadX(const QString &elf, const QString &shots)
             n << r.name;
         return n;
     };
-    WAIT(names().contains("worker") && names().contains("quick") && names().contains("(idle)"));
+    WAIT(names().contains("worker") && names().contains("quick") && names().contains(kernel.idle));
     std::printf("      rows: %s\n", qPrintable(names().join(", ")));
     // The most urgent one first.
-    CHECK(names().indexOf("quick") < names().indexOf("worker") && names().indexOf("worker") < names().indexOf("(idle)"));
+    CHECK(names().indexOf("quick") < names().indexOf("worker") && names().indexOf("worker") < names().indexOf(kernel.idle));
     QTest::qWait(3000);
     const double end = w.taskHistory().time(w.taskHistory().end() - 1);
     std::map<QString, double> load;
@@ -419,20 +450,20 @@ static void testThreadX(const QString &elf, const QString &shots)
     }
     for (const auto &[name, share] : load)
         std::printf("      %s %.1f%%\n", qPrintable(name), 100 * share);
-    CHECK(std::abs(sum - 1) < 1e-9 && load["worker"] > 0.1 && load["(idle)"] > 0.2 && load["(idle)"] < 0.9);
-    WAIT(summary().contains("% busy") && text("(idle)", TaskModel::Load).endsWith("%"));
+    CHECK(std::abs(sum - 1) < 1e-9 && load["worker"] > 0.1 && load[kernel.idle] > 0.2 && load[kernel.idle] < 0.9);
+    WAIT(summary().contains("% busy") && text(kernel.idle, TaskModel::Load).endsWith("%"));
     std::printf("      %s\n", qPrintable(summary()));
     // With interrupts. Waiting inside PendSV is not one.
     w.tasks()->setInterrupts(true);
     QTest::qWait(2500);
     const auto percent = [&](const char *row) { return 100 * cell(w, row, TaskModel::Load).data(TaskModel::SortRole).toDouble(); };
-    std::printf("      idle %.1f%%, interrupts %.1f%%\n", percent("(idle)"), percent("(interrupts)"));
-    CHECK(percent("(idle)") > 20 && percent("(interrupts)") > 0.1 && percent("(interrupts)") < 20);
+    std::printf("      idle %.1f%%, interrupts %.1f%%\n", percent(kernel.idle), percent("(interrupts)"));
+    CHECK(percent(kernel.idle) > 20 && percent("(interrupts)") > 0.1 && percent("(interrupts)") < 20);
     int ids = 0;
     for (int i = 0; i < rows->rowCount(); i++)
-        ids += rows->index(i, 0).data().toString() == "(idle)";
+        ids += rows->index(i, 0).data().toString() == kernel.idle;
     CHECK(ids == 1 && rows->index(0, 0).data().toString() == "(interrupts)");
-    w.grab().save(shots + "/threadx.png");
+    w.grab().save(shots + "/" + QString::fromStdString(which) + ".png");
     w.tasks()->setInterrupts(false);
 
     // Where they wait.
@@ -444,16 +475,19 @@ static void testThreadX(const QString &elf, const QString &shots)
     w.toggleHalt();
     WAIT(w.status().core == RunControl::State::Halted);
     QTest::qWait(1000);
-    for (const auto &[task, function] : std::initializer_list<std::pair<const char *, const char *>>{
-             {"receiver", "receiver"}, {"sender", "sender"}, {"signalled", "signalled"}, {"events", "events"}, {"hungry", "hungry"},
-             {"blocked", "blocked"}, {"stopped", "stopped"}, {"holder", "holder"}, {"wanter", "wanter"}, {"sleeper", "sleeper"}, {"filter", "settle"}}) {
+    std::vector<std::pair<const char *, const char *>> where = kernel.waits;
+    for (auto &[task, function] : where)
+        function = task;
+    where.insert(where.end(), {{"receiver", "receiver"}, {"stopped", "stopped"}, {"holder", "holder"}, {"sleeper", "sleeper"}, {"filter", "settle"}});
+    for (const auto &[task, function] : where) {
         emit w.tasks()->table()->activated(cell(w, task, 0));
-        CHECK(QTest::qWaitFor([&] { return gdb.shownTask() == task && place().line > 0 && std::any_of(gdb.frames().begin(), gdb.frames().end(), [&](const auto &f) { return f.function == function; }); }, 5000));
+        CHECK(QTest::qWaitFor([&] { return gdb.shownTask() == task && place().function == function && place().line > 0; }, 5000));
         QStringList calls;
         for (const auto &f : gdb.frames())
             calls << f.function;
         std::printf("      %s: %s\n", task, qPrintable(calls.join(" < ")));
-        CHECK(!calls.contains("??") && calls.size() < 12);
+        // What RTX5 starts a thread with was called by nobody.
+        CHECK((!calls.contains("??") || calls.indexOf("??") == calls.indexOf("osThreadEntry") + 1) && calls.size() < 12);
     }
     const auto held = [&] {
         for (const auto &v : gdb.locals())
@@ -461,18 +495,15 @@ static void testThreadX(const QString &elf, const QString &shots)
                 return v.value;
         return QString();
     };
-    // It is in the kernel. Two calls up is what called it.
-    for (int i = 0; i < int(gdb.frames().size()); i++)
-        if (gdb.frames()[size_t(i)].function == "settle")
-            gdb.selectFrame(i);
     WAIT(held() == "7.5");
-    w.grab().save(shots + "/threadx-stack.png");
+    w.grab().save(shots + "/" + QString::fromStdString(which) + "-stack.png");
     gdb.showCore();
     WAIT(gdb.shownTask().isEmpty());
-    // The idle one has no stack to show.
-    emit w.tasks()->table()->activated(cell(w, "(idle)", 0));
-    QTest::qWait(500);
-    CHECK(gdb.shownTask().isEmpty() && gdb.state() == Session::Halted);
+    if (!kernel.idleIsTask) { // it has no stack to show
+        emit w.tasks()->table()->activated(cell(w, kernel.idle, 0));
+        QTest::qWait(500);
+        CHECK(gdb.shownTask().isEmpty() && gdb.state() == Session::Halted);
+    }
     gdb.resume();
     WAIT(gdb.state() == Session::Running);
     w.stop();
@@ -505,9 +536,9 @@ try {
     QApplication::setApplicationName("rtos-test");
     QSettings().clear();
     if (argc < 3)
-        return std::puts("usage: rtos_test RTOS_ELF SCREENSHOT_DIR [minimal|wrap|other|threadx]"), 2;
+        return std::puts("usage: rtos_test RTOS_ELF SCREENSHOT_DIR [minimal|wrap|other|threadx|rtx]"), 2;
     if (argc > 3 && argv[3] != std::string("minimal")) {
-        argv[3] == std::string("wrap") ? testWrap(argv[1]) : argv[3] == std::string("threadx") ? testThreadX(argv[1], argv[2]) : testOther(argv[1], argv[2]);
+        argv[3] == std::string("wrap") ? testWrap(argv[1]) : kKernels.contains(argv[3]) ? testKernel(argv[1], argv[2], argv[3]) : testOther(argv[1], argv[2]);
         std::printf("%d failures\n", failures);
         return failures != 0;
     }

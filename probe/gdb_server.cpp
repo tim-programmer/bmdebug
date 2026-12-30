@@ -342,7 +342,7 @@ std::optional<std::map<uint8_t, uint32_t>> Session::registersOf(Memory &m, uint3
     for (const auto &t : m_rtos->tasks())
         if (t.id == task)
             try {
-                return readSavedRegisters(m, m.read32(t.savedStack));
+                return readSavedRegisters(m, t.saved);
             } catch (const std::exception &) {
                 m.clearErrors();
             }
@@ -455,11 +455,12 @@ std::string Session::monitor(const std::string &command)
     if (command == "registers live") {
         m_saved.reset();
     } else if (command.starts_with("registers at ")) {
-        std::string_view rest = std::string_view(command).substr(13);
-        const uint32_t pointer = number(rest);
+        const auto saved = savedContextFrom(command.substr(13));
+        if (!saved)
+            throw std::runtime_error("that is no address");
         core([&](Memory &m, RunControl &c) {
             needHalt(c);
-            m_saved = readSavedRegisters(m, m.read32(pointer));
+            m_saved = readSavedRegisters(m, *saved);
         });
         if (!m_saved)
             throw std::runtime_error("no saved registers there");

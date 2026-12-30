@@ -1208,10 +1208,10 @@ void MainWindow::showTask(const probe::RtosTask &task)
     }
     if (task.state == probe::RtosTask::State::Running)
         gdb.showCore();
-    else if (!task.savedStack)
+    else if (!task.saved.pointer)
         statusBar()->showMessage(tr("The kernel has no task for this, and so no call stack."), 8000);
     else
-        gdb.showTask(QString::fromUtf8(task.name), task.savedStack);
+        gdb.showTask(QString::fromUtf8(task.name), task.saved);
 }
 
 CodePlace MainWindow::placeOf(uint32_t address) const

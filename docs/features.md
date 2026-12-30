@@ -20,7 +20,7 @@ of them was tried out. What the app can do already is in `README.md` and `docs/d
   their own: see `README.md` and `docs/debugging.md`.
 - **Plots of 64-bit integers and `double`**, and a **choice of how many samples to keep**: see `README.md`.
 - **Tasks as threads, and flash, for your own GDB**: through **Serve GDB**, see `docs/debugging.md`.
-- **ThreadX** in the task table, next to FreeRTOS: see `README.md`.
+- **ThreadX**, and **RTX5** for CMSIS-RTOS2, in the task table next to FreeRTOS: see `README.md`.
 - **Profile, task load and tasks in scripts**: see `docs/scripting.md`.
 - **The profile in snapshots**: see `docs/debugging.md`.
 - **Following pointers** in the variable tree and the watch list: see `README.md`.

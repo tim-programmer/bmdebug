@@ -7,7 +7,9 @@ std::unique_ptr<Rtos> findRtos(const Program &program)
 {
     if (auto rtos = findFreeRtos(program))
         return rtos;
-    return findThreadX(program);
+    if (auto rtos = findThreadX(program))
+        return rtos;
+    return findRtx(program);
 }
 
 std::string rtosInSymbols(const std::string &elfPath)
@@ -15,6 +17,8 @@ std::string rtosInSymbols(const std::string &elfPath)
     const auto symbols = readVariables(elfPath);
     if (symbols.contains("_tx_thread_created_ptr") && symbols.contains("_tx_thread_current_ptr"))
         return "ThreadX";
+    if (symbols.contains("osRtxInfo"))
+        return "RTX5";
     return symbols.contains("pxReadyTasksLists") && (symbols.contains("pxCurrentTCB") || symbols.contains("pxCurrentTCBs")) ? "FreeRTOS" : "";
 }
 

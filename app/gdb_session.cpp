@@ -455,10 +455,13 @@ void GdbSession::refresh()
 // A waiting task is always somewhere inside the kernel. What called that is of more interest.
 int GdbSession::firstOwnFrame() const
 {
+    // By a file of FreeRTOS, ThreadX or RTX5, and how many folders up from it the kernel begins.
+    static constexpr std::pair<const char *, int> files[] = {{"/tasks.c", 1}, {"/common/src/tx_thread_create.c", 3}, {"/Source/rtx_thread.c", 2}};
     QString kernel;
     for (const QString &s : m_sources)
-        if (s.endsWith(QLatin1String("/tasks.c")))
-            kernel = s.chopped(7);
+        for (const auto &[file, up] : files)
+            if (s.endsWith(QLatin1String(file)))
+                kernel = s.section(QLatin1Char('/'), 0, -1 - up) + QLatin1Char('/');
     if (!kernel.isEmpty())
         for (size_t i = 0; i < m_frames.size(); i++)
             if (!m_frames[i].file.isEmpty() && !m_frames[i].file.startsWith(kernel))
@@ -466,11 +469,11 @@ int GdbSession::firstOwnFrame() const
     return 0;
 }
 
-void GdbSession::showTask(const QString &name, uint32_t savedStack)
+void GdbSession::showTask(const QString &name, const probe::SavedContext &saved)
 {
     if (m_state != State::Halted || m_pausing)
         return;
-    send(QStringLiteral("-interpreter-exec console \"monitor registers at %1\"").arg(savedStack, 0, 16),
+    send(QStringLiteral("-interpreter-exec console \"monitor registers at %1\"").arg(QString::fromStdString(toText(saved))),
          [this, name, epoch = m_epoch](const MiRecord &r) {
         if (epoch != m_epoch)
             return; // something else happened meanwhile, and undoes it too

@@ -2,6 +2,7 @@
 // target too, and only connects when told to, because connecting halts the core.
 #pragma once
 #include "app/path_map.h"
+#include "probe/saved_context.h"
 #include "app/mi.h"
 
 #include <memory>
@@ -95,7 +96,7 @@ public:
     void selectFrame(int level);
     // Shows the frames of a task that is not running, given where its stack pointer was saved.
     // This lasts until the core moves, or showCore().
-    void showTask(const QString &name, uint32_t savedStack);
+    void showTask(const QString &name, const probe::SavedContext &saved);
     void showCore();
     // The halted core has changed without GDB having done that, for instance by a reset.
     void lookAgain();
