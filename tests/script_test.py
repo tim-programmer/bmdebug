@@ -61,6 +61,17 @@ class Scripts(unittest.TestCase):
             self.assertEqual(t["queue.uxMessagesWaiting"], 8)
         self.assertEqual(self.finish(), ["running"])
 
+    def test_no_time(self):  # the imitation can tell none of this, and has to say so
+        with self.connect() as t:
+            t.write(0x20000000, bytes(0x640))
+            with self.assertRaisesRegex(bmdebug.Error, "does not tell where"):
+                t.profile(0.1)
+            for ask in (t.tasks, t.load):
+                with self.assertRaisesRegex(bmdebug.Error, "scheduler has not been started"):
+                    ask()
+            self.assertGreater(len(t.record("xTickCount", 0.2)), 5)  # nothing is left behind
+        self.assertEqual(self.finish(), ["running"])
+
     def test_memory(self):
         with bmdebug.connect(server=self.server) as t:  # without an ELF
             t.write(0x20000101, b"abcdefg")

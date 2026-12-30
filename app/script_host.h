@@ -4,6 +4,7 @@
 #include "app/packs.h"
 #include "probe/flash.h"
 #include "probe/live_sampler.h"
+#include "probe/rtos.h"
 #include "probe/rtt.h"
 #include "probe/source_lines.h"
 
@@ -58,6 +59,7 @@ public:
 private:
     using Clock = std::chrono::steady_clock;
     struct Recording {
+        enum class Kind { Values, Profile, Load } kind = Kind::Values;
         std::vector<probe::Variable> inputs;  // what is sampled
         std::vector<Expression> expressions;
         std::vector<size_t> columns;          // for each name, in the rows of inputs and then expressions
@@ -78,6 +80,10 @@ private:
     QJsonValue takeText(const QJsonObject &r);
     void startRecording(const QJsonObject &r);
     QJsonValue stopRecording();
+    QJsonObject profileOf(const Recording &rec) const;
+    QJsonObject loadOf(const Recording &rec);
+    std::unique_ptr<probe::Rtos> readTasks(bool stacks); // `stacks`: takes the time to search those. Throws if there are none
+    QJsonValue tasks();
     QJsonObject state();
     QJsonObject waitHalted(double seconds); // throws if it does not
     [[noreturn]] void complainHalted(const QString &meanwhile);

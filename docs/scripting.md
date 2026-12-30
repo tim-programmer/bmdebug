@@ -90,6 +90,7 @@ A program made for RAM is gone after a reset: use `board.program()` instead of `
 | Plot | `plot(names...)`, `unplot(names...)`, only with `window()` |
 | Record | `record(names, seconds)`, or `with t.recording(names) as r:` to do other things meanwhile |
 | Recording | `r["name"]`, `r.time`, `len(r)`, `r.rate`, `r.lost`, `r.restarts`, `r.save_csv(path)` |
+| Time | `profile(seconds)` for the functions, `load(seconds)` for FreeRTOS tasks and interrupts, `tasks()`; `with t.profiling() as p:` and `with t.measuring_load() as l:` to do other things meanwhile |
 | Wait | `wait_until("g_state == 3", timeout)` |
 | Keep | `snapshot("crash.core")`, for the window to open later (see `docs/debugging.md`) |
 | Text | `text(timeout)`, `wait_text(pattern, timeout)`, `send(text)`, through SEGGER RTT |
@@ -98,6 +99,9 @@ A program made for RAM is gone after a reset: use `board.program()` instead of `
 - **Values:** structs are dictionaries, arrays are lists, enums are their names, and text in a `char` array is a string. A dictionary
   with only some members changes only those. A value that does not fit is refused before anything is written.
 - **Expressions** in `record` and `wait_until` are those of the window: see `README.md`.
+- **Shares of the time** are from 0 to 1, by sampling. The more seconds, the better: 1 s has some 10,000 samples. So a test can say
+  `assert t.load(2).idle > 0.2`, `assert t.profile()["crc32"] < 0.05`, or that no task is short of stack:
+  `assert all(x["stack_size"] - x["stack_peak"] > 100 for x in t.tasks())`.
 - **Chips:** `chip` is not needed for a program in RAM, for most GDB servers, or if the window has programmed that ELF before.
 
 ## Good to know
@@ -130,5 +134,5 @@ through a window: `tests/script_window.cpp`.
 
 ## Not planned
 
-Stepping by source line, call stacks and local variables, since those come from GDB, which has Python scripting itself. Events, profile
-and FreeRTOS tasks can follow later.
+Stepping by source line, call stacks and local variables, since those come from GDB, which has Python scripting itself. The events of
+SystemView can follow later.

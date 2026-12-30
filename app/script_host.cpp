@@ -1,9 +1,12 @@
 #include "app/script_host.h"
 #include "app/packs.h"
+#include "app/profile.h"
+#include "app/task_load.h"
 #include "probe/core_file.h"
 #include "probe/elf_symbols.h"
 #include "probe/faults.h"
 #include "probe/flash.h"
+#include "probe/watcher.h"
 
 #include <QCryptographicHash>
 #include <QDateTime>
@@ -415,6 +418,8 @@ QJsonValue ScriptHost::carryOut(const QString &what, const QJsonObject &r)
         return waitUntil(r);
     if (what == "snapshot")
         return saveSnapshot(text(r, "path"));
+    if (what == "tasks")
+        return tasks();
     if (what == "record") {
         startRecording(r);
         return {};
@@ -827,6 +832,18 @@ void ScriptHost::startRecording(const QJsonObject &r)
         return rec.inputs.size() - 1;
     };
     std::vector<std::optional<size_t>> plain;
+    if (r["kind"] == "profile") {
+        rec.kind = Recording::Kind::Profile;
+        plain.push_back(input(Profile::counter()));
+    } else if (r["kind"] == "load") {
+        rec.kind = Recording::Kind::Load;
+        const auto rtos = readTasks(false);
+        const auto current = rtos->current();
+        if (!current)
+            fail(QStringLiteral("this does not work with a kernel that runs on several cores"));
+        plain.push_back(input(*current));
+        plain.push_back(input({"interrupt", 0xE000ED04, Type::U32})); // ICSR
+    }
     for (const auto &n : r["names"].toArray()) {
         const std::string name = n.toString().toStdString();
         if (const auto v = elf().find(name)) {
@@ -921,10 +938,121 @@ QJsonValue ScriptHost::stopRecording()
     const auto status = m_sampler.status();
     if (status.state != State::Running)
         throw ScriptError("connection", QString::fromStdString(status.error));
+    if (rec.kind != Recording::Kind::Values) {
+        QJsonObject result = rec.kind == Recording::Kind::Profile ? profileOf(rec) : loadOf(rec);
+        result["seconds"] = rec.data[0].size() > 1 ? rec.data[0].back() - rec.data[0].front() : 0;
+        return result;
+    }
     QJsonArray columns;
     for (const auto &c : rec.data)
         columns.append(QString::fromLatin1(QByteArray(reinterpret_cast<const char *>(c.data()), qsizetype(c.size() * sizeof(double))).toBase64()));
     return QJsonObject{{"columns", columns}, {"lost", qint64(rec.lost + status.dropped - rec.dropped)}, {"restarts", qint64(status.restarts - rec.restarts)}};
+}
+
+QJsonObject ScriptHost::profileOf(const Recording &rec) const
+{
+    elf();
+    Profile profile([this](uint32_t pc) {
+        const auto p = m_lines->find(pc);
+        return CodePlace{QString::fromStdString(plainName(p.function.empty() ? m_lines->symbol(pc) : p.function)), QString::fromStdString(p.file), p.line};
+    });
+    Profile::Counts counts;
+    for (const double pc : rec.data[1])
+        if (std::isfinite(pc) && pc != double(0xFFFFFFFF)) // halted
+            counts[uint32_t(pc)]++;
+    profile.restore(std::move(counts), 0);
+    auto all = profile.all();
+    while (!all.complete) // it stops now and then, for the sake of the window
+        all = profile.all();
+    if (all.unsupported)
+        fail(QStringLiteral("this core does not tell where it is while it runs, so there is no profile"));
+    if (!all.samples)
+        fail(QStringLiteral("the core did not run, so there is no profile"));
+    QJsonArray functions;
+    for (const auto &f : all.functions) {
+        QJsonArray lines;
+        for (const auto &l : f.lines)
+            lines.append(QJsonObject{{"file", l.file}, {"line", l.line}, {"address", qint64(l.address)}, {"samples", qint64(l.samples)}});
+        functions.append(QJsonObject{{"name", f.name}, {"samples", qint64(f.samples)}, {"lines", lines}});
+    }
+    return {{"samples", qint64(all.samples)}, {"functions", functions}};
+}
+
+std::unique_ptr<Rtos> ScriptHost::readTasks(bool stacks)
+{
+    auto rtos = findRtos(elf());
+    if (!rtos)
+        fail(QStringLiteral("the program has no FreeRTOS, or was built without debug information for it"));
+    Watcher reader;
+    for (int i = 0; i < 60; i++) { // each round finds what the next one has to look at
+        std::vector<uint32_t> words;
+        rtos->addWords(words);
+        reader.request(std::move(words));
+        call([&](Memory &m, RunControl &) { reader.finish(m); });
+        if (const auto s = reader.take())
+            rtos->update(*s);
+        const auto &all = rtos->tasks();
+        if (rtos->complete() && i > 3 && (!stacks || std::all_of(all.begin(), all.end(), [](const auto &t) { return t.stackPeak || !t.stackSize; })))
+            break;
+        wait(1);
+    }
+    if (!rtos->doubt().empty())
+        fail(QStringLiteral("the tasks cannot be read: %1").arg(QString::fromStdString(rtos->doubt())));
+    if (!rtos->started())
+        fail(QStringLiteral("the scheduler has not been started yet"));
+    return rtos;
+}
+
+QJsonValue ScriptHost::tasks()
+{
+    const auto rtos = readTasks(true);
+    QJsonArray all;
+    for (const auto &t : rtos->tasks()) {
+        const char *state = "";
+        switch (t.state) {
+        case RtosTask::State::Running: state = "running"; break;
+        case RtosTask::State::Ready: state = "ready"; break;
+        case RtosTask::State::Blocked: state = "blocked"; break;
+        case RtosTask::State::Suspended: state = "suspended"; break;
+        case RtosTask::State::Deleted: state = "deleted"; break;
+        }
+        const auto known = [](const std::optional<uint32_t> &v) { return v ? QJsonValue(qint64(*v)) : QJsonValue(); };
+        all.append(QJsonObject{{"name", QString::fromStdString(t.name)}, {"state", state}, {"idle", t.idle}, {"priority", qint64(t.priority)},
+                               {"waiting_for", QString::fromStdString(t.waitingFor)}, {"stack_size", known(t.stackSize)}, {"stack_peak", known(t.stackPeak)}});
+    }
+    return all;
+}
+
+QJsonObject ScriptHost::loadOf(const Recording &rec)
+{
+    const size_t count = rec.data[0].size();
+    std::vector<double> rows, one;
+    rows.reserve(3 * count);
+    for (size_t i = 0; i < count; i++)
+        rows.insert(rows.end(), {rec.data[0][i], rec.data[1][i], rec.data[2][i]});
+    markInterrupts(rec.inputs, rows, rec.inputs[0], rec.inputs[1]);
+    for (size_t i = 0; i < rows.size(); i += 3)
+        one.insert(one.end(), {rows[i], rows[i + 1]});
+    History history(std::bit_ceil(std::max<size_t>(count, 2)));
+    history.setVariables({rec.inputs[0]});
+    history.append({rec.inputs[0]}, one);
+    const auto load = count ? taskLoad(history, rec.data[0].front(), rec.data[0].back()) : std::map<uint32_t, double>();
+    if (load.empty())
+        fail(QStringLiteral("the core did not run, so there is no load"));
+    const auto rtos = readTasks(false); // now, as there may be new ones
+    QJsonArray tasks;
+    QJsonObject interrupts;
+    for (const auto &[id, share] : load) {
+        if (isInterrupt(id)) {
+            interrupts[QString::number(id)] = share;
+            continue;
+        }
+        const auto t = std::find_if(rtos->tasks().begin(), rtos->tasks().end(), [id = id](const auto &x) { return x.id == id; });
+        const bool there = t != rtos->tasks().end();
+        tasks.append(QJsonObject{{"name", there ? QString::fromStdString(t->name) : QStringLiteral("0x%1").arg(id, 8, 16, QLatin1Char('0'))},
+                                 {"idle", there && t->idle}, {"share", share}});
+    }
+    return {{"tasks", tasks}, {"interrupts", interrupts}};
 }
 
 QJsonValue ScriptHost::value(const Node &n, const Bytes &bytes, uint32_t start) const

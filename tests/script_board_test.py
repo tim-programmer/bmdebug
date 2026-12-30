@@ -17,6 +17,7 @@ import bmdebug  # noqa: E402
 
 POC = ROOT / "poc/firmware/build/poc.elf"
 FLASH = ROOT / "poc/firmware/build/poc-flash.elf"
+RTOS = ROOT / "poc/rtos/build/rtos.elf"
 FAULTS = ROOT / "poc/faults/build/faults.elf"
 WINDOW = os.environ.get("SCRIPT_WINDOW")
 connect = bmdebug.window if WINDOW else bmdebug.connect
@@ -211,6 +212,43 @@ def test_reset(t):
     assert t.state().halted
     t.program()  # the reset has undone what the RAM program needs
     t.wait_until("g_counter > 10")
+
+
+def test_profile(t):
+    p = t.profile(0.5)
+    assert p.samples > 1000 and 0.4 < p.seconds < 1 and math.isclose(sum(p.functions.values()), 1)
+    assert 0.01 < p["SysTick_Handler"] < 0.9 and p["nothing"] == 0 and "SysTick_Handler" in p
+    assert list(p.functions.values()) == sorted(p.functions.values(), reverse=True)
+    assert any(file == "main.c" and line > 0 for file, line in p.lines)
+    with t.profiling() as p:
+        with pytest.raises(bmdebug.Error, match="being recorded already"):
+            t.record("g_counter", 0.1)
+        t.wait_until(f"g_counter > {t['g_counter']} + 1000")
+    assert p.samples > 200
+    with pytest.raises(bmdebug.Error, match="no FreeRTOS"):
+        t.load()
+    t.halt()
+    with pytest.raises(bmdebug.Error):
+        t.profile(0.1)
+    t.resume()
+    assert len(t.record("g_counter", 0.2)) > 100
+
+
+def test_tasks(board):
+    board.close()
+    with connect(RTOS) as r:
+        r.program()
+        r.wait_until("xSchedulerRunning == 1")
+        time.sleep(0.5)
+        tasks = {x["name"]: x for x in r.tasks()}
+        assert tasks["IDLE"]["idle"] and tasks["wanter"]["priority"] == 5 and tasks["stopped"]["state"] == "suspended"
+        assert tasks["worker"]["stack_size"] >= 600 and 0 < tasks["worker"]["stack_peak"] < tasks["worker"]["stack_size"]
+        load = r.load(1)
+        assert math.isclose(sum(load.tasks.values()) + sum(load.interrupts.values()), 1)
+        assert load["busy"] > 0.05 and load["worker"] > 0.01 and 0.001 < load.idle == load["IDLE"] < 0.1 and load["suspended"] == 0
+        assert load.interrupts and all(1 < n < 200 for n in load.interrupts)
+        print(load, load.interrupts)
+        assert r.profile(0.5)["busy"] > 0.02
 
 
 def test_faults(board, tmp_path):

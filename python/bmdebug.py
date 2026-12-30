@@ -307,6 +307,9 @@ class Recording:
         self.restarts = 0   # resets of the target during the recording
         self._columns = {n: array.array("d") for n in self.names}
 
+    def _start(self):
+        return {"names": self.names}
+
     def _fill(self, result):
         columns = []
         for text in result["columns"]:
@@ -353,13 +356,94 @@ class Recording:
         return f"<Recording of {', '.join(self.names)}: {len(self)} samples>"
 
 
+class Profile:
+    """Which functions took the time: p["main"] is the share of main, from 0 to 1, and p.functions
+    has all of them, the largest first. p.lines has them by line, such as ("main.c", 42)."""
+
+    def __init__(self):
+        self.samples = 0
+        self.seconds = 0.0
+        self.functions = {}
+        self.lines = {}
+
+    def _start(self):
+        return {"kind": "profile"}
+
+    def _fill(self, result):
+        self.samples = result["samples"]
+        self.seconds = result["seconds"]
+        for f in result["functions"]:
+            name = f["name"] or "(unknown)"
+            self.functions[name] = self.functions.get(name, 0) + f["samples"] / self.samples
+            for at in f["lines"]:
+                if at["line"]:
+                    key = (re.split(r"[/\\]", at["file"])[-1], at["line"])
+                    self.lines[key] = self.lines.get(key, 0) + at["samples"] / self.samples
+        for shares in (self.functions, self.lines):
+            ordered = sorted(shares.items(), key=lambda item: -item[1])
+            shares.clear()
+            shares.update(ordered)
+
+    def __getitem__(self, name):
+        return self.functions.get(name, 0.0)
+
+    def __contains__(self, name):
+        return name in self.functions
+
+    def __iter__(self):
+        return iter(self.functions)
+
+    def __repr__(self):
+        return "<Profile: " + ", ".join(f"{n} {s:.1%}" for n, s in list(self.functions.items())[:5]) + f", {self.samples} samples>"
+
+
+class Load:
+    """How much of the time each task had the core, from 0 to 1: load["worker"].
+
+    tasks       the shares of all tasks that ran, by name, the largest first
+    idle        that of the idle task
+    interrupts  those of the interrupts, by their number in the vector table. SysTick is 15, and the
+                chip's own begin at 16. What interrupts take is not in the tasks' shares.
+    """
+
+    def __init__(self):
+        self.seconds = 0.0
+        self.tasks = {}
+        self.idle = 0.0
+        self.interrupts = {}
+
+    def _start(self):
+        return {"kind": "load"}
+
+    def _fill(self, result):
+        self.seconds = result["seconds"]
+        for t in sorted(result["tasks"], key=lambda t: -t["share"]):
+            self.tasks[t["name"]] = self.tasks.get(t["name"], 0) + t["share"]
+            if t["idle"]:
+                self.idle += t["share"]
+        self.interrupts = {int(n): share for n, share in result["interrupts"].items()}
+
+    def __getitem__(self, name):
+        return self.tasks.get(name, 0.0)
+
+    def __contains__(self, name):
+        return name in self.tasks
+
+    def __iter__(self):
+        return iter(self.tasks)
+
+    def __repr__(self):
+        shares = [*self.tasks.items(), ("interrupts", sum(self.interrupts.values()))]
+        return "<Load: " + ", ".join(f"{n} {s:.1%}" for n, s in shares) + ">"
+
+
 class _Running:
-    def __init__(self, target, names):
+    def __init__(self, target, recording):
         self._target = target
-        self._recording = Recording(names)
+        self._recording = recording
 
     def __enter__(self):
-        self._target._ask("record", names=self._recording.names)
+        self._target._ask("record", **self._recording._start())
         return self._recording
 
     def __exit__(self, kind, *_):
@@ -507,13 +591,38 @@ class Target:
 
     def recording(self, names):
         """Records while the block runs: with t.recording(["speed"]) as r: ... r is filled at its end."""
-        return _Running(self, [names] if isinstance(names, str) else names)
+        return _Running(self, Recording([names] if isinstance(names, str) else names))
 
     def record(self, names, seconds):
         """Records variables and expressions, such as "target - speed", for some time."""
         with self.recording(names) as r:
             time.sleep(seconds)
         return r
+
+    def profiling(self):
+        """Finds out where the time goes while the block runs: with t.profiling() as p: ..."""
+        return _Running(self, Profile())
+
+    def profile(self, seconds=1):
+        """Which functions take the time. The program needs no change for it."""
+        with self.profiling() as p:
+            time.sleep(seconds)
+        return p
+
+    def measuring_load(self):
+        """Finds out which tasks have the core while the block runs: with t.measuring_load() as load: ..."""
+        return _Running(self, Load())
+
+    def load(self, seconds=1):
+        """How much of the time each FreeRTOS task, and the interrupts, have the core."""
+        with self.measuring_load() as load:
+            time.sleep(seconds)
+        return load
+
+    def tasks(self):
+        """The FreeRTOS tasks: dictionaries with name, state, priority, idle, waiting_for, stack_size and
+        stack_peak, the most it ever used. These two are in bytes, or None if the program does not tell."""
+        return self._ask("tasks")
 
     def wait_until(self, condition, timeout=5):
         """Waits until an expression is true, such as "g_state == 3", and returns its value."""
