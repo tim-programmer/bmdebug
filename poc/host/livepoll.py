@@ -59,6 +59,9 @@ def load_and_run(target, core, segments, entry):
     core.write32(0xE000ED0C, 0x05FA0002)
     base = segments[0][0]
     core.write32(VTOR, base)
+    # It may have been where it does not want to be interrupted, and a reset does not always end that.
+    for mask in ("primask", "basepri", "faultmask", "control"):
+        core.write_core_register(mask, 0)
     core.write_core_register("msplim_s", 0)
     core.write_core_register("sp", core.read32(base))
     core.write_core_register("xpsr", 0x01000000)
