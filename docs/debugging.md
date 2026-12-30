@@ -116,6 +116,25 @@ one, set `gdb` in `~/.config/bmdebug/bmdebug.conf` to its path.
 - Members are found by the type of what is before them. If that is not a plain variable, as in
   `next()->count`, any member of that name counts.
 
+## Chips with several cores
+
+Choose the core next to the SWD clock, and open the ELF of the program that runs on it. It takes effect at the next Start. Everything then
+is about that core: halting, breakpoints, registers, plots and the profile. The others go on by themselves, and only one core can be
+debugged at a time. The choice is kept in a project, and scripts have `connect(elf, core=1)`.
+
+- **Core 0** is the first one that the probe finds, and is the one that starts after a reset. The log says on which access port each is.
+- **Another core has to be started** by the program of the first one. As long as it is held in reset, the status bar says so. **Halt** then
+  waits, and stops it at its first instruction once it is started. That is also what **Reset and halt** does, which resets the whole chip.
+  Breakpoints are kept meanwhile.
+- **Nothing can be read through a core that is held in reset**, on the MCX N not even shared memory: the plot shows a gap.
+- If the core does not answer at all, the app says that it is not running. Start again once it is.
+- **Programming** goes through core 0, since a reset stops the others. If a program carries that of the other core along, its ELF is the
+  one to program.
+- With a **GDB server**, each core has a port of its own there, so enter that instead.
+
+Checked on both cores of the FRDM-MCXN947, with `poc/cores`. Not tried: other chips, such as the RP2350, nRF5340 or STM32H7. The RP2040
+has a debug port for each core, which is not supported: only one of its cores can be reached.
+
 ## Several programs in one target
 
 For a bootloader or two and the application they start (`README.md` says how to open them):

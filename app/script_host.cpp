@@ -110,6 +110,7 @@ const char *stateName(RunControl::State s)
     case RunControl::State::Sleeping: return "sleeping";
     case RunControl::State::Halted: return "halted";
     case RunControl::State::LockedUp: return "locked up";
+    case RunControl::State::Held: return "held in reset";
     }
     return "";
 }
@@ -523,6 +524,10 @@ QJsonValue ScriptHost::connect(const QJsonObject &r)
         config.endpoint.serial = r["serial"].toString().toStdString();
         config.endpoint.swdHz = uint32_t(std::clamp(r["speed"].toDouble(8e6), 1e4, 1e8));
         config.endpoint.pinReset = r["pin_reset"].toBool();
+        const int core = r["core"].toInt();
+        if (core < 0 || core > 15)
+            fail(QStringLiteral("core has to be 0 for the first one, 1 for the second, and so on"));
+        config.endpoint.core = unsigned(core);
     }
     m_sampler.start(std::move(config));
     while (m_sampler.status().state == State::Connecting && !m_gone)

@@ -16,6 +16,7 @@ public:
 
     State state() override;
     Reason reason(uint32_t *address = nullptr) override;
+    unsigned number() const override { return m_mem.core(); }
     void halt() override;
     void resume() override;
     void step() override; // interrupts are held off meanwhile
@@ -48,6 +49,10 @@ private:
     // Halts a core that may be out of reach for moments, such as one that resets itself
     // again and again while its boot ROM shuts the debugger out.
     void catchIt(const char *what);
+    void catchStart();
+    bool isHeld();
+    void noteHeld(bool held);
+    void repair(); // sets up again what a reset has cleared
     bool skipBkpt();
     void waitHalted(const char *what);
     void prepare();
@@ -60,6 +65,7 @@ private:
     bool m_prepared = false, m_stepped = false, m_catching = false;
     bool m_catchingResets = false, m_atReset = false;
     bool m_guardHold = false; // for that, it stops at resets although nobody asked to catch them
+    bool m_held = false; // in reset, when last seen
     bool m_hold = false; // it is to stay halted, also if it is reset meanwhile
     uint32_t m_guard = 0; // breakpoint of our own on the program's first instruction
     uint32_t m_hit = 0; // address of the watchpoint that halted the core

@@ -15,8 +15,8 @@ namespace {
 
 class ProbeConnection final : public Connection {
 public:
-    ProbeConnection(std::unique_ptr<DapLink> link, uint32_t swdHz, bool mailbox)
-        : m_link(std::move(link)), m_memory(*m_link, swdHz), m_unlocked(mailbox && m_memory.openMailbox()), m_core(m_memory) { }
+    ProbeConnection(std::unique_ptr<DapLink> link, uint32_t swdHz, unsigned core, bool mailbox)
+        : m_link(std::move(link)), m_memory(*m_link, swdHz, core), m_unlocked(mailbox && m_memory.openMailbox()), m_core(m_memory) { }
     std::string name() const override { return m_link->name(); }
     Memory &memory() override { return m_memory; }
     RunControl &core() override { return m_core; }
@@ -52,7 +52,7 @@ std::unique_ptr<Connection> connect(const Endpoint &e)
             pauseFor(std::chrono::milliseconds(20));
             link->holdReset(false);
         }
-        return std::make_unique<ProbeConnection>(std::move(link), e.swdHz, e.mailbox);
+        return std::make_unique<ProbeConnection>(std::move(link), e.swdHz, e.core, e.mailbox);
     };
     switch (e.kind) {
     case Endpoint::Kind::JLink:

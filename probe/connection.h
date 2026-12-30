@@ -19,6 +19,7 @@ struct Endpoint {
     std::string host = "localhost"; // GDB server
     uint16_t port = 3333;           // GDB server
     std::string path = {};          // file: see openCoreFile()
+    unsigned core = 0;              // probes: which core of the chip, see MemAp
     bool mailbox = false;           // probes: if the chip keeps debuggers out, see MemAp::openMailbox()
     bool pinReset = false;          // probes: first reset the target through its pin
 };

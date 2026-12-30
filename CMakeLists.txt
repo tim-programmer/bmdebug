@@ -149,6 +149,9 @@ target_link_libraries(serve_test PRIVATE gui Qt6::Test)
 # The tasks of an RTOS. Needs the board running poc/rtos.
 add_executable(rtos_test tests/rtos_test.cpp)
 target_link_libraries(rtos_test PRIVATE gui Qt6::Test)
+# The second core of a chip. Needs the board running poc/cores, and overwrites the start of its flash.
+add_executable(core_test tests/core_test.cpp)
+target_link_libraries(core_test PRIVATE gui Qt6::Test)
 # The breakpoints window. Needs the board running the PoC program, and an ARM GDB.
 add_executable(break_test tests/break_test.cpp)
 target_link_libraries(break_test PRIVATE gui Qt6::Test)

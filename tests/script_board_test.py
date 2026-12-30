@@ -23,6 +23,7 @@ THREADX = ROOT / "poc/threadx/build/threadx.elf"
 RTX = ROOT / "poc/rtx/build/rtx.elf"
 ZEPHYR = ROOT / "poc/zephyr/build/zephyr.elf"
 EVENTS = ROOT / "poc/events/build/events.elf"
+CORES = ROOT / "poc/cores/build"
 FAULTS = ROOT / "poc/faults/build/faults.elf"
 WINDOW = os.environ.get("SCRIPT_WINDOW")
 connect = bmdebug.window if WINDOW else bmdebug.connect
@@ -472,3 +473,28 @@ def test_flash():
         t.reset()
         assert t["g_counter"] < before
         t.wait_until("g_counter > 1000")
+
+
+@pytest.mark.skipif(bool(WINDOW), reason="the window has its own choice of core")
+def test_second_core():
+    with bmdebug.connect(CORES / "core0.elf") as t:
+        t.program()
+        assert t.wait_until("g_ticks > 20")
+    with bmdebug.connect(CORES / "core1.elf", core=1) as t:
+        assert t.matches and t["g_which"] == 1 and t.state().state == "running"
+        with t.recording(["g_beats", "g_squares"]) as r:
+            time.sleep(0.5)
+        assert 1900 < (r["g_beats"][-1] - r["g_beats"][0]) / (r.time[-1] - r.time[0]) < 2100
+        assert t.run_to("square").function == "square"
+        t.resume()
+        with pytest.raises(bmdebug.Error, match="core 0"):
+            t.program()
+        t.reset()  # nothing starts core 0 again, as it is in RAM
+        assert t.state().state == "held in reset" and str(t.state()) == "held in reset"
+        with pytest.raises(bmdebug.Error, match="held in reset"):
+            t["g_beats"]
+        t.halt()
+        with pytest.raises(bmdebug.Timeout):
+            t.wait_halt(0.2)
+    with pytest.raises(bmdebug.Error, match="no core 3"):
+        bmdebug.connect(CORES / "core1.elf", core=3)

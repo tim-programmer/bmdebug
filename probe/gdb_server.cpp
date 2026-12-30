@@ -152,8 +152,8 @@ uint32_t number(std::string_view &s)
 
 void needHalt(RunControl &c)
 {
-    if (c.state() != State::Halted)
-        throw std::runtime_error("the core is running");
+    if (const State s = c.state(); s != State::Halted)
+        throw std::runtime_error(s == State::Held ? "the core is held in reset" : "the core is running");
 }
 
 class Session {
@@ -471,6 +471,8 @@ std::string Session::monitor(const std::string &command)
         m_saved.reset();
         core([&](Memory &m, RunControl &c) {
             c.reset(true);
+            if (c.state() == State::Held)
+                throw std::runtime_error("the chip was reset, and this core waits for another one to start it. Connect again then");
             if (m_rtos)
                 m_rtos->clear();
             findCurrent(m, c);
@@ -816,6 +818,8 @@ void Session::loop(const std::atomic<bool> &stop, const std::atomic<bool> &leave
 {
     // GDB expects a halted target from the start.
     core([&](Memory &, RunControl &c) {
+        if (c.state() == State::Held)
+            throw std::runtime_error("the core is held in reset, until another core starts it");
         c.halt();
         c.catchFaults(true);
         m_regs = registers(c.hasFpu());

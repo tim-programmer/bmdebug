@@ -652,6 +652,13 @@ MainWindow::MainWindow()
         m_clock->addItem(tr("%1 MHz").arg(mhz), mhz * 1'000'000);
     m_clock->setToolTip(tr("Takes effect at the next start. Lower it if a cabled probe gives errors."));
     m_clockAction = debug->addWidget(m_clock);
+    m_core = new QComboBox;
+    m_core->setObjectName(QStringLiteral("core"));
+    for (int i = 0; i < 4; i++)
+        m_core->addItem(tr("Core %1").arg(i), i);
+    m_core->setToolTip(tr("Which core of a chip with several. Open the ELF of the program that runs on it.\n"
+                          "Takes effect at the next start. Programs are written to flash through core 0."));
+    m_coreAction = debug->addWidget(m_core);
     debug->addSeparator();
     m_halt = debug->addAction(QString());
     m_halt->setShortcut(Qt::Key_F8);
@@ -792,6 +799,7 @@ MainWindow::MainWindow()
         setEndpoint(probe::Endpoint::Kind::CmsisDap);
     serveGdb(settings.value(QStringLiteral("serveGdb"), false).toBool());
     m_clock->setCurrentIndex(std::max(0, m_clock->findData(settings.value(QStringLiteral("swdHz"), 8'000'000))));
+    m_core->setCurrentIndex(std::max(0, m_core->findData(settings.value(QStringLiteral("core"), 0))));
     m_spectrum->setPoints(settings.value(QStringLiteral("spectrumPoints"), 8192).toInt());
     m_spectrum->setDecibels(settings.value(QStringLiteral("spectrumDecibels"), true).toBool());
     m_xy->setLines(settings.value(QStringLiteral("xyLines"), false).toBool());
@@ -923,6 +931,7 @@ void MainWindow::saveSettings()
     settings.setValue(QStringLiteral("windowState"), saveState(kLayout));
     settings.setValue(QStringLiteral("mainArea"), m_area->save());
     settings.setValue(QStringLiteral("swdHz"), m_clock->currentData());
+    settings.setValue(QStringLiteral("core"), m_core->currentData());
     settings.setValue(QStringLiteral("connection"), m_kind->currentData());
     settings.setValue(QStringLiteral("gdbServer"), m_address->text());
     settings.setValue(QStringLiteral("serveGdb"), m_gdb != nullptr);
@@ -2035,8 +2044,10 @@ void MainWindow::start(bool pinReset)
     config.endpoint.kind = probe::Endpoint::Kind(m_kind->currentData().toInt());
     config.endpoint.swdHz = m_clock->currentData().toUInt();
     config.endpoint.pinReset = pinReset;
-    if (config.endpoint.kind != probe::Endpoint::Kind::GdbServer)
+    if (config.endpoint.kind != probe::Endpoint::Kind::GdbServer) {
         config.endpoint.serial = m_probe->id();
+        config.endpoint.core = m_core->currentData().toUInt();
+    }
     if (config.endpoint.kind == probe::Endpoint::Kind::GdbServer) {
         const QString address = m_address->text().trimmed();
         const qsizetype colon = address.lastIndexOf(QLatin1Char(':'));
@@ -2107,6 +2118,7 @@ void MainWindow::showEndpoint()
     if (!server)
         m_probe->setKind(probe::Endpoint::Kind(m_kind->currentData().toInt()));
     m_clockAction->setVisible(!server); // that is up to the server
+    m_coreAction->setVisible(!server);  // that has a port for each
     m_clockLabel->setVisible(!server);
 }
 
@@ -2213,6 +2225,8 @@ void MainWindow::readLimits(const probe::LiveSampler::Status &status)
 
 bool MainWindow::attachDebugger(bool thenContinue)
 {
+    if (m_sampler.status().core == probe::RunControl::State::Held) // it can be once the core has started
+        return false;
     m_attachTried = true;
     if (m_debugger->gdb().state() != GdbSession::State::Offline || m_sampler.status().state != State::Running)
         return false;
@@ -2245,10 +2259,21 @@ void MainWindow::resetTarget(bool halt)
 {
     if (refuseInSnapshot())
         return;
+    if (m_debugger->gdb().attached() && otherCore()) {
+        // This core is gone until another one starts it, which GDB would not understand. It is attached again then.
+        m_ownGdb.reset();
+        m_debugger->gdb().disconnected();
+        m_attachTried = false;
+    }
     if (m_debugger->gdb().attached())
         m_debugger->gdb().reset(halt);
     else
         request([halt](probe::RunControl &c) { c.reset(halt); });
+}
+
+bool MainWindow::otherCore() const
+{
+    return m_kind->currentData().toInt() != int(probe::Endpoint::Kind::GdbServer) && m_core->currentData().toInt() > 0;
 }
 
 void MainWindow::toggleHalt()
@@ -2260,6 +2285,11 @@ void MainWindow::toggleHalt()
         return gdb.resume();
     if (gdb.state() == GdbSession::State::Running)
         return gdb.interrupt();
+    if (m_sampler.status().core == probe::RunControl::State::Held) {
+        request([](probe::RunControl &c) { c.halt(); });
+        statusBar()->showMessage(tr("It will halt at its first instruction, once another core starts it."), 8000);
+        return;
+    }
     const bool halted = m_sampler.status().core == probe::RunControl::State::Halted;
     if (!halted && gdb.state() == GdbSession::State::Offline && attachDebugger(false))
         return;
@@ -2858,6 +2888,11 @@ void MainWindow::program()
         statusBar()->showMessage(tr("Open the firmware's ELF first."), 5000);
         return;
     }
+    if (otherCore()) {
+        m_programError = tr("programs are written through core 0. Disconnect, and choose that one next to the SWD clock");
+        statusBar()->showMessage(tr("Cannot program: %1").arg(m_programError), 15000);
+        return;
+    }
     if (m_gdb && m_gdb->connected()) {
         statusBar()->showMessage(tr("Another GDB is connected through Serve GDB. Disconnect it first."), 8000);
         return;
@@ -2979,6 +3014,7 @@ void MainWindow::showStatus(const probe::LiveSampler::Status &status)
     m_kind->setEnabled(!active);
     m_address->setEnabled(!active);
     m_probe->setEnabled(!active);
+    m_core->setEnabled(!active);
 
     // While GDB is connected it is in charge, and would lose track otherwise. Halting is fine.
     const bool running = status.state == State::Running, gdb = m_gdb && m_gdb->connected();
@@ -3033,6 +3069,8 @@ void MainWindow::showStatus(const probe::LiveSampler::Status &status)
         m_plot->setResets(std::move(resets));
         if (halted)
             m_state->setText(QStringLiteral("%1  ·  %2").arg(QString::fromStdString(status.connection), haltText(status)));
+        else if (status.core == probe::RunControl::State::Held)
+            m_state->setText(tr("%1  ·  this core is held in reset, until another core starts it").arg(QString::fromStdString(status.connection)));
         else if (!status.liveReads)
             m_state->setText(tr("%1  ·  running").arg(QString::fromStdString(status.connection)));
         if (!halted) {

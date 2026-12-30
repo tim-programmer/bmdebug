@@ -1643,6 +1643,8 @@ private slots:
             uint32_t id = 0x2BA01477, select = 0, base = 0;
             std::map<uint32_t, uint32_t> registers; // to read
             uint32_t good = 0, tar = 0; // the port with a core: its SELECT
+            uint32_t second = 0, csw = 0; // another one, which only takes non-secure accesses; 0: none
+            bool on = true; // whether that core answers
             bool failed = false;
             const std::string &name() const override { return n; }
             size_t packetSize() const override { return 512; }
@@ -1664,7 +1666,15 @@ private slots:
                         at += 4;
                     }
                     const uint32_t where = (select & ~0xFu) | reg;
-                    const bool main = ap && select == good;
+                    const bool other = ap && second && select == second;
+                    const bool main = (ap && select == good) || other;
+                    if (other && !reading && reg == 0)
+                        csw = v;
+                    if (other && reg == 0xC && !(on && csw >> 30 & 1)) {
+                        failed = true;
+                        out[2] = 4;
+                        return out;
+                    }
                     if ((failed && (ap || (t == 8))) || (ap && !main && !registers.contains(where))) {
                         failed = true;
                         out[2] = 4;
@@ -1695,6 +1705,37 @@ private slots:
             QCOMPARE(m.read32(0x20000000), 0x20000001u);
             m.reconnect();
             QCOMPARE(m.apIdr(), 0x84770001u);
+        }
+        {
+            Ports chip; // two cores and a mailbox, as the MCX N has them
+            chip.registers = {{0x000000FC, 0x84770001}, {0x010000FC, 0x84770001}, {0x020000FC, 0x002A0000}};
+            chip.good = 0;
+            chip.second = 0x01000000;
+            QCOMPARE(MemAp(chip, 1000000).read32(0x20000000), 0x20000001u);
+            QCOMPARE(chip.select, 0u);
+            MemAp m(chip, 1000000, 1);
+            QCOMPARE(m.read32(0x20000000), 0x20000001u);
+            QCOMPARE(m.readUnit(0x20000000, 1), 1u);
+            m.reconnect();
+            QCOMPARE(m.read32(0x20000000), 0x20000001u);
+            QCOMPARE(chip.select, 0x01000000u);
+            QVERIFY(!m.openMailbox()); // which would reset the chip
+            const auto problem = [&](unsigned core) -> std::string {
+                try {
+                    MemAp none(chip, 1000000, core);
+                } catch (const CoreOff &e) {
+                    return std::string("off: ") + e.what();
+                } catch (const std::exception &e) {
+                    return e.what();
+                }
+                return "";
+            };
+            QVERIFY2(problem(2).starts_with("there is no core 2: only cores 0 to 1 were found"), problem(2).c_str());
+            chip.on = false;
+            QVERIFY2(problem(1).starts_with("off: core 1 is not running, as its access port 1 does not answer"), problem(1).c_str());
+            chip.registers.erase(0x010000FC);
+            chip.second = 0;
+            QVERIFY2(problem(1).starts_with("there is no core 1: only core 0 was found"), problem(1).c_str());
         }
         {
             Ports chip; // ADIv6: a ROM table that names another one, which has the port

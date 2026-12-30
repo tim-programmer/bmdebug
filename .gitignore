@@ -9,4 +9,5 @@ poc/boot/build/
 poc/events/build/
 poc/results/
 poc/zephyr/build/
+poc/cores/build/
 build/

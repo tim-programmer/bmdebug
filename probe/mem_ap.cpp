@@ -18,7 +18,7 @@ constexpr uint8_t kAp = 1, kRead = 2;
 constexpr uint8_t DP_ABORT = 0x0, DP_DPIDR = 0x0, DP_CTRL_STAT = 0x4, DP_SELECT = 0x8;
 constexpr uint8_t AP_CSW = kAp | 0x0, AP_TAR = kAp | 0x4, AP_DRW = kAp | 0xC, AP_IDR = kAp | 0xC;
 constexpr uint8_t kTransfer = 0x05;
-constexpr uint32_t kCsw = 0x23000052; // privileged data access, 32-bit, auto-increment
+constexpr uint32_t kNonSecure = 1u << 30; // in CSW
 
 void put32(Bytes &b, uint32_t v)
 {
@@ -90,7 +90,7 @@ void checkTransfer(std::span<const uint8_t> request, std::span<const uint8_t> r,
 
 } // namespace
 
-MemAp::MemAp(DapLink &dap, uint32_t clockHz, uint8_t ap) : m_dap(dap), m_clockHz(clockHz), m_ap(ap)
+MemAp::MemAp(DapLink &dap, uint32_t clockHz, unsigned core) : m_dap(dap), m_clockHz(clockHz), m_core(core)
 {
     reconnect();
 }
@@ -123,6 +123,8 @@ void MemAp::reconnect()
         openPort();
     } catch (const BusStuck &e) {
         throw BusStuck(e.what() + condition());
+    } catch (const CoreOff &) {
+        throw;
     } catch (const std::exception &e) {
         throw std::runtime_error(e.what() + condition());
     }
@@ -185,32 +187,39 @@ void MemAp::openPort()
     if (!isMemory(m_apIdr))
         throw std::runtime_error(m_port.name + " is not a memory port (ID " + hex(m_apIdr) + ")");
     writeReg(DP_SELECT, m_port.main);
-    writeReg(AP_CSW, kCsw);
+    writeReg(AP_CSW, m_port.csw);
 }
 
-// Whether there is a Cortex-M behind it.
-bool MemAp::hasCore(const Port &port)
+// Whether there is a Cortex-M behind it. Finds out how to access it, too.
+bool MemAp::hasCore(Port &port)
 {
-    try {
-        writeReg(DP_SELECT, port.main);
-        writeReg(AP_CSW, kCsw);
-        writeReg(AP_TAR, 0xE000ED00); // CPUID
-        const uint32_t id = readReg(AP_DRW);
-        return (id >> 24 == 0x41 || id >> 24 == 0x63) && (id >> 4 & 0xC00) == 0xC00;
-    } catch (const BusStuck &) {
-        throw;
-    } catch (const std::exception &) {
-        clearErrors();
-        return false;
+    // A core without secure access, such as the second one of NXP's MCX N, refuses secure accesses.
+    for (const uint32_t csw : {kCsw, kCsw | kNonSecure}) {
+        try {
+            writeReg(DP_SELECT, port.main);
+            writeReg(AP_CSW, csw);
+            writeReg(AP_TAR, 0xE000ED00); // CPUID
+            const uint32_t id = readReg(AP_DRW);
+            port.csw = csw;
+            return (id >> 24 == 0x41 || id >> 24 == 0x63) && (id >> 4 & 0xC00) == 0xC00;
+        } catch (const BusStuck &) {
+            throw;
+        } catch (const std::exception &) {
+            clearErrors();
+        }
     }
+    return false;
 }
 
 // The port to reach the memory through. Most chips have the core on port 0, but not all.
 MemAp::Port MemAp::findPort()
 {
     std::string seen;
+    const std::string which = m_core ? "Core " + std::to_string(m_core) : "The core";
     std::optional<Port> any; // that is for memory
-    const auto look = [&](const Port &port, bool sure) -> bool {
+    unsigned cores = 0;
+    std::optional<Port> off; // where the core should be, but does not answer
+    const auto look = [&](Port &port, bool sure) -> bool {
         uint32_t id = 0;
         try {
             writeReg(DP_SELECT, port.id);
@@ -229,20 +238,23 @@ MemAp::Port MemAp::findPort()
             return false;
         // The bus for peripherals (APB) rarely leads to all of the memory.
         const uint32_t type = id & 0xF;
+        const bool ahb = type == 1 || type == 5 || type == 8;
         if ((sure && type != 2 && type != 6) || hasCore(port))
-            return true;
+            return cores++ == m_core;
+        if (cores > 0 && ahb && cores++ == m_core && !off)
+            off = port;
         if (!any)
             any = port;
         return false;
     };
     if (!m_v6) {
         for (uint32_t n = 0; n < 16; n++) {
-            const uint32_t ap = (m_ap + n) & 0xFF;
-            const Port port{ap << 24, ap << 24 | 0xF0, "access port " + std::to_string(ap)};
+            const uint32_t ap = n;
+            Port port{ap << 24, ap << 24 | 0xF0, "access port " + std::to_string(ap)};
             // While the chip starts, the core behind port 0 may not answer yet, but it is there.
             if (look(port, n == 0)) {
                 if (n > 0)
-                    log("The core is on " + port.name + ". Found " + seen);
+                    log(which + " is on " + port.name + ". Found " + seen);
                 return port;
             }
         }
@@ -254,13 +266,17 @@ MemAp::Port MemAp::findPort()
         if (base & 1)
             listPorts(base & ~0xFFFu, 0, ports);
         for (const uint32_t at : ports)
-            if (const Port port{at | 0xD00, at | 0xDF0, "access port at " + hex(at)}; look(port, false)) {
-                log("ADIv6 debug port. The core is on the " + port.name + ". Found " + seen);
+            if (Port port{at | 0xD00, at | 0xDF0, "access port at " + hex(at)}; look(port, false)) {
+                log("ADIv6 debug port. " + which + " is on the " + port.name + ". Found " + seen);
                 return port;
             }
         if (ports.empty())
             seen = "no access ports in the ROM table at " + hex(base);
     }
+    if (off)
+        throw CoreOff("core " + std::to_string(m_core) + " is not running, as its " + off->name + " does not answer. The program of another core has to start it");
+    if (m_core > 0 && cores > 0)
+        throw std::runtime_error("there is no core " + std::to_string(m_core) + ": " + (cores == 1 ? "only core 0 was" : "only cores 0 to " + std::to_string(cores - 1) + " were") + " found (" + seen + ")");
     if (any)
         return *any;
     throw std::runtime_error("cannot reach the chip's memory, as no access port leads there (" + (seen.empty() ? "there are none" : seen) + ")");
@@ -320,7 +336,7 @@ bool MemAp::openMailbox()
             }
         }
     };
-    if (m_v6)
+    if (m_v6 || m_core > 0) // the others are out of reach for more reasons than that
         return false;
     try {
         clearErrors();
@@ -348,6 +364,12 @@ bool MemAp::openMailbox()
     }
 }
 
+void MemAp::needMemory(uint32_t address) const
+{
+    if (m_held && address < 0xE0000000)
+        throw std::runtime_error("memory is out of reach while the core is held in reset");
+}
+
 Bytes MemAp::readBytes(uint32_t addr, uint32_t size)
 {
     if (size == 0)
@@ -361,27 +383,29 @@ Bytes MemAp::readBytes(uint32_t addr, uint32_t size)
 
 uint32_t MemAp::readUnit(uint32_t addr, uint32_t size)
 {
+    needMemory(addr);
     if (size == 4)
         return read32(addr);
-    writeReg(AP_CSW, (kCsw & ~7u) | (size - 1));
+    writeReg(AP_CSW, (m_port.csw & ~7u) | (size - 1));
     uint32_t word = 0;
     try {
         writeReg(AP_TAR, addr);
         word = readReg(AP_DRW);
     } catch (...) {
         clearErrors();
-        writeReg(AP_CSW, kCsw);
+        writeReg(AP_CSW, m_port.csw);
         throw;
     }
-    writeReg(AP_CSW, kCsw);
+    writeReg(AP_CSW, m_port.csw);
     return word >> (8 * (addr & 3)) & (size == 1 ? 0xFF : 0xFFFF);
 }
 
 void MemAp::writeBytes(uint32_t addr, std::span<const uint8_t> data)
 {
+    needMemory(addr);
     // One or two bytes, which travel on the lanes that their address selects.
     const auto single = [&](uint32_t n) {
-        writeReg(AP_CSW, (kCsw & ~7u) | (n - 1));
+        writeReg(AP_CSW, (m_port.csw & ~7u) | (n - 1));
         try {
             Bytes request{kTransfer, 0, 3, AP_TAR};
             put32(request, addr);
@@ -391,10 +415,10 @@ void MemAp::writeBytes(uint32_t addr, std::span<const uint8_t> data)
             checkTransfer(request, m_dap.command(request), 1);
         } catch (...) {
             clearErrors();
-            writeReg(AP_CSW, kCsw);
+            writeReg(AP_CSW, m_port.csw);
             throw;
         }
-        writeReg(AP_CSW, kCsw);
+        writeReg(AP_CSW, m_port.csw);
         addr += n;
         data = data.subspan(n);
     };
@@ -438,6 +462,7 @@ void MemAp::writeReg(uint8_t reg, uint32_t value)
 
 uint32_t MemAp::read32(uint32_t addr)
 {
+    needMemory(addr);
     std::vector<uint32_t> out;
     const ReadPlan p = plan({&addr, 1}, 1, false);
     decode(p, m_dap.command(p.request), out);
@@ -446,6 +471,7 @@ uint32_t MemAp::read32(uint32_t addr)
 
 void MemAp::write32(uint32_t addr, uint32_t value)
 {
+    needMemory(addr);
     Bytes r{kTransfer, 0, 3, AP_TAR};
     put32(r, addr);
     r.push_back(AP_DRW);
@@ -456,6 +482,8 @@ void MemAp::write32(uint32_t addr, uint32_t value)
 
 std::vector<uint32_t> MemAp::batch(std::span<const Op> ops)
 {
+    for (const Op &op : ops)
+        needMemory(op.address);
     const size_t limit = m_dap.packetSize() - 1;
     std::vector<Bytes> packets;
     std::vector<size_t> expected; // words in each response

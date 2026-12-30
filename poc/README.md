@@ -69,3 +69,8 @@ Not measured, and skipped for now. To pick it up, once it is wired to the board'
 
 If it struggles at 8 MHz, compare both probes at a lower `--swd-hz`. On-probe sampling
 (milestone step 4) waits for that number.
+
+## Two cores
+
+`cores/` has a program for each core of the MCXN947, for testing the choice of a core. `make -C cores` builds `core0.elf`, which holds both and
+starts core 1, and `core1.elf` for its symbols. `make -C cores flash` builds the first one for flash.

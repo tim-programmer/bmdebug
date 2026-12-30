@@ -466,6 +466,7 @@ int main(int argc, char **argv)
             d.addOther(boot);
             d.findChild<QComboBox *>("newKind")->setCurrentIndex(1);
             d.findChild<QComboBox *>("newClock")->setCurrentIndex(1);
+            d.findChild<QComboBox *>("newCore")->setCurrentIndex(1);
             d.findChild<ProbeBox *>("probe")->choose("777", "J-Link – 777");
             d.findChild<QLineEdit *>("newSvd")->setText(b + "/chip.svd");
             d.findChild<QLineEdit *>("newFile")->setText(b + "/fresh");
@@ -476,7 +477,8 @@ int main(int argc, char **argv)
         const auto made = QJsonDocument::fromJson(read(fresh)).object();
         CHECK(w.projectPath() == fresh && w.programs() == QStringList({app2, boot}) && w.history().variables().empty());
         CHECK(made["program"] == "build/app.elf" && made["svd"] == "chip.svd" && made["connection"].toObject()["kind"] == "jlink" &&
-              made["connection"].toObject()["probe"] == "777" && made["connection"].toObject()["swdHz"] == 2'000'000);
+              made["connection"].toObject()["probe"] == "777" && made["connection"].toObject()["swdHz"] == 2'000'000 &&
+              made["connection"].toObject()["core"] == 1 && w.findChild<QComboBox *>("core")->currentIndex() == 1);
         CHECK(!made["watched"].toArray().at(0).toArray().isEmpty()); // was remembered
         CHECK(QTest::qWaitFor([&] { return registers(w) == "PORTB"; }, 5000));
         const auto untouched = read(fresh);

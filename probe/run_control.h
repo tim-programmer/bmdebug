@@ -10,7 +10,8 @@ class RunControl {
 public:
     virtual ~RunControl() = default;
 
-    enum class State { Running, Sleeping, Halted, LockedUp };
+    // Held: in reset, until another core starts it. Then its registers are out of reach, and so is all memory.
+    enum class State { Running, Sleeping, Halted, LockedUp, Held };
     enum class Reason { None, Request, Step, Breakpoint, Watchpoint, Fault, Reset };
     enum class Access : uint8_t { Read = 1, Write = 2, Any = 3 };
 
@@ -18,10 +19,13 @@ public:
     // Why the core last halted. For Watchpoint, `address` is the variable's.
     virtual Reason reason(uint32_t *address = nullptr) = 0;
 
+    virtual unsigned number() const { return 0; } // of the core, see Endpoint::core
+    // One that is held in reset will halt at its first instruction instead, once it is started.
     virtual void halt() = 0;
     virtual void resume() = 0;
     virtual void step() = 0; // one instruction
     // With `stop`, halts at the first instruction, which may be in a boot ROM. See setEntry().
+    // All cores are reset. If another one has to start this one, it may be Held afterwards.
     virtual void reset(bool stop) = 0;
     // The first instruction of the program. Some boot ROMs shut the debugger out, and then
     // reset() can only stop there if it knows where that is. 0 if unknown.

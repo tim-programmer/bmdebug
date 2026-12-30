@@ -2,20 +2,26 @@
 #pragma once
 #include "probe/dap_link.h"
 
+#include <string>
+
 namespace probe {
 
 class MemAp final : public Memory {
 public:
-    // Connects over SWD, powers up the debug port and selects access port `ap`, or if that does not
-    // lead to memory, the one that does.
+    // Connects over SWD, powers up the debug port and selects the access port of the core with that
+    // number, counted from 0 in the order of their ports. Throws CoreOff if it does not answer.
     // Does not reset or halt the target.
-    MemAp(DapLink &dap, uint32_t clockHz, uint8_t ap = 0);
+    MemAp(DapLink &dap, uint32_t clockHz, unsigned core = 0);
     ~MemAp() override;
     MemAp(const MemAp &) = delete;
     MemAp &operator=(const MemAp &) = delete;
 
     uint32_t dpIdr() const { return m_dpIdr; }
     uint32_t apIdr() const { return m_apIdr; }
+    unsigned core() const { return m_core; }
+    // While the core is in reset, its port only leads to its debug registers: everything else reads as 0,
+    // without an error. So those accesses throw then.
+    void setHeld(bool held) { m_held = held; }
 
     // Sets the connection up again, for instance after the target was reset.
     void reconnect();
@@ -54,10 +60,12 @@ private:
     struct Port {
         uint32_t main = 0, id = 0; // what to write to SELECT for CSW, TAR and DRW, and for IDR
         std::string name;
+        uint32_t csw = kCsw;
     };
+    static constexpr uint32_t kCsw = 0x23000052; // privileged data access, 32-bit, auto-increment
     void openPort();
     Port findPort();
-    bool hasCore(const Port &port);
+    bool hasCore(Port &port);
     void listPorts(uint32_t base, int depth, std::vector<uint32_t> &ports);
     Port m_port;
     bool m_known = false, m_v6 = false; // the port was found; the debug port is an ADIv6 one
@@ -66,7 +74,9 @@ private:
 
     DapLink &m_dap;
     uint32_t m_clockHz;
-    uint8_t m_ap;
+    unsigned m_core;
+    bool m_held = false;
+    void needMemory(uint32_t address) const;
     uint32_t m_dpIdr = 0, m_apIdr = 0;
 };
 

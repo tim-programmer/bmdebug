@@ -82,7 +82,7 @@ A program made for RAM is gone after a reset: use `board.program()` instead of `
 
 | | |
 |---|---|
-| Connect | `window(elf)`, or `connect(elf, probe=, serial=, server=, speed=, pin_reset=, catch_faults=)`, `close()`, `probes()` |
+| Connect | `window(elf)`, or `connect(elf, probe=, serial=, server=, speed=, pin_reset=, catch_faults=, core=)`, `close()`, `probes()` |
 | Program | `program(chip, pack=, stop_at_main=)`, `reset()`, `reset(halt=True)`, `matches` |
 | Run | `halt()`, `resume()`, `step()` (one instruction), `run_to(place, timeout)`, `breakpoint(place)`, `clear_breakpoint(place)`, `watchpoint(name, access)`, `clear_watchpoint(name, access)` |
 | State | `state()`, `why()` (as a sentence), `wait_halt(timeout)` |
@@ -108,6 +108,8 @@ A program made for RAM is gone after a reset: use `board.program()` instead of `
   `e.lost` is 0. `e.runs` lists who had the core from when to when, and `e.stretches` what the program marked itself. To see values along
   with that, record them at the same time: `with t.recording("speed") as r, t.tracing() as e: ...`. `e.start - r.start` is how much later
   the times of the trace begin. It works on a Cortex-M0+ too, if the firmware makes its own time stamps; `e.own_clock` is true then.
+- **Cores:** `core=1` is the second core of a chip, with the ELF that runs there. Until another core has started it, its state is "held in
+  reset", and nothing can be read. `program()` needs core 0. A window uses the core that is chosen there.
 - **Chips:** `chip` is not needed for a program in RAM, for most GDB servers, or if the window has programmed that ELF before.
 
 ## Good to know

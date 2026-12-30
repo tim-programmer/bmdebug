@@ -208,7 +208,7 @@ LiveSampler::Status LiveSampler::status() const
 
 static std::string describe(const Endpoint &e)
 {
-    const std::string rest = (e.serial.empty() ? "" : " " + e.serial) + ", SWD at " + std::to_string(e.swdHz / 1000) + " kHz" + (e.pinReset ? ", with a reset through the pin" : "");
+    const std::string rest = (e.serial.empty() ? "" : " " + e.serial) + ", SWD at " + std::to_string(e.swdHz / 1000) + " kHz" + (e.core ? ", core " + std::to_string(e.core) : "") + (e.pinReset ? ", with a reset through the pin" : "");
     switch (e.kind) {
     case Endpoint::Kind::CmsisDap: return "CMSIS-DAP probe" + rest;
     case Endpoint::Kind::JLink: return "J-Link" + rest;
@@ -230,6 +230,12 @@ void LiveSampler::run(const Config &config)
         double hz = 0;
         Endpoint endpoint = config.endpoint;
         bool unlocked = false;
+        const auto compare = [&](Memory &mem) {
+            mismatch = differs(mem, config.codeAddress, config.code);
+            others.clear();
+            for (const auto &o : config.others)
+                others.push_back(differs(mem, o.address, o.words));
+        };
         const auto prepare = [&] {
             connection.reset();
             Endpoint e = endpoint;
@@ -242,10 +248,12 @@ void LiveSampler::run(const Config &config)
 
             if (!live)
                 connection->core().halt();
-            mismatch = differs(mem, config.codeAddress, config.code);
-            others.clear();
-            for (const auto &o : config.others)
-                others.push_back(differs(mem, o.address, o.words));
+            if (connection->core().state() != RunControl::State::Held) {
+                compare(mem);
+            } else { // once it has started
+                mismatch = false;
+                others.assign(config.others.size(), false);
+            }
 
             if (!live && !connection->recorded())
                 connection->core().resume();
@@ -280,7 +288,7 @@ void LiveSampler::run(const Config &config)
                     throw;
                 if (Clock::now() > giveUp) {
                     // Or it is kept out for good. Asking to be let in resets the chip, so do that last.
-                    if (std::exchange(endpoint.mailbox, true) || dynamic_cast<const BusStuck *>(&e))
+                    if (std::exchange(endpoint.mailbox, true) || dynamic_cast<const BusStuck *>(&e) || dynamic_cast<const CoreOff *>(&e))
                         throw;
                     log("If the chip has a debug mailbox, as NXP's MCX N have, asking it to let us in");
                     giveUp = Clock::now() + std::chrono::seconds(1);
@@ -307,6 +315,12 @@ void LiveSampler::run(const Config &config)
             log("Connected: " + connection->name() + (details.empty() ? "" : ", " + details) + text + (attempts > 1 ? ", at attempt " + std::to_string(attempts) : "") +
                 (live ? "" : ", no reads while the core runs"));
         }
+        m_started = [&](Memory &mem) { // another core has loaded its program by then
+            compare(mem);
+            const std::lock_guard lock(m_mutex);
+            m_status.programMismatch = mismatch;
+            m_status.othersMismatch = others;
+        };
         sample(*connection);
         log("Disconnected");
         finish(State::Stopped, {});
@@ -534,7 +548,7 @@ void LiveSampler::sampleUntilError(Connection &connection, TimeLine &time)
     std::shared_ptr<const StreamSource> source;
     std::optional<StreamReader> reader; // outlives changes to the variables
     std::optional<Events> events;       // as well
-    bool halted = false, standstill = false;
+    bool halted = false, standstill = false, held = false;
     unsigned resets = core.resets(), restarts = status().restarts;
     time.check();
     double lastJob = -10; // a debugger tends to ask for many things in a row
@@ -603,10 +617,18 @@ void LiveSampler::sampleUntilError(Connection &connection, TimeLine &time)
         const auto state = core.state();
         const auto broke = std::exchange(time.broke, std::nullopt);
         const bool restarted = restarts != core.restarts();
+        if ((state == RunControl::State::Held) != held) {
+            held = !held;
+            standstill = true;
+            if (!held)
+                m_started(mem);
+            log(held ? "The core is held in reset, until another core starts it" : "The core was started");
+        }
         if (restarted) {
             restarts = core.restarts();
             standstill = true;
-            logProblem("The target was reset, but not from here");
+            if (!held)
+                logProblem("The target was reset, but not from here");
             const std::lock_guard lock(m_mutex);
             m_status.restarts = restarts;
             auto &times = m_status.restartTimes;
@@ -689,12 +711,14 @@ void LiveSampler::sampleUntilError(Connection &connection, TimeLine &time)
         }
         if (!live) {
             // Only run control works.
+        } else if (held) { // nothing can be read
+            pauseFor(std::chrono::milliseconds(2));
         } else if (source || (events && events->error.empty())) {
             if (source && !reader)
                 reader.emplace(*source);
             sampleWithStream(mem, core, vars, source, source ? &*reader : nullptr, events ? &*events : nullptr, time);
         } else if (!vars->empty()) {
-            standstill = sampleFast(mem, vars, time, time.host() - lastJob < 0.5);
+            standstill = sampleFast(mem, vars, time, core, time.host() - lastJob < 0.5);
         } else {
             finishErrands(mem);
         }
@@ -716,13 +740,18 @@ void LiveSampler::clearErrands()
 }
 
 // Returns true if it ended because the cycle counter stood still.
-bool LiveSampler::sampleFast(Memory &mem, const VariableList &vars, TimeLine &time, bool prompt)
+bool LiveSampler::sampleFast(Memory &mem, const VariableList &vars, TimeLine &time, RunControl &core, bool prompt)
 {
     const WordPlan words(*vars);
     std::vector<uint32_t> addresses = words.addresses();
     const size_t base = time.hz > 0 ? 1 : 0;
     if (base)
         addresses.insert(addresses.begin(), CYCCNT);
+    // Another core can stop this one at any time, and then everything reads as 0.
+    const bool guarded = core.number() > 0;
+    if (guarded)
+        addresses.push_back(core.haltFlagAddress());
+    bool wasReset = false;
     const size_t width = addresses.size();
 
     std::vector<double> rows;
@@ -735,6 +764,10 @@ bool LiveSampler::sampleFast(Memory &mem, const VariableList &vars, TimeLine &ti
         const double arrival = time.host();
         for (size_t s = 0; s < samples; s++) {
             const uint32_t *sample = &raw[s * width];
+            if (guarded && (sample[width - 1] & 1u << 25)) {
+                wasReset = standstill = true;
+                break;
+            }
             if (std::exchange(time.interrupted, false)) {
                 rows.push_back(time.now + 1e-9);
                 rows.insert(rows.end(), vars->size(), std::numeric_limits<double>::quiet_NaN());
@@ -765,6 +798,8 @@ bool LiveSampler::sampleFast(Memory &mem, const VariableList &vars, TimeLine &ti
         return !m_stop && m_variables == vars && !m_stream && (m_events != nullptr) == (m_status.events == Status::Events::Failed) && m_jobs.empty() && !standstill &&
                ((base && !prompt) || arrival - began < 0.1);
     }, prompt, &m_errands);
+    if (wasReset)
+        core.noteRestart();
     return standstill;
 }
 

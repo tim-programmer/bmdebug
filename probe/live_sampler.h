@@ -132,7 +132,8 @@ private:
     void sampleUntilError(Connection &connection, TimeLine &time);
     void finish(State state, const std::string &error);
     struct Events;
-    bool sampleFast(Memory &mem, const VariableList &vars, TimeLine &time, bool prompt);
+    bool sampleFast(Memory &mem, const VariableList &vars, TimeLine &time, RunControl &core, bool prompt);
+    std::function<void(Memory &)> m_started; // for when another core has started this one
     // With a stream, events, or both.
     void sampleWithStream(Memory &mem, RunControl &core, const VariableList &vars, const std::shared_ptr<const StreamSource> &source,
                           StreamReader *reader, Events *events, TimeLine &time);

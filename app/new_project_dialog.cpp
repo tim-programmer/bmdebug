@@ -93,7 +93,12 @@ NewProjectDialog::NewProjectDialog(const Setup &start, const std::vector<std::pa
     form->addRow(tr("Program (ELF)"), row({m_elf, elf}));
     form->addRow(tr("Other programs"), others);
     form->addRow(tr("Connect with"), row({m_kind, m_probe, m_address}));
-    form->addRow(tr("SWD clock"), m_clock);
+    m_core = new QComboBox;
+    m_core->setObjectName(QStringLiteral("newCore"));
+    for (int i = 0; i < 4; i++)
+        m_core->addItem(tr("Core %1").arg(i), i);
+    m_core->setToolTip(tr("Which core of a chip with several runs this program"));
+    form->addRow(tr("SWD clock"), row({m_clock, m_core}));
     form->addRow(tr("Chip"), row({m_chipText, chip, noChip}));
     form->addRow(tr("SVD file"), row({m_svd, svd}));
     form->addRow(tr("Save the project as"), row({m_file, file}));
@@ -143,6 +148,7 @@ NewProjectDialog::NewProjectDialog(const Setup &start, const std::vector<std::pa
     m_kind->setCurrentIndex(std::max(0, m_kind->findData(int(start.kind))));
     m_address->setText(start.gdbServer);
     m_clock->setCurrentIndex(std::max(0, m_clock->findData(start.swdHz)));
+    m_core->setCurrentIndex(std::max(0, m_core->findData(start.core)));
     m_svd->setText(native(start.svd));
     for (const QString &p : start.others)
         addOther(p);
@@ -182,6 +188,7 @@ void NewProjectDialog::update()
     m_probe->setVisible(!server);
     m_address->setVisible(server);
     m_clock->setEnabled(!server);
+    m_core->setEnabled(!server);
     if (const QString name = native(suggested()); m_file->text().isEmpty() || m_file->text() == m_offered)
         m_file->setText(m_offered = name);
     m_keep->setVisible(m_known(path(m_elf)));
@@ -202,6 +209,7 @@ NewProjectDialog::Setup NewProjectDialog::setup() const
     }
     s.gdbServer = m_address->text().trimmed();
     s.swdHz = m_clock->currentData().toInt();
+    s.core = m_core->currentData().toInt();
     s.chip = m_chip;
     s.svd = path(m_svd);
     s.file = path(m_file);

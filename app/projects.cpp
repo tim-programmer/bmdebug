@@ -123,7 +123,7 @@ QJsonObject MainWindow::projectOf(const QDir &folder, const QStringList &program
         if (k == kind)
             kindName = key(name);
     o["connection"] = QJsonObject{{"kind", kindName}, {"probe", QString::fromStdString(m_probe->id())}, {"probeName", m_probe->name()}, {"gdbServer", m_address->text()},
-                                  {"swdHz", m_clock->currentData().toInt()}, {"serveGdb", m_gdb != nullptr}, {"haltAtResets", m_catchResets->isChecked()}};
+                                  {"swdHz", m_clock->currentData().toInt()}, {"core", m_core->currentData().toInt()}, {"serveGdb", m_gdb != nullptr}, {"haltAtResets", m_catchResets->isChecked()}};
     if (const auto c = chip())
         o["chip"] = QJsonObject{{"name", c->name}, {"vendor", c->vendor}, {"pack", toFile(folder, c->pack)}};
     if (const QString svd = svdFile(); !svd.isEmpty())
@@ -189,6 +189,7 @@ bool MainWindow::newProject(const NewProjectDialog::Setup &setup, QString *error
     connection["probeName"] = setup.probeName;
     connection["gdbServer"] = setup.gdbServer;
     connection["swdHz"] = setup.swdHz;
+    connection["core"] = setup.core;
     connection["serveGdb"] = connection["haltAtResets"] = false;
     o["connection"] = connection;
     // These are of the program that is open now. The layout stays as it is.
@@ -226,6 +227,7 @@ void MainWindow::askNewProject()
         start.kind = Kind::CmsisDap;
     start.gdbServer = m_address->text();
     start.swdHz = m_clock->currentData().toInt();
+    start.core = m_core->currentData().toInt();
     start.chip = chip();
     std::vector<std::pair<QString, int>> clocks;
     for (int i = 0; i < m_clock->count(); i++)
@@ -335,6 +337,7 @@ bool MainWindow::openProject(const QString &path)
         }
     if (const int i = m_clock->findData(connection["swdHz"].toInt()); i >= 0)
         m_clock->setCurrentIndex(i);
+    m_core->setCurrentIndex(std::max(0, m_core->findData(connection["core"].toInt())));
     m_catchResets->setChecked(connection["haltAtResets"].toBool());
     m_serve->setChecked(connection["serveGdb"].toBool());
     const QJsonObject programming = o["programming"].toObject(), spectrum = o["spectrum"].toObject(), stream = o["stream"].toObject(),

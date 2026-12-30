@@ -417,6 +417,8 @@ ProgramResult programTarget(Memory &memory, RunControl &core, std::span<const Fl
 {
     using Step = ProgramProgress::Step;
     ProgramResult result;
+    if (core.number() > 0) // it is not there after a reset
+        throw std::runtime_error("programs are written through core 0. Connect to that one for it");
     // Sort out where everything goes before touching anything.
     struct Region {
         const FlashAlgorithm *algorithm;

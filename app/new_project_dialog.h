@@ -24,6 +24,7 @@ public:
         QString probe, probeName; // empty for the only one
         QString gdbServer;
         int swdHz = 0;
+        int core = 0;
         std::optional<Chip> chip;
         QString svd;  // empty for that of the pack
         QString file; // the project itself
@@ -47,7 +48,7 @@ private:
     std::function<bool(const QString &)> m_known;
     QLineEdit *m_elf, *m_address, *m_svd, *m_file;
     QListWidget *m_others;
-    QComboBox *m_kind, *m_clock;
+    QComboBox *m_kind, *m_clock, *m_core;
     ProbeBox *m_probe;
     QLabel *m_chipText, *m_note;
     QCheckBox *m_keep;

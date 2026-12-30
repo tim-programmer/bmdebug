@@ -240,7 +240,7 @@ def probes(probe=None):
         helper.close()
 
 
-def connect(elf=None, *, probe="cmsis-dap", serial=None, server=None, speed=None, pin_reset=False, catch_faults=True):
+def connect(elf=None, *, probe="cmsis-dap", serial=None, server=None, speed=None, pin_reset=False, catch_faults=True, core=0):
     """Connects to a target without halting or resetting it.
 
     elf           the program it runs, for the names. Without it only addresses work.
@@ -250,8 +250,10 @@ def connect(elf=None, *, probe="cmsis-dap", serial=None, server=None, speed=None
     speed         of SWD in Hz; 8 MHz if not given
     pin_reset     hold the reset pin while connecting
     catch_faults  halt when the program crashes, so that waiting for something fails with the reason
+    core          which core of a chip with several, counted from 0. Give the ELF that runs on it. Flash is
+                  programmed through core 0. A GDB server has a port for each core instead
     """
-    return Target(elf, probe=probe, serial=serial, server=server, speed=speed, pin_reset=pin_reset, catch_faults=catch_faults)
+    return Target(elf, probe=probe, serial=serial, server=server, speed=speed, pin_reset=pin_reset, catch_faults=catch_faults, core=core)
 
 
 def window(elf=None, *, catch_faults=True):
@@ -269,7 +271,8 @@ def window(elf=None, *, catch_faults=True):
 class State:
     """What the core is doing. Prints as a sentence.
 
-    state     "running", "sleeping", "halted" or "locked up"
+    state     "running", "sleeping", "halted", "locked up", or "held in reset"
+              while another core has not started it
     reason    why it halted: "breakpoint", "watchpoint", "step", "request", "fault", "reset" or ""
     fault     such as "division by zero", or ""
     pc, function, file, line    where, while halted

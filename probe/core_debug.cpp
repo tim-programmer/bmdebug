@@ -28,17 +28,41 @@ using Clock = std::chrono::steady_clock;
 
 CoreDebug::CoreDebug(MemAp &mem) : m_mem(mem)
 {
-    if (m_mem.read32(DHCSR) & kDebugEn) // this also clears the flag of earlier resets
+    const uint32_t s = m_mem.read32(DHCSR); // this also clears the flag of earlier resets
+    noteHeld(isHeld());
+    if (s & kDebugEn) {
         prepare();
+        if (m_mem.core() > 0) // that outlives even a reset of the chip there
+            m_mem.write32(DEMCR, m_mem.read32(DEMCR) & ~kCatchReset);
+    }
 }
 
 uint32_t CoreDebug::haltFlagAddress() const { return DHCSR; }
 
 void CoreDebug::control(uint32_t bits) { m_mem.write32(DHCSR, kKey | kDebugEn | bits); }
 
+// Whether another core keeps this one in reset. Then the flag comes back at once. Only called after
+// it was read. The first core resets itself, at times very often, but nothing keeps it there.
+bool CoreDebug::isHeld() { return m_mem.core() > 0 && (m_mem.read32(DHCSR) & kWasReset); }
+
+void CoreDebug::noteHeld(bool held)
+{
+    m_held = held;
+    m_mem.setHeld(held);
+}
+
 void CoreDebug::noteRestart()
 {
-    m_restarts++;
+    const bool was = m_held;
+    noteHeld(isHeld());
+    if (!was) // or it was told when that began
+        m_restarts++;
+    if (!m_held)
+        repair();
+}
+
+void CoreDebug::repair()
+{
     if (!m_prepared)
         return;
     // Some resets clear what was set up, and some do not.
@@ -73,7 +97,14 @@ CoreDebug::State CoreDebug::state()
     uint32_t s = m_mem.read32(DHCSR);
     if (s & kWasReset) {
         noteRestart();
-        m_atReset = m_catchingResets && (s & kHalted);
+        if (m_held) {
+            if (m_hold)
+                catchStart();
+            return State::Held;
+        }
+        if (m_mem.core() > 0)
+            s = m_mem.read32(DHCSR); // it may just have been started
+        m_atReset = (m_catchingResets || m_guardHold) && (s & kHalted);
         if (m_hold && !(s & kHalted)) {
             control(kHalt);
             waitHalted("after a reset");
@@ -86,6 +117,11 @@ CoreDebug::State CoreDebug::state()
                 m_mem.write32(DEMCR, m_mem.read32(DEMCR) | kCatchReset);
             }
         }
+    }
+    if (m_held) { // someone else saw the flag first
+        noteHeld(false);
+        repair();
+        m_atReset = (m_catchingResets || m_guardHold) && (s & kHalted);
     }
     m_hold = m_hold || (s & kHalted);
     return s & kHalted ? State::Halted : s & kLockup ? State::LockedUp : s & kSleep ? State::Sleeping : State::Running;
@@ -137,12 +173,21 @@ void CoreDebug::catchIt(const char *what)
     }
 }
 
+// Halts it at its first instruction once it leaves reset.
+void CoreDebug::catchStart()
+{
+    if (std::exchange(m_guardHold, true))
+        return;
+    prepare();
+    m_mem.write32(DEMCR, m_mem.read32(DEMCR) | kCatchReset);
+}
+
 void CoreDebug::halt()
 {
     m_stepped = false;
     m_hold = true;
     try {
-        if (state() == State::Halted)
+        if (const State s = state(); s == State::Halted || s == State::Held)
             return;
         m_mem.write32(DFSR, 0x1F);
     } catch (const std::exception &) { // it may be resetting
@@ -171,8 +216,8 @@ bool CoreDebug::skipBkpt()
 
 void CoreDebug::step()
 {
-    if (state() != State::Halted)
-        throw std::runtime_error("the core is running");
+    if (const State s = state(); s != State::Halted)
+        throw std::runtime_error(s == State::Held ? "the core is held in reset" : "the core is running");
     const bool skipped = skipBkpt();
     m_atReset = false;
     m_mem.write32(DFSR, 0x1F);
@@ -261,6 +306,21 @@ void CoreDebug::reset(bool stop)
             pauseFor(std::chrono::milliseconds(20));
         }
     }
+    if (m_mem.core() > 0) { // the program of the first core has to start it again
+        const auto until = Clock::now() + std::chrono::seconds(1);
+        m_mem.read32(DHCSR);
+        while (isHeld() && Clock::now() < until)
+            pauseFor(std::chrono::milliseconds(1));
+        noteHeld(isHeld());
+        if (m_held) {
+            m_stepped = false;
+            m_hold = stop;
+            m_mem.write32(DEMCR, (m_mem.read32(DEMCR) & ~kCatchReset) | (m_catchingResets ? kCatchReset : 0));
+            if (stop)
+                catchStart();
+            return;
+        }
+    }
     if (stop) {
         try {
             waitHalted("after the reset");
@@ -287,7 +347,7 @@ uint32_t CoreDebug::readRegister(uint8_t number)
     m_mem.write32(DCRSR, number);
     for (int i = 0; !(m_mem.read32(DHCSR) & kRegReady); i++)
         if (i == 100)
-            throw std::runtime_error("the core does not give access to its registers");
+            throw std::runtime_error(m_held ? "the core is held in reset" : "the core does not give access to its registers");
     return m_mem.read32(DCRDR);
 }
 
@@ -311,7 +371,7 @@ void CoreDebug::writeRegister(uint8_t number, uint32_t value)
     m_mem.write32(DCRSR, number | 1u << 16);
     for (int i = 0; !(m_mem.read32(DHCSR) & kRegReady); i++)
         if (i == 100)
-            throw std::runtime_error("the core does not give access to its registers");
+            throw std::runtime_error(m_held ? "the core is held in reset" : "the core does not give access to its registers");
 }
 
 bool CoreDebug::hasFpu()

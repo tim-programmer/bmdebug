@@ -29,7 +29,7 @@ rest of step 3, and step 4) is on hold as of 2026-12-28. Items marked PROPOSED c
 
 ## Hardware
 
-- First target: FRDM-MCXN947 (dual Cortex-M33). Use core 0 only for now.
+- First target: FRDM-MCXN947 (dual Cortex-M33). Core 1 can be chosen too, one core at a time: see `docs/debugging.md`.
   The onboard MCU-Link probe speaks CMSIS-DAP.
 - Also available: RP2350 boards, MIMXRT1060-EVKB. Teensy 4.1 has no exposed SWD.
 - Probes: home-brewed Pico probe, ST-Link, various CMSIS-DAP probes.

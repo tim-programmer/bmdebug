@@ -207,6 +207,7 @@ private:
     // Hands run control to the source debugger's GDB, which halts the core for a moment.
     bool attachDebugger(bool thenContinue);
     void resetTarget(bool halt);
+    bool otherCore() const; // one that core 0 has to start
     std::optional<Chip> chip() const; // for this program, or the last one that was chosen
     std::optional<Chip> askChip();
     void showValueAt(class SourceEdit *edit, const QString &expression, const QPoint &globalPos);
@@ -459,11 +460,11 @@ private:
     QAction *m_sourceAction, *m_stepOver, *m_stepInto, *m_stepOut, *m_toggleBreak;
     class QToolButton *m_resetButton;
     QAction *m_programAction, *m_chipAction, *m_stopAtMain;
-    QAction *m_halt, *m_step, *m_reset, *m_resetHalt, *m_catchResets, *m_serve, *m_addressAction, *m_probeAction, *m_clockAction, *m_clockLabel;
+    QAction *m_halt, *m_step, *m_reset, *m_resetHalt, *m_catchResets, *m_serve, *m_addressAction, *m_probeAction, *m_clockAction, *m_coreAction, *m_clockLabel;
     QComboBox *m_kind;
     ProbeBox *m_probe;
     QLineEdit *m_address;
-    QComboBox *m_clock, *m_span, *m_stream;
+    QComboBox *m_clock, *m_core, *m_span, *m_stream;
     QLineEdit *m_streamFormat;
     QAction *m_streamFormatAction;
     QLabel *m_state, *m_warning;
