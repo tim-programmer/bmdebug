@@ -12,11 +12,14 @@
 // samples [begin, end).
 double longestStep(const History &history, uint64_t begin, uint64_t end);
 
-// Stands for all interrupts where a task's `id` is expected. No control block is there.
+// Where a task's `id` is expected, small numbers stand for the interrupts, as in the vector
+// table. No control block is there. The first is never active, and means all of them.
 constexpr uint32_t kInterrupts = 1;
+constexpr bool isInterrupt(uint32_t id) { return id >= kInterrupts && id < 0x200; }
+double interruptLoad(const std::map<uint32_t, double> &load); // of all of them, 0 to 1
 
 // Of rows of time plus one value per variable: where an interrupt is active by `icsr`, the
-// value of `current` becomes kInterrupts. Without both in `variables`, nothing changes.
+// value of `current` becomes its number. Without both in `variables`, nothing changes.
 void markInterrupts(const std::vector<probe::Variable> &variables, std::vector<double> &rows, const probe::Variable &current, const probe::Variable &icsr);
 
 // Shares of the time from `from` to `to`, by the value of the history's only variable. They

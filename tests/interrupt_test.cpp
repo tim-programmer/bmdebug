@@ -77,7 +77,7 @@ int main(int argc, char **argv)
 
     std::puts("-- off, they count for the tasks");
     auto load = shares();
-    CHECK(!w.tasks()->interrupts() && !load.contains(kInterrupts) && !named("(interrupts)"));
+    CHECK(!w.tasks()->interrupts() && interruptLoad(load) == 0 && !named("(interrupts)"));
     const double idleBefore = idle(), rateBefore = w.sampleRate();
 
     std::puts("-- on, the share is what the program spends in them");
@@ -93,7 +93,7 @@ int main(int argc, char **argv)
         t.start();
         load = shares();
         const double rate = double(read("g_timer_count") - from) / (double(t.nsecsElapsed()) / 1e9);
-        points.push_back({rate * cycles / clock, load.contains(kInterrupts) ? load.at(kInterrupts) : 0, idle()});
+        points.push_back({rate * cycles / clock, interruptLoad(load), idle()});
         std::printf("      %5u cycles, %.0f times a second: %.2f%% known, %.2f%% seen; IDLE %.2f%%\n", cycles, rate, 100 * points.back().known,
                     100 * points.back().seen, 100 * points.back().idle);
     }
@@ -102,7 +102,17 @@ int main(int argc, char **argv)
     std::printf("      IDLE before: %.2f%%; %.0f samples/s before, %.0f with them\n", 100 * idleBefore, rateBefore, w.sampleRate());
     CHECK(points.back().idle < points.front().idle - 0.03);
     CHECK(named("(interrupts)"));
-    CHECK(!w.findChild<PlotWidget *>()->tasks().empty() && w.findChild<PlotWidget *>()->tasks().front().id == kInterrupts);
+    std::puts("-- each one, by name");
+    double each = 0;
+    const auto *m = w.tasks()->table()->model();
+    for (int row = 0; row < m->rowCount(); row++)
+        if (const QString name = m->index(row, 0).data().toString(); name.startsWith("    ") || name == "(interrupts)") {
+            const double share = m->index(row, TaskModel::Load).data(TaskModel::SortRole).toDouble();
+            std::printf("      %-20s %6.2f%%  %s\n", qPrintable(name), 100 * share, qPrintable(m->index(row, 0).data(Qt::ToolTipRole).toString()));
+            each += name.startsWith("    ") ? share : -share;
+        }
+    CHECK(std::abs(each) < 1e-9 && named("    SysTick"));
+    CHECK(!w.findChild<PlotWidget *>()->tasks().empty() && w.findChild<PlotWidget *>()->tasks().size() > 3 && isInterrupt(w.findChild<PlotWidget *>()->tasks()[1].id));
     w.plot()->setSpan(0.02);
     QTest::qWait(400);
     w.grab().save(QString(argv[2]) + "/interrupts.png");

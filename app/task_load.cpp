@@ -25,8 +25,18 @@ void markInterrupts(const std::vector<probe::Variable> &variables, std::vector<d
         return;
     const size_t width = variables.size() + 1, to = size_t(task - variables.begin()) + 1, from = size_t(active - variables.begin()) + 1;
     for (size_t r = 0; r + width <= rows.size(); r += width)
-        if (std::isfinite(rows[r + from]) && std::isfinite(rows[r + to]) && (uint32_t(rows[r + from]) & 0x1FF)) // VECTACTIVE
-            rows[r + to] = kInterrupts;
+        if (std::isfinite(rows[r + from]) && std::isfinite(rows[r + to]))
+            if (const uint32_t number = uint32_t(rows[r + from]) & 0x1FF) // VECTACTIVE
+                rows[r + to] = number;
+}
+
+double interruptLoad(const std::map<uint32_t, double> &load)
+{
+    double sum = 0;
+    for (const auto &[id, share] : load)
+        if (isInterrupt(id))
+            sum += share;
+    return sum;
 }
 
 std::map<uint32_t, double> taskLoad(const History &h, double from, double to)

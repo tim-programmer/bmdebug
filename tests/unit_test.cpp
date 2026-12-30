@@ -1764,7 +1764,8 @@ private slots:
         auto marked = before;
         markInterrupts({x, icsr, v}, marked, v, icsr);
         QCOMPARE(marked[3], task);
-        QCOMPARE(marked[7], double(kInterrupts));
+        QCOMPARE(marked[7], 15.0);
+        QVERIFY(std::abs(interruptLoad({{0, 0.1}, {15, 0.25}, {0x1FF, 0.5}, {0x20001000, 0.15}}) - 0.75) < 1e-9);
         QCOMPARE(marked[11], task);
         QCOMPARE(marked[15], task);
         QVERIFY(std::isnan(marked[19]) && marked[6] == before[6]);

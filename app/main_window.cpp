@@ -881,6 +881,7 @@ bool MainWindow::openElf(const QString &path, bool quiet)
     m_tasks->setTimelinePossible(m_rtos && m_rtos->current());
     m_ran.clear();
     m_seen.clear();
+    m_eventLog.forgetNames();
     m_plot->setTasks({});
     if (!m_rtos)
         if (const auto kernel = probe::rtosInSymbols(path.toStdString()); !kernel.empty())
@@ -1173,27 +1174,35 @@ void MainWindow::updateLoad()
     for (const auto &t : m_rtos->tasks())
         m_seen[t.id] = t;
     const auto gone = [&](uint32_t id) {
+        if (isInterrupt(id)) // rare ones would come and go
+            return !m_tasks->interrupts() && !load.contains(id);
         return !load.contains(id) && std::none_of(m_rtos->tasks().begin(), m_rtos->tasks().end(), [&](const auto &t) { return t.id == id; });
     };
     for (const auto &[id, share] : load)
         m_ran.insert(id);
     std::erase_if(m_ran, gone);
+    nameInterrupts();
+    std::map<uint32_t, QString> interrupts;
+    for (const uint32_t id : m_ran)
+        if (isInterrupt(id) && id != kInterrupts)
+            interrupts[id] = m_eventLog.name(EventLog::key(EventLog::What::Interrupt, id));
+    m_tasks->setInterruptNames(interrupts);
     // The most urgent at the top, and the idle task at the bottom.
     std::vector<PlotWidget::TaskRow> rows;
     for (const uint32_t id : m_ran) {
-        if (id == kInterrupts) {
-            rows.push_back({id, tr("(interrupts)"), false});
+        if (isInterrupt(id)) {
+            rows.push_back({id, id == kInterrupts ? tr("(interrupts)") : interrupts[id], false});
             continue;
         }
         const auto it = m_seen.find(id);
-        if (it == m_seen.end() && id < 0x100)
+        if (it == m_seen.end() && id < 0x200)
             continue; // the kernel has not started
         rows.push_back({id, it != m_seen.end() ? QString::fromUtf8(it->second.name) : QStringLiteral("0x%1").arg(id, 8, 16, QLatin1Char('0')),
                         it != m_seen.end() && it->second.idle});
     }
     const auto rank = [&](const PlotWidget::TaskRow &r) {
         const auto it = m_seen.find(r.id);
-        return std::pair(r.idle, r.id == kInterrupts ? std::numeric_limits<int>::min() : it != m_seen.end() ? -int(it->second.basePriority) : 0);
+        return std::pair(r.idle, isInterrupt(r.id) ? std::numeric_limits<int>::min() : it != m_seen.end() ? -int(it->second.basePriority) : 0);
     };
     std::stable_sort(rows.begin(), rows.end(), [&](const auto &a, const auto &b) { return rank(a) < rank(b); });
     m_plot->setTasks(std::move(rows));
@@ -1554,7 +1563,10 @@ void MainWindow::nameInterrupts()
         }
         return;
     }
-    const auto numbers = m_eventLog.unnamedInterrupts();
+    auto numbers = m_eventLog.unnamedInterrupts();
+    for (const uint32_t id : m_ran)
+        if (isInterrupt(id) && id != kInterrupts && !m_eventLog.named(EventLog::key(EventLog::What::Interrupt, id)) && std::find(numbers.begin(), numbers.end(), id) == numbers.end())
+            numbers.push_back(id);
     if (numbers.empty() || m_sampler.status().state != State::Running)
         return;
     const auto handlers = std::make_shared<std::vector<std::pair<uint32_t, uint32_t>>>();

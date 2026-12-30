@@ -58,6 +58,8 @@ public:
     uint64_t events() const { return m_events; }
 
     void setName(Key k, const QString &name); // if the firmware gives none
+    bool named(Key k) const { return m_names.contains(k) || m_guessed.contains(k); }
+    void forgetNames() { m_names.clear(); m_guessed.clear(); } // the program is another one
     QString name(Key k) const;
     std::vector<uint32_t> unnamedInterrupts() const;
     // What there is to show, from top to bottom.
@@ -80,7 +82,7 @@ private:
     std::deque<Note> m_notes;
     uint64_t m_notesGone = 0, m_lost = 0, m_events = 0;
     std::map<Key, Stats> m_stats;
-    std::map<Key, QString> m_names, m_guessed;
+    std::map<Key, QString> m_names, m_guessed; // the latter by setName()
     std::map<uint32_t, uint32_t> m_priorities;
     std::set<Key> m_seen;
     double m_known = 0, m_end = 0;

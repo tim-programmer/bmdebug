@@ -48,6 +48,7 @@ public:
     // Whether to sample with it if an interrupt is active, for a row of its own.
     bool interrupts() const;
     void setInterrupts(bool on);
+    void setInterruptNames(const std::map<uint32_t, QString> &names); // a row for each
     void setTimeline(bool on);
     void setTimelinePossible(bool possible);
     // If not live, the last state is shown in grey. In a snapshot nothing more can be sampled.
@@ -71,6 +72,7 @@ private:
     QCheckBox *m_timeline, *m_interrupts;
     std::vector<probe::RtosTask> m_tasks; // without the row for the interrupts
     bool m_interruptLoad = false;         // whether there is some
+    std::map<uint32_t, QString> m_interruptNames;
     QString m_state, m_busy; // parts of the summary
     bool m_sampling = false, m_counted = false; // the latter: the kernel counts the load itself
     QLabel *m_summary, *m_hints;

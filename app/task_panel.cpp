@@ -108,9 +108,11 @@ QVariant TaskModel::data(const QModelIndex &index, int role) const
     const auto stack = index.column() == StackNow ? t.stackUsed : index.column() == StackPeak ? t.stackPeak : std::nullopt;
     const auto load = index.column() == Load ? m_load.find(t.id) : m_load.end();
     const bool full = stack && t.stackSize && *stack >= kNearlyFull * *t.stackSize;
-    if (t.id == kInterrupts) { // no task
+    if (isInterrupt(t.id)) { // no task
         if (role == Qt::DisplayRole && index.column() != Name && index.column() != Load)
             return {};
+        if (role == Qt::ToolTipRole && t.id != kInterrupts)
+            return t.id < 16 ? tr("Exception %1").arg(t.id) : tr("Interrupt %1, number %2 in the vector table").arg(t.id - 16).arg(t.id);
         if (role == Qt::ToolTipRole)
             return tr("Time in handlers of interrupts and exceptions, also those of the system tick and of switching tasks");
     }
@@ -198,7 +200,7 @@ TaskPanel::TaskPanel(QWidget *parent) : QWidget(parent)
     const auto request = [this](const QModelIndex &index) {
         if (!index.isValid())
             return;
-        if (const auto &t = m_model->task(static_cast<QSortFilterProxyModel *>(m_table->model())->mapToSource(index).row()); t.id != kInterrupts)
+        if (const auto &t = m_model->task(static_cast<QSortFilterProxyModel *>(m_table->model())->mapToSource(index).row()); !isInterrupt(t.id))
             emit stackRequested(t);
     };
     connect(m_table, &QTreeView::activated, this, request); // double click, or Enter
@@ -270,6 +272,7 @@ void TaskPanel::clear()
 {
     m_tasks.clear();
     m_interruptLoad = false;
+    m_interruptNames.clear();
     showTasks();
     setLoad({});
     m_state = tr("Start sampling to see the tasks");
@@ -286,9 +289,13 @@ void TaskPanel::setLive(bool live, bool recorded)
 
 void TaskPanel::setLoad(const std::map<uint32_t, double> &load)
 {
-    if (std::exchange(m_interruptLoad, load.contains(kInterrupts)) != load.contains(kInterrupts))
+    const double all = interruptLoad(load);
+    if (std::exchange(m_interruptLoad, all > 0) != (all > 0))
         showTasks();
-    m_model->setLoad(load);
+    auto shares = load;
+    if (all > 0)
+        shares[kInterrupts] = all;
+    m_model->setLoad(shares);
     double idle = 0;
     bool known = false;
     for (int row = 0; row < m_model->rowCount(); row++)
@@ -308,9 +315,25 @@ void TaskPanel::showTasks()
         probe::RtosTask all;
         all.id = kInterrupts;
         all.name = tr("(interrupts)").toStdString();
-        rows.insert(rows.begin(), all);
+        all.priority = 1000001; // not shown, but keeps them at the top
+        std::vector<probe::RtosTask> first{all};
+        for (const auto &[number, name] : m_interruptNames) {
+            all.id = number;
+            all.name = "    " + name.toStdString();
+            all.priority = 1000000;
+            first.push_back(all);
+        }
+        rows.insert(rows.begin(), first.begin(), first.end());
     }
     m_model->setTasks(rows);
+}
+
+void TaskPanel::setInterruptNames(const std::map<uint32_t, QString> &names)
+{
+    if (names == m_interruptNames)
+        return;
+    m_interruptNames = names;
+    showTasks();
 }
 
 bool TaskPanel::interrupts() const { return timeline() && m_interrupts->isChecked(); }
