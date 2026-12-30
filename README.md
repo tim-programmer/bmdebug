@@ -98,7 +98,9 @@ variable for **Use in an expression**. It can take any variables that can be plo
 - **The variables are read one after the other**, some 20 µs apart. If they change together and fast, some samples mix old
   and new: with two that change 10,000 times a second, 4 in 10 did. Bits of the same word always belong together.
 - It costs no speed itself, but each variable that is not sampled already does.
-- Streams cannot be used in expressions.
+- **Streams** work as well, by channel: `audio_in:0 - audio_in:1`. The stream has to be running, and one expression cannot have both streams and
+  variables, as those are sampled at different times. To see only the result, right-click a channel's line and stop plotting it. Typing
+  its name here brings it back.
 
 ### Programming
 
@@ -275,6 +277,16 @@ earlier moment. Amplitudes are peak values in the variable's own units.
   change the SWD clock or the number of plotted variables: a folded peak usually moves.
 - It never analyses across a gap, such as after pausing or ticking another variable, so
   it starts again with fewer samples.
+
+### XY plot (Alt+9)
+
+Shows one plotted variable against another, such as the two currents of a motor, or a value against what was asked for. It has the samples
+that the plot shows, or those between the **markers** if there are any. Older ones are fainter, and the dot is the last one.
+
+- **Lines** joins them in the order of time, and **Same scale** makes one unit as long both ways, so that a circle looks like one.
+- Only variables sampled together can be combined: two from the program, or two channels of the stream. Expressions work as well.
+- The values are read one after the other, some 20 µs apart, so with something fast the shape is a little off.
+- Of more than 20,000 samples, only some are drawn.
 
 ### Streams
 

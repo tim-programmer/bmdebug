@@ -376,6 +376,7 @@ void MainWindow::showRecording(Recording recording)
     m_selected = m_recording->samples.variables;
     m_slots = m_recording->slots_;
     m_streamAll.clear();
+    m_streamExpressions.clear();
     m_streamSlots.clear();
     m_streamHistory.setVariables({});
     applySelection(); // fills the plot too

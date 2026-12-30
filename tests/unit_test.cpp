@@ -2494,7 +2494,7 @@ private slots:
 
     void expressions()
     {
-        const std::vector<Variable> all{{"a", 0x20000000}, {"b", 0x20000004, Type::I16}, {"m.x[2].y", 0x20000008, Type::F32}, {"f.c::n", 0x2000000C}};
+        const std::vector<Variable> all{{"a", 0x20000000}, {"b", 0x20000004, Type::I16}, {"m.x[2].y", 0x20000008, Type::F32}, {"f.c::n", 0x2000000C}, {"s:12", 0x20000010}};
         const auto find = [&](const std::string &name) {
             const auto it = std::find_if(all.begin(), all.end(), [&](const auto &v) { return v.name == name; });
             return it != all.end() ? std::optional(*it) : std::nullopt;
@@ -2508,7 +2508,7 @@ private slots:
         };
         const std::pair<const char *, double> cases[] = {
             {"a", 7}, {"a-b", 9}, {" ( a + b ) * 0.1 ", 0.5}, {"a - b - 1", 8}, {"a / b / 2", -1.75}, {"1 + a * 2", 15}, {"-a + 1", -6}, {"a - -b", 5}, {"2 * -b", 4},
-            {"m.x[2].y * a", 3.5}, {"m.x[2].y*m.x[2].y", 0.25}, {"f.c::n + a", 7.5}, {"a & 3 | 8", 11}, {"a ^ 1", 6}, {"a >> 1", 3}, {"b >> 1", -1}, {"1 << a", 128},
+            {"m.x[2].y * a", 3.5}, {"m.x[2].y*m.x[2].y", 0.25}, {"f.c::n + a", 7.5}, {"s:12 - a", -6.5}, {"s:12*2", 1}, {"a & 3 | 8", 11}, {"a ^ 1", 6}, {"a >> 1", 3}, {"b >> 1", -1}, {"1 << a", 128},
             {"a + 1 << 2", 32}, {"a & 4 == 4", 1}, {"(a & 4) == 4", 1}, {"(a & 8) == 8", 0}, {"a > 6", 1}, {"a <= 6", 0}, {"a >= 7", 1}, {"a < b", 0}, {"a != 7", 0},
             {"a % 4", 3}, {"b % 4", -2}, {"a * 0x10", 112}, {"a + 0b101", 12}, {"a * 1e-3", 0.007}, {"a + .5", 7.5}, {"abs(b)", 2}, {"sqrt(a + 2)", 3},
             {"min(a, b) + max(a, b)", 5}, {"min(max(a, 1), 5)", 5}, {"atan2(0 * a, 1)", 0}, {"floor(a / 2)", 3}, {"log10(a + 93)", 2}, {"a - 7 + pow(2, 10)", 1024}, {"pow(b, 3)", -8}, {"pow(a + 2, 0.5)", 3}, {"log2(a + 1)", 3}, {"log(exp(a))", 7}, {"sin(0*a) + cos(0*a) + exp(0*a)", 2}};
@@ -2519,7 +2519,7 @@ private slots:
             QVERIFY2(std::isnan(value(none)), none);
         QVERIFY(std::isnan(value("a == 3 | 1", std::nan(""))));
 
-        for (const char *wrong : {"", " ", "a +", "a b", "a + * b", "(a", "a)", "c", "a + c", "3 + 4", "a..b", "min(a)", "min(a, b, a)", "pow(a)", "nope(a)", "a && b", "a || b", "1.2.3 * a",
+        for (const char *wrong : {"", " ", "a +", "a b", "a + * b", "(a", "a)", "c", "a + c", "3 + 4", "a..b", "s:", "s:1", "s:a", "s:12:12", "min(a)", "min(a, b, a)", "pow(a)", "nope(a)", "a && b", "a || b", "1.2.3 * a",
                                   "0x * a", "5a", "a = 3", "!a", "~a", "m.x[a]", "m.x", "a[", "a $ b", ",", "abs a", "abs()"}) {
             try {
                 Expression(wrong, find);

@@ -15,6 +15,7 @@
 #include "app/expression_list.h"
 #include "app/icons.h"
 #include "app/spectrum_widget.h"
+#include "app/xy_widget.h"
 #include "app/variable_model.h"
 #include "app/chip_dialog.h"
 #include "app/task_load.h"
@@ -152,14 +153,15 @@ MainWindow::MainWindow()
         if (i < m_selected.size()) {
             const probe::Variable v = m_selected[i]; // select() changes the list
             select(v, false);
-        } else {
-            setStream({});
+        } else if (i -= m_selected.size(); i < m_streamHistory.variables().size()) {
+            const probe::Variable v = m_streamHistory.variables()[i];
+            showStreamLane(v, false);
         }
     });
 
     connect(m_plot, &PlotWidget::changeRequested, this, [this](size_t i) {
-        if (i < m_selected.size())
-            changeExpression(QString::fromStdString(m_selected[i].name));
+        if (const auto lanes = lanesOf({&m_history, &m_streamHistory}); i < lanes.size())
+            changeExpression(QString::fromStdString(lanes[i].variable().name));
     });
 
     m_spectrum = new SpectrumWidget({&m_history, &m_streamHistory});
@@ -296,6 +298,13 @@ MainWindow::MainWindow()
             if (m_memories[i]->isAncestorOf(now))
                 m_memoryUsed = i;
     });
+    m_xy = new XyWidget({&m_history, &m_streamHistory});
+    auto *xy = addPanel(tr("XY plot"), "xy", m_xy, Qt::RightDockWidgetArea)->toggleViewAction();
+    xy->setShortcut(Qt::ALT | Qt::Key_9);
+    xy->setToolTip(tr("One plotted variable against another (Alt+9)"));
+    addAction(xy);
+    connect(m_plot, &PlotWidget::viewMoved, this, [this] { refreshXy(true); });
+    connect(m_plot, &PlotWidget::markersChanged, this, [this] { refreshXy(true); });
     m_disassemblyDock = addPanel(tr("Disassembly"), "disassembly", m_disassembly, Qt::RightDockWidgetArea);
     m_cpuDock = addPanel(tr("CPU registers"), "cpu", m_cpu, Qt::RightDockWidgetArea);
     m_profilePanel = new ProfilePanel;
@@ -781,6 +790,8 @@ MainWindow::MainWindow()
     m_clock->setCurrentIndex(std::max(0, m_clock->findData(settings.value(QStringLiteral("swdHz"), 8'000'000))));
     m_spectrum->setPoints(settings.value(QStringLiteral("spectrumPoints"), 8192).toInt());
     m_spectrum->setDecibels(settings.value(QStringLiteral("spectrumDecibels"), true).toBool());
+    m_xy->setLines(settings.value(QStringLiteral("xyLines"), false).toBool());
+    m_xy->setSameScale(settings.value(QStringLiteral("xySameScale"), false).toBool());
     resize(1200, 720);
     restoreGeometry(settings.value(QStringLiteral("geometry")).toByteArray());
     restoreState(settings.value(QStringLiteral("windowState")).toByteArray(), kLayout);
@@ -913,6 +924,8 @@ void MainWindow::saveSettings()
     settings.setValue(QStringLiteral("serveGdb"), m_gdb != nullptr);
     settings.setValue(QStringLiteral("spectrumPoints"), m_spectrum->points());
     settings.setValue(QStringLiteral("spectrumDecibels"), m_spectrum->decibels());
+    settings.setValue(QStringLiteral("xyLines"), m_xy->lines());
+    settings.setValue(QStringLiteral("xySameScale"), m_xy->sameScale());
     if (!m_elfPath.isEmpty()) {
         settings.setValue(QStringLiteral("elf"), m_elfOrigin.isEmpty() ? m_elfPath : m_elfOrigin);
         settings.setValue(QStringLiteral("stream"), m_stream->currentIndex() > 0 ? m_stream->currentText() : QString());
@@ -981,6 +994,7 @@ bool MainWindow::openElf(const QString &path, bool quiet)
     m_placePc = 1;
     m_selected.clear();
     m_expressions.clear();
+    m_streamExpressions.clear();
     m_slots.clear();
     m_expressionTexts = QSettings().value(QStringLiteral("expressions")).toMap().value(m_elfPath).toStringList();
 
@@ -1028,17 +1042,30 @@ bool MainWindow::setPlotted(const QString &name, bool on, QString *error)
         for (const auto &o : m_others)
             if (!variable)
                 variable = o->program.find(path);
+        static const QRegularExpression channel(QStringLiteral("^([\\w$.]+):\\d+$"), QRegularExpression::UseUnicodePropertiesOption);
+        if (const auto m = variable ? QRegularExpressionMatch() : channel.match(QString::fromStdString(path)); m.hasMatch()) {
+            for (const auto &c : m_streamAll)
+                if (c.name == path)
+                    return std::optional(c);
+            throw std::runtime_error(tr("the stream %1 is not running, or has no such channel. Choose it next to Stream first")
+                                         .arg(m.captured(1)).toStdString());
+        }
         return variable;
     };
-    if (const auto variable = find(name.trimmed().toStdString()))
-        return select(*variable, on);
+    const auto streams = [this](const probe::Variable &v) { return std::find(m_streamAll.begin(), m_streamAll.end(), v) != m_streamAll.end(); };
     try {
+        if (const auto variable = find(name.trimmed().toStdString()))
+            return streams(*variable) ? showStreamLane(*variable, on) : select(*variable, on);
         Expression e(name.toStdString(), find);
         const probe::Variable result = e.result();
-        const auto known = std::find_if(m_expressions.begin(), m_expressions.end(), [&](const auto &x) { return x.result() == result; });
-        if (on && known == m_expressions.end())
-            m_expressions.push_back(std::move(e));
-        const bool done = select(result, on);
+        const auto channels = std::count_if(e.inputs().begin(), e.inputs().end(), streams);
+        if (channels && size_t(channels) < e.inputs().size())
+            throw std::runtime_error(tr("streams and variables are sampled at different times, so they do not go together").toStdString());
+        auto &all = channels ? m_streamExpressions : m_expressions;
+        const auto known = std::find_if(all.begin(), all.end(), [&](const auto &x) { return x.result() == result; });
+        if (on && known == all.end())
+            all.push_back(std::move(e));
+        const bool done = channels ? showStreamLane(result, on) : select(result, on);
         const QString text = QString::fromStdString(result.name);
         if (on && done && !m_expressionTexts.contains(text)) {
             m_expressionTexts << text;
@@ -1051,6 +1078,35 @@ bool MainWindow::setPlotted(const QString &name, bool on, QString *error)
             *error = QString::fromUtf8(e.what());
         return false;
     }
+}
+
+// Of what the stream has, or an expression of that. Without any, the stream ends.
+bool MainWindow::showStreamLane(const probe::Variable &lane, bool on)
+{
+    auto lanes = m_streamHistory.variables();
+    const auto it = std::find(lanes.begin(), lanes.end(), lane);
+    const auto i = it - lanes.begin();
+    if (on && it == lanes.end()) {
+        const int slot = freeSlot();
+        if (slot < 0) {
+            statusBar()->showMessage(tr("At most %1 lines can be plotted. Remove another one first.").arg(PlotWidget::kColors), 5000);
+            std::erase_if(m_streamExpressions, [&](const auto &e) { return e.result() == lane; });
+            return false;
+        }
+        lanes.push_back(lane);
+        m_streamSlots.push_back(slot);
+    } else if (!on && it != lanes.end()) {
+        lanes.erase(it);
+        m_streamSlots.erase(m_streamSlots.begin() + i);
+    }
+    if (!on)
+        std::erase_if(m_streamExpressions, [&](const auto &e) { return e.result() == lane; });
+    if (lanes.empty() && !m_recording)
+        return setStream({});
+    m_streamHistory.setVariables(lanes);
+    updateLanes();
+    m_plot->update();
+    return true;
 }
 
 void MainWindow::plotExpression()
@@ -1086,6 +1142,7 @@ void MainWindow::changeExpression(const QString &text)
 void MainWindow::removeExpression(const QString &text)
 {
     setPlotted(text, false);
+    std::erase_if(m_streamExpressions, [&](const auto &e) { return e.result().name == text.toStdString(); }); // its stream may be off
     m_expressionTexts.removeAll(text);
     saveExpressions();
     showExpressions();
@@ -1107,6 +1164,8 @@ void MainWindow::showExpressions()
     std::map<QString, QColor> plotted;
     for (size_t i = 0; i < m_selected.size() && i < m_slots.size(); i++)
         plotted[QString::fromStdString(m_selected[i].name)] = PlotWidget::color(m_slots[i], palette());
+    for (size_t i = 0; i < m_streamHistory.variables().size() && i < m_streamSlots.size(); i++)
+        plotted[QString::fromStdString(m_streamHistory.variables()[i].name)] = PlotWidget::color(m_streamSlots[i], palette());
     m_expressionList->show(m_expressionTexts, plotted);
 }
 
@@ -1368,6 +1427,8 @@ void MainWindow::updateLanes()
     all.insert(all.end(), m_streamSlots.begin(), m_streamSlots.end());
     m_plot->setColors(all);
     m_spectrum->setColors(all);
+    m_xy->setColors(all);
+    showExpressions();
 }
 
 bool MainWindow::setStream(const QString &name, const QString &format)
@@ -1393,6 +1454,8 @@ void MainWindow::streamChosen()
     m_streamFormatAction->setVisible(source && source->kind == probe::StreamSource::Kind::Rtt);
     if (!source)
         setStreamChannels({});
+    else
+        m_streamAll.clear(); // so that channels which were taken off come back
     m_sampler.setStream(reads(TrafficPanel::Stream) ? std::move(source) : std::nullopt);
     showStatus(m_sampler.status());
 }
@@ -1404,13 +1467,16 @@ void MainWindow::setStreamChannels(const std::vector<probe::Variable> &channels)
     m_streamAll = channels;
     m_streamHistory.clear();
     m_streamSlots.clear();
-    std::vector<probe::Variable> shown;
-    for (const auto &c : channels) {
+    std::vector<probe::Variable> shown, wanted = channels;
+    for (const auto &e : m_streamExpressions)
+        if (std::all_of(e.inputs().begin(), e.inputs().end(), [&](const auto &v) { return std::find(channels.begin(), channels.end(), v) != channels.end(); }))
+            wanted.push_back(e.result());
+    for (const auto &c : wanted) {
         const int slot = freeSlot();
         if (slot < 0) {
             statusBar()->showMessage(tr("Showing %1 of %2 channels: at most %3 lines fit. Untick some variables "
                                         "and choose the stream again.")
-                                         .arg(shown.size()).arg(channels.size()).arg(PlotWidget::kColors), 8000);
+                                         .arg(shown.size()).arg(wanted.size()).arg(PlotWidget::kColors), 8000);
             break;
         }
         shown.push_back(c);
@@ -2392,6 +2458,14 @@ void MainWindow::collectSamples()
     }
 }
 
+// What is between the markers, or else all that the plot shows.
+void MainWindow::refreshXy(bool force)
+{
+    const double end = m_plot->viewEnd();
+    const auto between = m_plot->markers();
+    m_xy->refresh(between ? std::min(between->first, between->second) : end - m_plot->span(), between ? std::max(between->first, between->second) : end, force);
+}
+
 void MainWindow::setPlotRate(double perSecond)
 {
     const auto all = m_plotRates->actions();
@@ -2406,9 +2480,11 @@ void MainWindow::tick()
     const auto status = m_sampler.status(); // before poll(), so nothing sent by then is missed
     collectSamples();
     if (m_stream->currentIndex() > 0)
-        for (const auto &batch : m_sampler.pollStream()) {
+        for (auto &batch : m_sampler.pollStream()) {
             setStreamChannels(*batch.variables);
-            m_streamHistory.append(*batch.variables, batch.rows);
+            auto variables = *batch.variables;
+            addResults(m_streamExpressions, variables, batch.rows);
+            m_streamHistory.append(variables, batch.rows);
         }
     while (!m_requests.empty() && m_requests.front().wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
         try {
@@ -2447,6 +2523,7 @@ void MainWindow::tick()
     if (!m_plot->paused())
         m_plot->update();
     m_spectrum->refresh(m_plot->viewEnd(), !m_timer.isActive());
+    refreshXy(!m_timer.isActive());
     updateValues(status);
     updateTrigger();
     updateLoad();

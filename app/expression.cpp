@@ -170,6 +170,9 @@ private:
                 break;
             m_at += close + 1;
         }
+        if (m_at + 1 < m_text.size() && m_text[m_at] == ':' && std::isdigit(uint8_t(m_text[m_at + 1]))) // a channel of a stream
+            for (m_at++; m_at < m_text.size() && std::isdigit(uint8_t(m_text[m_at]));)
+                m_at++;
         const std::string path(m_text.substr(from, m_at - from));
         const auto variable = m_find(path);
         if (!variable)

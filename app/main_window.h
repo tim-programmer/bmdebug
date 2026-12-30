@@ -43,6 +43,7 @@ class Debugger;
 class PlotWidget;
 class ProbeBox;
 class SpectrumWidget;
+class XyWidget;
 class QDir;
 class QJsonObject;
 class QAction;
@@ -157,6 +158,7 @@ public:
     MainArea *area() const { return m_area; }
     PlotWidget *plot() const { return m_plot; }
     SpectrumWidget *spectrum() const { return m_spectrum; }
+    XyWidget *xy() const { return m_xy; }
     const History &taskHistory() const { return m_taskHistory; }
     double sampleRate() const { return m_rate; }
     // How many samples per second the plot keeps, or 0 for all. Everything else gets all of them.
@@ -359,6 +361,8 @@ private:
     const probe::Program &runningProgramData() const;
     void updateEvents();
     void nameInterrupts();
+    std::vector<Expression> m_streamExpressions; // of channels. Plotted while those are there
+    bool showStreamLane(const probe::Variable &lane, bool on);
     QStringList m_expressionTexts; // all that are listed, whether plotted or not
     class ExpressionList *m_expressionList;
     void showExpressions();
@@ -447,6 +451,8 @@ private:
     CodeLists *m_code; // functions and files
     MainArea *m_area; // the plot and the source
     SpectrumWidget *m_spectrum;
+    XyWidget *m_xy;
+    void refreshXy(bool force);
     QAction *m_run, *m_pause, *m_exportView, *m_exportAll;
     QAction *m_sourceAction, *m_stepOver, *m_stepInto, *m_stepOut, *m_toggleBreak;
     class QToolButton *m_resetButton;

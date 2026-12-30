@@ -1,4 +1,6 @@
 // Plots of expressions, on the board running the PoC program: expression_test POC_ELF SCREENSHOT_DIR
+#include <QDockWidget>
+#include "app/xy_widget.h"
 #include "app/expression_list.h"
 #include "app/main_window.h"
 #include "app/plot_widget.h"
@@ -102,6 +104,25 @@ int main(int argc, char **argv)
     w.spectrum()->parentWidget()->show();
     QTest::qWait(500);
     w.grab().save(shots + "/expressions.png");
+
+    std::puts("-- one against another");
+    w.findChild<QDockWidget *>("xy")->show();
+    CHECK(w.xy()->select("g_sine", "g_sine * 2 + 1"));
+    w.plot()->setSpan(1);
+    WAIT(w.xy()->samples() > 2000);
+    const auto straight = [&] {
+        const auto &p = w.xy()->points();
+        return !p.empty() && std::all_of(p.begin(), p.end(), [](const QPointF &v) { return std::isnan(v.x()) || v.y() == v.x() * 2 + 1; });
+    };
+    CHECK(straight() && w.xy()->bounds()->width() > 0);
+    const double end = w.plot()->viewEnd();
+    w.plot()->setMarkers(std::pair(end - 0.2, end - 0.3)); // only what is between them
+    QTest::qWait(200);
+    std::printf("      %d samples between the markers\n", int(w.xy()->samples()));
+    CHECK(w.xy()->samples() > 100 && w.xy()->samples() < 0.13 * w.sampleRate() && straight());
+    w.plot()->setMarkers({});
+    w.grab().save(shots + "/xy.png");
+    w.findChild<QDockWidget *>("xy")->hide();
 
     std::puts("-- changing one keeps the others");
     emit w.plot()->changeRequested(2);

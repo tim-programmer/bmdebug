@@ -19,6 +19,7 @@ of them was tried out. What the app can do already is in `README.md` and `docs/d
 - **Markers, statistics and a trigger** in the plot, a row for **each interrupt** in the task table, and **four memory windows** with rates of
   their own: see `README.md` and `docs/debugging.md`.
 - **Plots of 64-bit integers and `double`**, and a **choice of how many samples to keep**: see `README.md`.
+- **Streams in expressions**, and an **XY plot** of one variable against another: see `README.md`.
 - **Breakpoints that log** a message with values instead of stopping: see `docs/debugging.md`.
 - **Our own J-Link support instead of libjaylink**, which is GPL. Only tried with an imitation J-Link: see `docs/debugging.md`.
 

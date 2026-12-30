@@ -8,6 +8,7 @@
 #include "app/probe_box.h"
 #include "app/register_panel.h"
 #include "app/spectrum_widget.h"
+#include "app/xy_widget.h"
 #include "app/task_panel.h"
 #include "app/terminal_panel.h"
 
@@ -135,6 +136,7 @@ QJsonObject MainWindow::projectOf(const QDir &folder, const QStringList &program
     o["timeSpan"] = m_plot->span();
     o["samplesKept"] = plotRate();
     o["stream"] = QJsonObject{{"name", m_stream->currentIndex() > 0 ? m_stream->currentText() : QString()}, {"format", m_streamFormat->text()}};
+    o["xy"] = QJsonObject{{"x", m_xy->x()}, {"y", m_xy->y()}, {"lines", m_xy->lines()}, {"sameScale", m_xy->sameScale()}};
     o["spectrum"] = QJsonObject{{"points", m_spectrum->points()}, {"decibels", m_spectrum->decibels()}};
     o["terminal"] = QJsonObject{{"times", m_terminal->times()->isChecked()}, {"ending", m_terminal->ending()}};
     o["watched"] = watched;
@@ -366,6 +368,10 @@ bool MainWindow::openProject(const QString &path)
     for (const QString &name : strings(o["plotted"]))
         if (!setPlotted(name, true))
             missing << name;
+    const QJsonObject xy = o["xy"].toObject();
+    m_xy->setLines(xy["lines"].toBool());
+    m_xy->setSameScale(xy["sameScale"].toBool());
+    m_xy->select(xy["x"].toString(), xy["y"].toString()); // not if it is of a stream, as that has no channels yet
     setProjectPath(file);
     if (!missing.isEmpty())
         statusBar()->showMessage(tr("Not in the program any more, so not plotted: %1").arg(missing.join(QStringLiteral(", "))), 15000);

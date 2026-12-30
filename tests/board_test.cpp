@@ -257,6 +257,28 @@ int main(int argc, char **argv)
             std::printf("      peak %.2f Hz, amplitude %.1f\n", s->peakHz, s->peakAmplitude);
         w.grab().save(shots + "/stream-" + name + ".png");
         CHECK(w.exportCsv(shots + "/both.csv", 2, 2.1) && QFile::exists(shots + "/both-stream.csv"));
+
+        // An expression of its channels, one of which is then taken off.
+        const QString left = QString(name) + ":0", text = left + " * 2 + abs(" + name + ":1)";
+        QString error;
+        CHECK(!w.setPlotted("g_counter - " + left, true, &error) && error.contains("do not go together"));
+        CHECK(!w.setPlotted("nothing:0 * 2", true, &error) && error.contains("nothing is not running"));
+        CHECK(w.setPlotted(text, true) && f.variables().size() == 3 && f.variables()[2].name == text.toStdString());
+        const uint64_t first = f.end();
+        QTest::qWait(300);
+        wrong = 0;
+        for (uint64_t i = first; i < f.end(); i++)
+            wrong += f.value(2, i) != f.value(0, i) * 2 + std::abs(f.value(1, i));
+        CHECK(f.end() > first + 5000 && wrong == 0);
+        emit w.plot()->removeRequested(1); // after g_counter
+        CHECK(f.variables().size() == 2 && f.variables()[1].name == text.toStdString());
+        const uint64_t second = f.end();
+        QTest::qWait(300);
+        CHECK(f.end() > second + 5000 && std::isfinite(f.value(1, f.end() - 1)));
+        CHECK(w.setStream(name)); // chosen again, everything is back
+        CHECK(QTest::qWaitFor([&] { return f.variables().size() == 3 && f.end() > 5000; }, 3000));
+        CHECK(f.variables().size() == 3 && std::isfinite(f.value(2, f.end() - 1)));
+        CHECK(w.setPlotted(text, false) && f.variables().size() == 2);
         w.stop();
     }
     CHECK(w.setStream("RTT0")); // the text terminal: no format

@@ -12,6 +12,7 @@
 #include "app/register_panel.h"
 #include "app/source_view.h"
 #include "app/spectrum_widget.h"
+#include "app/xy_widget.h"
 #include "app/variable_model.h"
 #include "app/variable_panel.h"
 
@@ -40,6 +41,9 @@
 #include <QToolBar>
 #include <QToolButton>
 #include <QTreeView>
+#include <cmath>
+#include <numbers>
+#include <set>
 
 static int failures = 0;
 #define CHECK(x) ((x) ? void(std::printf("ok    %s\n", #x)) : void((std::printf("FAIL  %s\n", #x), failures++)))
@@ -73,6 +77,66 @@ static const QByteArray kSvd = R"(<device><name>TEST</name><peripherals><periphe
 <registers><register><name>MODE</name><addressOffset>4</addressOffset><size>32</size><fields><field><name>SPEED</name><bitOffset>2</bitOffset><bitWidth>3</bitWidth></field></fields>
 </register></registers></peripheral></peripherals></device>)";
 
+static void xyPlot()
+{
+    const probe::Variable a{"a", 0x20000000}, b{"b", 0x20000004}, c{"c", 0x20000008}, s{"s:0", 0}, t{"s:1", 1};
+    History h, stream;
+    h.setVariables({a, b, c});
+    stream.setVariables({s, t});
+    XyWidget w({&h, &stream});
+    w.setColors({0, 1, 2, 3, 4});
+    w.resize(300, 300);
+    w.show();
+    CHECK(w.select("a", "b") && w.x() == "a" && w.y() == "b" && !w.bounds());
+    CHECK(!w.select("a", "s:0") && !w.select("a", "a") && !w.select("d", "a")); // the first: other times
+    CHECK(w.select("s:1", "s:0") && w.select("a", "b"));
+
+    // Around a circle, 8 samples each time, with a gap in the middle.
+    std::vector<double> rows;
+    const auto add = [&](int from, int to) {
+        for (int i = from; i < to; i++)
+            rows.insert(rows.end(), {i * 1e-3, 3 * std::cos(i * std::numbers::pi / 4), 3 * std::sin(i * std::numbers::pi / 4), double(i)});
+    };
+    add(0, 500);
+    rows.insert(rows.end(), {0.5, std::nan(""), std::nan(""), std::nan("")});
+    add(501, 1000);
+    h.append({a, b, c}, rows);
+    w.refresh(0, 1, true);
+    CHECK(w.samples() == 999u);
+    CHECK(w.points().size() == 1000u);
+    CHECK(std::isnan(w.points()[500].x()) && w.points()[2].y() == 3);
+    CHECK(std::abs(w.bounds()->width() - 6) < 1e-9 && std::abs(w.bounds()->top() + 3) < 1e-9);
+    w.refresh(0.1, 0.2, true);
+    CHECK(w.samples() == 101u);
+    for (const bool on : {false, true}) {
+        w.setLines(on);
+        w.setSameScale(on);
+        CHECK(!w.grab().isNull());
+    }
+    // So many that not all are drawn: still all 8 places, and the gap.
+    rows.clear();
+    add(1000, 200'000);
+    h.append({a, b, c}, rows);
+    w.refresh(0, 200, true);
+    CHECK(w.samples() == 199'999u);
+    CHECK(w.points().size() > 15'000 && w.points().size() < 25'000);
+    std::set<std::pair<int, int>> places;
+    size_t gaps = 0;
+    for (const auto &p : w.points())
+        if (std::isnan(p.x()))
+            gaps++;
+        else
+            places.insert({int(std::lround(p.x() * 10)), int(std::lround(p.y() * 10))});
+    CHECK(places.size() == 8u);
+    CHECK(gaps == 1u);
+    h.setVariables({a, c}); // b is gone
+    w.setColors({0, 2, 3, 4});
+    CHECK(w.x() == "a" && w.y() == "c" && !w.grab().isNull());
+    h.setVariables({a});
+    w.setColors({0, 3, 4});
+    CHECK(w.y().isEmpty() && !w.bounds() && !w.grab().isNull());
+}
+
 int main(int argc, char **argv)
 {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
@@ -81,6 +145,7 @@ int main(int argc, char **argv)
     QApplication::setOrganizationName("bmdebug-test");
     QApplication::setApplicationName("project-test");
     QSettings().clear();
+    xyPlot();
     QTemporaryDir tmp;
     const QString a = tmp.path() + "/first", b = tmp.path() + "/moved here";
     QDir().mkpath(a + "/build");
@@ -121,6 +186,8 @@ int main(int argc, char **argv)
         w.plot()->setSpan(0.5);
         w.setPlotRate(100);
         w.spectrum()->setPoints(4096);
+        CHECK(w.xy()->select("xTickCount * 2 + 1", "xTickCount"));
+        w.xy()->setLines(true);
         w.setStopAtMain(true);
         PathMap::save({{"/src", a + "/sources", elf}, {"/other", "/elsewhere", "another.elf"}});
         QSettings().setValue("breakpoints", QVariantMap{{elf, QVariantList{QVariant(QVariantList{"kernel.c", 60, "x > 1", true, 0, "", "x is {x}"})}}});
@@ -310,6 +377,7 @@ int main(int argc, char **argv)
         CHECK(box->isVisible() && box->id() == "12345678");
         CHECK(w.plotRate() == 100);
         CHECK(w.plot()->span() == 0.5 && w.spectrum()->points() == 4096);
+        CHECK(w.xy()->x() == "xTickCount * 2 + 1" && w.xy()->y() == "xTickCount" && w.xy()->lines() && !w.xy()->sameScale());
         CHECK(QTest::qWaitFor([&] { return registers(w) == "PORTA"; }, 5000));
         const auto rules = PathMap::load();
         CHECK(rules.size() == 1 && rules[0].from == "/src" && rules[0].to == b + "/sources" && rules[0].elf == moved);
