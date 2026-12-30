@@ -61,6 +61,10 @@ if(GIT_FOUND AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/.git)
         set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/.git/logs/HEAD)
     endif()
 endif()
+if(BMDEBUG_VERSION STREQUAL "of unknown version" AND "$ENV{GITHUB_SHA}" MATCHES "^[0-9a-f]+$") # built there, without Git
+    string(SUBSTRING "$ENV{GITHUB_SHA}" 0 7 commit)
+    set(BMDEBUG_VERSION "${commit}")
+endif()
 set_source_files_properties(app/log_panel.cpp PROPERTIES COMPILE_DEFINITIONS "BMDEBUG_VERSION=\"${BMDEBUG_VERSION}\"")
 
 # Colours in the source view are optional.
