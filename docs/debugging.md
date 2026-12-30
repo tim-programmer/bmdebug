@@ -418,6 +418,7 @@ Front ends that can use a remote target, such as Seer, should work but were not 
 - **Tasks of FreeRTOS, ThreadX, RTX5 and Zephyr are threads,** with their names, states and what they wait for: `info threads`, `thread apply all bt`,
   `break file.c:42 thread 5`. They come from the program that is open in the window. Registers of a waiting task cannot be changed, and
   only the running one can `step`. In another one, use `finish`, or a breakpoint for that thread.
+  `finish` out of a function that the compiler has inlined is done in steps too, so there it stops at once, in the running task.
 - Only one core.
 - **A line that loops for long** does not take long to `step` or `next` out of: after some instructions the core runs until it leaves the
   line, with temporary breakpoints wherever that can be. Interrupts and other tasks run meanwhile, so `while (!flag);` ends too. This goes for

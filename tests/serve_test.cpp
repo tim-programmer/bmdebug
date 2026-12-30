@@ -99,11 +99,20 @@ static void testThreads(MainWindow &w, uint16_t port, const QString &elf)
     CHECK(t.elapsed() < 6000 && has(loop.section("before", 1), "\\n34\\t(.|\\n)*Current thread is \\d+ \\(Thread " + addressOf("worker") + "\\)"));
 
     // One that waits can be looked at, but its registers not changed. It can also be waited for.
-    const QString one = gdb(elf, port, {"thread " + numberOf("sleeper"), "set var $r0 = 5", "thread " + numberOf("worker"), "finish", "thread", "echo now reset\\n",
-                                        "monitor reset", "info threads"});
+    // GDB can come while another task has interrupted "worker" in its loop. It leaves an inlined function by steps, and those
+    // only the running task can do, so then try again.
+    QString one;
+    for (int i = 0; i < 5; i++) {
+        one = gdb(elf, port, {"thread", "thread " + numberOf("sleeper"), "set var $r0 = 5", "thread " + numberOf("worker"), "echo now finish\\n", "finish", "thread",
+                              "echo now reset\\n", "monitor reset", "info threads"});
+        const QString before = one.section("now finish", 0, 0);
+        if (has(before, "Current thread is " + numberOf("worker") + " ") || !has(before, "Switching to thread " + numberOf("worker") + " [^\\n]*\\n#0 [^\\n]*\\bburn \\("))
+            break;
+        std::printf("      interrupted in its loop, so again\n");
+    }
     CHECK(one.contains("Could not write register"));
     // Usually it waits in there, but it can have been the one that ran.
-    CHECK(has(one, "\\n(0x[0-9a-f]+ in )?(xTaskDelayUntil|worker|burn) \\((.|\\n)*Current thread is " + numberOf("worker") + " "));
+    CHECK(has(one.section("now finish", 1), "\\n(Run till exit[^\\n]*\\n)?(0x[0-9a-f]+ in )?(xTaskDelayUntil|worker|burn) \\((.|\\n)*Current thread is " + numberOf("worker") + " "));
     CHECK(has(one.section("now reset", 1), "\\* \\d+ +Thread <?main|\\* \\d+ +Thread 1\\b|Remote target") && !one.section("now reset", 1).contains("\"worker\""));
 }
 
