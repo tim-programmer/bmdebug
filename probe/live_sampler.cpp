@@ -296,9 +296,25 @@ void LiveSampler::run(const Config &config)
             }
             pauseFor(std::chrono::milliseconds(5));
         }
+        // Whoever sees that there is a connection goes by this at once, and would let a halted core run.
+        auto state = RunControl::State::Running;
+        auto reason = m_status.haltReason;
+        uint32_t pc = 0;
+        try {
+            state = connection->core().state();
+            if (state == RunControl::State::Halted) {
+                reason = connection->core().reason();
+                pc = connection->core().readRegister(15);
+            }
+        } catch (const std::exception &) { // just reset: sampling looks again
+            state = RunControl::State::Running;
+        }
         {
             const std::lock_guard lock(m_mutex);
             m_status.state = State::Running;
+            m_status.core = state;
+            m_status.haltReason = reason;
+            m_status.pc = pc;
             m_status.connection = connection->name();
             m_status.liveReads = live;
             m_status.recorded = connection->recorded();

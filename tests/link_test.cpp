@@ -321,7 +321,18 @@ int main(int argc, char **argv)
                     n = c->memory().read32(program.find("g_counter")->address);
                     c->core().leaveHalted();
                 }
-                pause(1500);
+                int right = 0;
+                for (int k = 0; k < 5; k++) { // whoever sees the connection first has to see this too, or lets it run
+                    LiveSampler sampler;
+                    sampler.start({});
+                    LiveSampler::Status status;
+                    while ((status = sampler.status()).state == LiveSampler::State::Connecting)
+                        std::this_thread::yield();
+                    right += status.state == LiveSampler::State::Running && status.core == RunControl::State::Halted && status.pc == pc;
+                    sampler.stop(true);
+                }
+                CHECK(right == 5);
+                pause(500);
                 {
                     const auto c = connect({});
                     CHECK(c->core().state() == RunControl::State::Halted && c->core().readRegister(15) == pc);
