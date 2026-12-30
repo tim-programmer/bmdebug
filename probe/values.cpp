@@ -192,8 +192,57 @@ Snapshot::Result Snapshot::read(uint32_t address, uint32_t size, uint8_t *out) c
     return Result::Ok;
 }
 
+// Pointers may lead to a heap that the ELF says nothing about, but not among peripherals.
+static bool isMemory(const Program &p, uint32_t address)
+{
+    return (address >= 0x20000000 && address < 0x40000000) ||
+           std::any_of(p.segments.begin(), p.segments.end(), [&](const auto &s) { return address >= s.address && address - s.address < s.size; });
+}
+
+// `read` gets the value of a pointer that is in its place itself, or nothing if that is not known yet:
+// then things stay as they were.
+template <typename Read> static bool placeBy(const Program &program, Node &node, const Read &read)
+{
+    if (!node.via)
+        return true;
+    Node pointer = *node.via;
+    const std::optional<uint32_t> value = placeBy(program, pointer, read) ? read(pointer) : 0;
+    if (pointer.target != node.via->target || pointer.via != node.via->via) // some way along at least
+        node.via = std::make_shared<const Node>(std::move(pointer));
+    if (!value)
+        return node.placed();
+    uint32_t target = *value;
+    if (!isMemory(program, target))
+        target = 0;
+    for (auto &g : node.guards)
+        g.address += target - node.target;
+    node.address += target - node.target;
+    node.target = target;
+    return target != 0;
+}
+
+bool place(const Program &program, Node &node, const Snapshot &snapshot)
+{
+    return placeBy(program, node, [&](const Node &pointer) -> std::optional<uint32_t> {
+        uint8_t bytes[4] = {};
+        const auto state = formatValue(program, pointer, snapshot, false).state; // it can be in an inactive variant
+        if (state == State::Missing)
+            return std::nullopt;
+        return state == State::Ok && snapshot.read(pointer.address, 4, bytes) == Snapshot::Result::Ok ? uint32_t(little(bytes, 4)) : 0;
+    });
+}
+
+bool place(const Program &program, Node &node, Memory &memory)
+{
+    return placeBy(program, node, [&](const Node &pointer) -> std::optional<uint32_t> { return uint32_t(little(memory.readBytes(pointer.address, 4).data(), 4)); });
+}
+
 void addWords(const Program &program, const Node &node, uint32_t text, std::vector<uint32_t> &words)
 {
+    if (node.via)
+        addWords(program, *node.via, 0, words);
+    if (!node.placed())
+        return;
     for (const auto &g : node.guards) {
         const TypeInfo &t = program.types[size_t(g.type)];
         addRange(g.address + t.tagOffset, t.tagSize, words);
@@ -209,6 +258,10 @@ void addWords(const Program &program, const Node &node, uint32_t text, std::vect
 Formatted formatValue(const Program &program, const Node &node, const Snapshot &snapshot, bool hex)
 {
     Formatted out;
+    if (!node.placed()) {
+        out.state = State::Inactive;
+        return out;
+    }
     uint8_t tagBytes[8] = {};
     const auto activeVariant = [&](uint32_t address, const TypeInfo &t, int &variant) {
         const auto r = snapshot.read(address + t.tagOffset, t.tagSize, tagBytes);
@@ -279,8 +332,10 @@ Formatted formatValue(const Program &program, const Node &node, const Snapshot &
 
 bool isEditable(const Program &program, const Node &node)
 {
-    if (!isNumber(program.types[size_t(node.type)]))
+    if (!isNumber(program.types[size_t(node.type)]) || !node.placed())
         return false;
+    if (node.via && node.address >= 0x20000000 && node.address < 0x40000000)
+        return true;
     return std::any_of(program.segments.begin(), program.segments.end(), [&](const auto &s) {
         return s.writable && node.address >= s.address && node.address - s.address < s.size;
     });
@@ -300,7 +355,7 @@ std::vector<std::string> choices(const Program &program, const Node &node)
 Edit parseValue(const Program &program, const Node &node, std::string_view text)
 {
     const TypeInfo &t = program.types[size_t(node.type)];
-    if (!isNumber(t))
+    if (!isNumber(t) || !node.placed())
         throw std::invalid_argument("this cannot be edited");
     while (!text.empty() && text.front() == ' ')
         text.remove_prefix(1);

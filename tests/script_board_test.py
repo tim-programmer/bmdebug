@@ -88,6 +88,14 @@ def test_values(t):
     t.halt()  # so that it is from one moment
     m = t["g_motor"]
     assert m["negative"] == -m["ticks"] and m["low_byte"] == m["ticks"] & 255
+    # Through pointers.
+    assert t["g_first->id"] == 10 and t["g_first->next->next->next->id"] == 10 and t["g_first->number[0]"] == 1234
+    assert t["g_first->motor->ticks"] == m["ticks"]
+    t["g_first->next->id"] = 22
+    assert t["g_first->next->id"] == 22
+    t["g_first->next->id"] = 20
+    with pytest.raises(bmdebug.Error, match="does not lead anywhere"):
+        t["g_first->next->motor->ticks"]
 
 
 def test_changing_values(t):

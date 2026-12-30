@@ -2,6 +2,7 @@
 #pragma once
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -80,6 +81,7 @@ struct TypeInfo {
     uint32_t count = 0;          // Array
     Encoding encoding = Encoding::Unsigned;    // Scalar and Wide
     Text text = Text::No;                      // pointer to characters
+    int pointee = -1;                          // what a pointer leads to, if that can be shown
     std::vector<Enumerator> enumerators = {};  // enum
     std::vector<Variant> variants = {};        // Struct
     uint32_t tagOffset = 0, tagSize = 0;       // what tells the variants apart
@@ -100,6 +102,11 @@ struct Node {
         int type, variant;
     };
     std::vector<Guard> guards = {};
+    // The pointer that leads here, if any, and where it pointed when last seen. Until then that is 0, and
+    // the addresses here are offsets.
+    std::shared_ptr<const Node> via = {};
+    uint32_t target = 0;
+    bool placed() const { return !via || target; }
 };
 
 struct Program {
@@ -120,7 +127,11 @@ struct Program {
 
     uint32_t childCount(const Node &node) const;
     Node child(const Node &node, uint32_t index) const;
-    // Empty for structs and arrays, and for what a Variable cannot be.
+    // What a pointer leads to: the members of a struct, or else a single thing. They still have to be
+    // placed, see values.h. None if this is not a pointer, or nothing is known about that.
+    bool isPointer(const Node &node) const;
+    std::vector<Node> pointed(const Node &node) const;
+    // Empty for structs and arrays, for what a Variable cannot be, and behind a pointer, which may change.
     std::optional<Variable> scalar(const Node &node) const;
     // Looks up a path as found in Node::path and Variable::name.
     std::optional<Node> node(std::string_view path) const;

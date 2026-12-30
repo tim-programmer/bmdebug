@@ -37,7 +37,7 @@ static QModelIndex findIn(const QAbstractItemModel *m, const QString &path, cons
         const QString p = i.data(VariableModel::PathRole).toString();
         if (p == path)
             return i;
-        if (path.startsWith(p) && path.size() > p.size() && (path[p.size()] == '.' || path[p.size()] == '['))
+        if (path.startsWith(p) && path.size() > p.size() && (path[p.size()] == '.' || path[p.size()] == '[' || path[p.size()] == '-'))
             if (const auto inner = findIn(m, path, i); inner.isValid())
                 return inner;
     }
@@ -121,6 +121,47 @@ int main(int argc, char **argv)
     CHECK(value(all, "g_values.name") == "\"board\"" && value(all, "g_values.precise") == "0.1");
     CHECK(value(all, "g_values.big") == "-5000000000" && value(all, "g_values.half[1]") == "2");
     CHECK(value(all, "g_values.bits.a") == "3" && value(all, "g_values.bits.b") == "-4" && value(all, "g_values.bits.c") == "5");
+
+    // Through pointers: a ring of three, the first and last of which lead to g_motor.
+    open(all, "g_first");
+    open(all, "g_first->motor");
+    all->tree()->scrollTo(findIn(all->tree()->model(), "g_first"), QAbstractItemView::PositionAtTop);
+    WAIT(value(all, "g_first->id") == "10");
+    WAIT(std::abs(value(all, "g_first->motor->ticks").toDouble() - double(count())) < 20'000 && value(all, "g_first->motor->ticks").toLongLong() > 0);
+    CHECK(value(all, "g_first->motor->gains").isEmpty());
+    for (const char *path : {"g_first->next", "g_first->next->next", "g_first->next->next->next", "g_first->number"})
+        open(all, path);
+    all->tree()->scrollTo(findIn(all->tree()->model(), "g_first->next"), QAbstractItemView::PositionAtTop);
+    WAIT(value(all, "g_first->next->id") == "20" && value(all, "g_first->next->next->id") == "30" && value(all, "g_first->next->next->next->id") == "10");
+    all->tree()->scrollTo(findIn(all->tree()->model(), "g_first->number[0]"));
+    WAIT(value(all, "g_first->number[0]") == "1234");
+    const auto idOf = [&](const char *path) { return cell(all, path).siblingAtColumn(Column::Name); };
+    CHECK(!(idOf("g_first->id").flags() & Qt::ItemIsUserCheckable) && !w->setPlotted("g_first->id", true));
+    w->setWatched("g_first->next->id", true);
+    WAIT(value(watch, "g_first->next->id") == "20");
+    type(watch, "g_first->next->id", "21");
+    WAIT(value(watch, "g_first->next->id") == "21");
+    type(watch, "g_first->next->id", "20");
+    w->grab().save(shots + "/pointers.png");
+    { // The pointer moves on, and everything with it. Then nowhere, and back.
+        const auto p = probe::readProgram(argv[1]);
+        const uint32_t first = p.node("g_first")->address;
+        uint32_t start = 0, second = 0;
+        w->sampler().call([&](probe::Memory &m, probe::RunControl &) { start = m.read32(first); second = m.read32(start); m.write32(first, second); });
+        WAIT(value(watch, "g_first->next->id") == "30");
+        w->sampler().call([&](probe::Memory &m, probe::RunControl &) { m.write32(first, 0); });
+        WAIT(value(watch, "g_first->next->id") == "–");
+        all->tree()->scrollTo(findIn(all->tree()->model(), "g_first->motor->ticks"));
+        WAIT(value(all, "g_first->motor->ticks") == "–");
+        w->sampler().call([&](probe::Memory &m, probe::RunControl &) { m.write32(first, start); });
+        WAIT(value(watch, "g_first->next->id") == "20");
+    }
+    w->setWatched("g_first->next->id", false);
+    all->tree()->collapse(findIn(all->tree()->model(), "g_first"));
+    all->tree()->scrollToTop();
+    all->tree()->scrollTo(findIn(all->tree()->model(), "g_counter"));
+    qobject_cast<QDockWidget *>(watch->parentWidget())->hide(); // as it was
+    WAIT(count() > 0 && value(all, "g_values.mode") == "MODE_FAST (5)");
 
     // Now with plots, at full speed, and with the FFT's idea of a gap.
     struct Run { double rate, gap, amplitude; size_t points; };

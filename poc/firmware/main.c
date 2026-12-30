@@ -252,3 +252,14 @@ void (*const g_vectors[16])(void) = {
     Fault_Handler, Fault_Handler, Fault_Handler, Fault_Handler, Fault_Handler, Fault_Handler,
     0, 0, 0, Fault_Handler, Fault_Handler, 0, Fault_Handler, SysTick_Handler,
 };
+
+/* For following pointers: a ring of three. The host moves g_first. */
+typedef struct link {
+    struct link *next;
+    uint32_t id;
+    volatile motor_t *motor;
+    uint32_t *number;
+} link_t;
+static uint32_t s_number = 1234;
+static link_t s_links[3] = {{&s_links[1], 10, &g_motor, &s_number}, {&s_links[2], 20, 0, 0}, {&s_links[0], 30, &g_motor, 0}};
+__attribute__((used)) link_t *volatile g_first = &s_links[0];

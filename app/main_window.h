@@ -424,7 +424,7 @@ private:
     int m_rttKept = -1; // the channel whose text was taken from a snapshot
     double m_rttTime = 0;
     RegisterPanel *m_registers;
-    uint32_t addressOf(const QString &expression) const; // throws if there is none
+    uint32_t addressOf(const QString &expression); // throws if there is none
     std::array<MemoryPanel *, kMemories> m_memories;
     std::array<QDockWidget *, kMemories> m_memoryDocks;
     size_t m_memoryUsed = 0; // the one that had the focus last

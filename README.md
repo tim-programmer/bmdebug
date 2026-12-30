@@ -137,6 +137,10 @@ members (`gains.kp`). Members are read one after another while the core runs, so
 sample can be a few microseconds apart. The filter does not look inside arrays of more
 than 32 elements until you open them.
 
+**Pointers** open up too, in the tree and the watch list: `queue->uxMessagesWaiting`, and so on from one item of a linked list to the next. If the
+pointer changes, what is shown moves along with it. It is only followed into RAM (0x20000000 to 0x3FFFFFFF, so a heap as well) and what the program
+itself occupies, as reading a peripheral can have side effects. Numbers behind a pointer can be changed, but not plotted.
+
 ### Values
 
 While connected, the tree shows the values of the rows in view, about four times a second.
@@ -301,8 +305,6 @@ the spectrum works on them too. See `docs/block-capture.md`.
 held (Ctrl+Shift+E): `time_s`, then one column per plotted variable. Integers and floats
 read back exactly. A stream goes to a second file ending in `-stream`, because its samples
 have their own times. A cell is empty where a variable was not being sampled yet.
-
-Not supported yet: following pointers to structs.
 
 ## Tests
 

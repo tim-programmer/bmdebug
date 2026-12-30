@@ -86,7 +86,7 @@ A program made for RAM is gone after a reset: use `board.program()` instead of `
 | Program | `program(chip, pack=, stop_at_main=)`, `reset()`, `reset(halt=True)`, `matches` |
 | Run | `halt()`, `resume()`, `step()` (one instruction), `run_to(place, timeout)`, `breakpoint(place)`, `clear_breakpoint(place)`, `watchpoint(name, access)`, `clear_watchpoint(name, access)` |
 | State | `state()`, `why()` (as a sentence), `wait_halt(timeout)` |
-| Values | `t["name"]`, `t["name"] = 3`, `read(address, size)`, `write(address, data)`, `register("pc")`, `register("r0", 5)` |
+| Values | `t["name"]`, `t["name"] = 3`, `t["queue->length"]`, `read(address, size)`, `write(address, data)`, `register("pc")`, `register("r0", 5)` |
 | Plot | `plot(names...)`, `unplot(names...)`, only with `window()` |
 | Record | `record(names, seconds)`, or `with t.recording(names) as r:` to do other things meanwhile |
 | Recording | `r["name"]`, `r.time`, `len(r)`, `r.rate`, `r.lost`, `r.restarts`, `r.save_csv(path)` |

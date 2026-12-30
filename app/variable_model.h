@@ -1,4 +1,4 @@
-// Tree of an ELF's variables, with structs and arrays filled in on demand.
+// Tree of an ELF's variables, with structs, arrays and what pointers lead to filled in on demand.
 #pragma once
 #include "probe/values.h"
 #include "probe/variables.h"
@@ -54,12 +54,13 @@ private:
         probe::Node node;
         uint32_t first, count; // range of children
         bool loaded, group;    // group: a stretch of a long array
-        QStandardItem *value = nullptr;
+        QStandardItem *value = nullptr, *address = nullptr;
         uint32_t text = 0; // where its string was last seen
     };
 
     const Entry *entry(const QModelIndex &index) const;
     void load(QStandardItem *item);
+    uint32_t countOf(const probe::Node &node) const; // of children, also of a pointer
     void add(QStandardItem *parent, Entry entry);
     void mark(QStandardItem *item, const QColor &color);
 

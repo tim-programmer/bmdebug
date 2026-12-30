@@ -85,7 +85,7 @@ private:
     void takeRtt();
     void call(const std::function<void(probe::Memory &, probe::RunControl &)> &f);
     const probe::Program &elf() const; // throws if there is none
-    probe::Node node(const QString &name) const;
+    probe::Node node(const QString &name);
     uint32_t place(const QString &text);
     QJsonValue value(const probe::Node &node, const probe::Bytes &bytes, uint32_t start) const;
     void edits(const probe::Node &node, const QJsonValue &value, std::vector<probe::Edit> &all) const;

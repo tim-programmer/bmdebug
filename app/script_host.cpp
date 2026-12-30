@@ -240,11 +240,16 @@ const Program &ScriptHost::elf() const
     return *m_program;
 }
 
-Node ScriptHost::node(const QString &name) const
+Node ScriptHost::node(const QString &name)
 {
-    const auto n = elf().node(name.toStdString());
+    auto n = elf().node(name.toStdString());
     if (!n)
         fail(QStringLiteral("there is no variable \"%1\" in %2").arg(name, QFileInfo(m_path).fileName()));
+    if (n->via) {
+        call([&](Memory &m, RunControl &) { probe::place(elf(), *n, m); });
+        if (!n->placed())
+            fail(QStringLiteral("the pointer to \"%1\" does not lead anywhere").arg(name));
+    }
     return *n;
 }
 

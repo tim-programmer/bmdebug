@@ -414,6 +414,74 @@ private slots:
         QCOMPARE(show(e), "Some(9)");
     }
 
+    void pointers()
+    {
+        using namespace probe;
+        using Kind = TypeInfo::Kind;
+        Program p;
+        TypeInfo number{Kind::Scalar, "int", 4, Type::I32, {}}, pointer{Kind::Scalar, "item *", 4, Type::U32, {}}, item{Kind::Struct, "item", 12, Type::U32, {}};
+        pointer.encoding = TypeInfo::Encoding::Pointer;
+        pointer.pointee = 2;
+        item.members = {{"next", 0, 1, 0, 0}, {"value", 4, 0, 0, 0}, {"count", 8, 3, 0, 0}};
+        TypeInfo toNumber = pointer;
+        toNumber.pointee = 0;
+        p.types = {number, pointer, item, toNumber};
+        p.variables = {{"first", "first", 0x20000000, 1}};
+        p.segments = {{0x20000000, 0x40, true}};
+        // A ring of two, at 0x10 and 0x20.
+        std::map<uint32_t, uint32_t> memory{{0x20000000, 0x20000010}, {0x20000010, 0x20000020}, {0x20000014, 7}, {0x20000018, 0x20000014},
+                                            {0x20000020, 0x20000010}, {0x20000024, 8}, {0x20000028, 0}};
+        const auto look = [&](Node &n) -> std::string { // as the tree does, a few rounds
+            for (int i = 0; i < 6; i++) {
+                std::vector<uint32_t> words, values;
+                addWords(p, n, 0, words);
+                std::sort(words.begin(), words.end());
+                words.erase(std::unique(words.begin(), words.end()), words.end());
+                for (const uint32_t w : words)
+                    values.push_back(memory.contains(w) ? memory[w] : 0xBAD);
+                const std::vector<bool> ok(words.size(), true);
+                const Snapshot s(words, values, ok);
+                place(p, n, s);
+                const auto f = formatValue(p, n, s, false);
+                if (i == 5)
+                    return f.state == Formatted::State::Ok ? f.text : f.state == Formatted::State::Inactive ? "nowhere" : "none";
+            }
+            return {};
+        };
+        const auto at = [&](const char *path) {
+            const auto n = p.node(path);
+            return n ? *n : Node{"missing", "", 0, 0};
+        };
+        auto value = at("first->value"), far = at("first->next->next->next->value"), count = at("first->count[0]"), none = at("first->next->count[0]");
+        QVERIFY(value.via && !value.placed() && !p.scalar(value) && !p.find("first->value") && p.find("first"));
+        QVERIFY(!p.node("first.value") && !p.node("first->nope") && !p.node("first->value->x") && !p.node("first-") && !isEditable(p, value));
+        QCOMPARE(look(value), "7");
+        QCOMPARE(value.address, 0x20000014u);
+        QCOMPARE(look(far), "8");
+        QCOMPARE(look(count), "7");
+        QCOMPARE(look(none), "nowhere"); // null
+        QVERIFY(isEditable(p, value) && parseValue(p, value, "9").address == 0x20000014 && !isEditable(p, none));
+        // Nothing new is known: it stays.
+        QVERIFY(place(p, value, Snapshot()) && value.address == 0x20000014);
+        // The pointer moves, to a peripheral, and back.
+        memory[0x20000000] = 0x20000020;
+        QCOMPARE(look(value), "8");
+        QCOMPARE(look(far), "7");
+        memory[0x20000000] = 0x40000000;
+        QCOMPARE(look(value), "nowhere");
+        QCOMPARE(look(far), "nowhere");
+        std::vector<uint32_t> words;
+        addWords(p, far, 0, words);
+        QCOMPARE(words, std::vector<uint32_t>{0x20000000});
+        memory[0x20000000] = 0x20000010;
+        QCOMPARE(look(far), "8");
+
+        // From a real program, one of whose files only knows by name what the other has.
+        const Program real = readProgram(TEST_DATA "/pointers/pointers.elf");
+        QVERIFY(real.node("g_list->next->next->at.x") && real.node("g_list->owner->ticks") && real.node("g_list->other->secret"));
+        QVERIFY(!real.node("g_list->nothing->x"));
+    }
+
     void rustTypes()
     {
         using State = probe::Formatted::State;

@@ -10,6 +10,7 @@
 #include <dwarf.h>
 #include <map>
 #include <optional>
+#include <set>
 #include <stdexcept>
 
 namespace probe {
@@ -104,13 +105,35 @@ Node Program::child(const Node &node, uint32_t index) const
     const TypeInfo &t = types[size_t(node.type)];
     if (t.kind == TypeInfo::Kind::Array) {
         const std::string label = "[" + std::to_string(index) + "]";
-        return {node.path + label, label, node.address + index * types[size_t(t.element)].size, t.element, 0, 0, node.guards};
+        return {node.path + label, label, node.address + index * types[size_t(t.element)].size, t.element, 0, 0, node.guards, node.via, node.target};
     }
     const auto &m = t.members.at(index);
-    Node result{node.path + "." + m.name, m.name, node.address + m.offset, m.type, m.bitOffset, m.bitSize, node.guards};
+    Node result{node.path + "." + m.name, m.name, node.address + m.offset, m.type, m.bitOffset, m.bitSize, node.guards, node.via, node.target};
     if (m.variant >= 0)
         result.guards.push_back({node.address, node.type, m.variant});
     return result;
+}
+
+bool Program::isPointer(const Node &node) const
+{
+    const TypeInfo &t = types[size_t(node.type)];
+    return t.pointee >= 0 && !node.bitSize && types[size_t(t.pointee)].kind != TypeInfo::Kind::Unsupported;
+}
+
+std::vector<Node> Program::pointed(const Node &node) const
+{
+    std::vector<Node> all;
+    if (!isPointer(node))
+        return all;
+    const int type = types[size_t(node.type)].pointee;
+    const Node whole{node.path + "[0]", "[0]", 0, type, 0, 0, {}, std::make_shared<const Node>(node), 0};
+    if (types[size_t(type)].kind != TypeInfo::Kind::Struct)
+        return {whole};
+    for (uint32_t i = 0; i < childCount(whole); i++) {
+        all.push_back(child(whole, i));
+        all.back().path = node.path + "->" + all.back().label;
+    }
+    return all;
 }
 
 int TypeInfo::variant(uint64_t tag) const
@@ -128,6 +151,8 @@ int TypeInfo::variant(uint64_t tag) const
 std::optional<Variable> Program::scalar(const Node &node) const
 {
     const TypeInfo &t = types[size_t(node.type)];
+    if (node.via)
+        return std::nullopt;
     if (t.kind == TypeInfo::Kind::Wide && !node.bitSize && (node.address & 3) == 0) {
         const bool isSigned = t.encoding == TypeInfo::Encoding::Signed;
         return Variable{node.path, node.address, t.encoding == TypeInfo::Encoding::Float ? Type::F64 : isSigned ? Type::I64 : Type::U64};
@@ -148,10 +173,10 @@ std::optional<Variable> Program::find(std::string_view path) const
 
 std::optional<Node> Program::node(std::string_view path) const
 {
-    // A child's path always extends its parent's by '.' or '['.
+    // A child's path always extends its parent's by '.', '[' or "->".
     const auto leadsTo = [&](const Node &n) {
         return path.starts_with(n.path) &&
-               (path.size() == n.path.size() || path[n.path.size()] == '.' || path[n.path.size()] == '[');
+               (path.size() == n.path.size() || path[n.path.size()] == '.' || path[n.path.size()] == '[' || path.substr(n.path.size(), 2) == "->");
     };
     for (const Node &root : variables) {
         if (!leadsTo(root))
@@ -166,6 +191,12 @@ std::optional<Node> Program::node(std::string_view path) const
                 if (path[node.path.size()] == '[' && std::from_chars(digits, end, index).ec == std::errc() &&
                     index < t.count)
                     next = child(node, index);
+            } else if (isPointer(node)) {
+                for (Node &c : pointed(node))
+                    if (leadsTo(c)) {
+                        next = std::move(c);
+                        break;
+                    }
             } else {
                 for (uint32_t i = 0; i < childCount(node) && !next; i++)
                     if (Node c = child(node, i); leadsTo(c))
@@ -221,8 +252,51 @@ public:
         TypeInfo info = read(type);
         if (info.kind != TypeInfo::Kind::Array)
             info.name = name ? name : info.name;
+        if (info.encoding == TypeInfo::Encoding::Pointer && info.text == TypeInfo::Text::No)
+            m_pointers.push_back({id, type.ref(DW_AT_type)});
         m_types[size_t(id)] = std::move(info);
         return id;
+    }
+
+    // Reads what the pointers lead to, and the pointers in that, and so on. Those that a unit only
+    // declares are looked up by name in the others.
+    void follow(const std::vector<Die> &units)
+    {
+        std::map<std::string, std::vector<int>> declared;
+        std::set<std::string> given; // looked for already
+        while (!m_pointers.empty()) {
+            while (!m_pointers.empty()) {
+                const auto [id, to] = std::move(m_pointers.back());
+                m_pointers.pop_back();
+                const Die bare = to ? to.bare() : Die();
+                if (!bare || bare.tag() == DW_TAG_subroutine_type)
+                    continue;
+                if (!bare.has(DW_AT_declaration))
+                    m_types[size_t(id)].pointee = idOf(bare, plainName(to));
+                else if (const char *name = bare.name())
+                    declared[name].push_back(id);
+            }
+            if (std::all_of(declared.begin(), declared.end(), [&](const auto &d) { return given.contains(d.first); }))
+                break;
+            std::map<std::string, Die> found;
+            for (const Die &unit : units)
+                for (Die die = unit.child(); die; die = die.next()) {
+                    const int tag = die.tag();
+                    if (tag != DW_TAG_structure_type && tag != DW_TAG_class_type && tag != DW_TAG_union_type)
+                        continue;
+                    const char *name = die.name();
+                    if (name && declared.contains(name) && !given.contains(name) && !die.has(DW_AT_declaration))
+                        found.try_emplace(name, die);
+                }
+            for (const auto &[name, ids] : declared)
+                given.insert(name);
+            for (const auto &[name, die] : found)
+                m_defined[name] = idOf(die, name.c_str());
+        }
+        for (const auto &[name, ids] : declared)
+            if (const auto it = m_defined.find(name); it != m_defined.end())
+                for (const int id : ids)
+                    m_types[size_t(id)].pointee = it->second;
     }
 
     int add(TypeInfo info)
@@ -465,6 +539,8 @@ private:
 
     std::vector<TypeInfo> &m_types;
     std::map<std::pair<uint64_t, std::string>, int> m_known;
+    std::vector<std::pair<int, Die>> m_pointers; // to be followed
+    std::map<std::string, int> m_defined;
 };
 
 using Found = std::map<std::pair<std::string, uint32_t>, int>;
@@ -534,13 +610,17 @@ Program readProgram(const std::string &path)
 
     Found found;
     TypeReader types(program.types);
-    if (const auto dwarf = DwarfFile::open(path))
+    if (const auto dwarf = DwarfFile::open(path)) {
+        std::vector<Die> units;
         for (const auto &unit : dwarf->units())
             if (unit.type == DW_UT_compile || unit.type == DW_UT_partial)
                 if (const Die root = dwarf->root(unit)) {
                     visit(root, "", types, found);
                     findKernelTypes(root, types, program.kernelTypes);
+                    units.push_back(root);
                 }
+        types.follow(units);
+    }
     program.typed = !found.empty();
     for (const auto &[key, type] : found)
         program.variables.push_back({key.first, key.first, key.second, type});

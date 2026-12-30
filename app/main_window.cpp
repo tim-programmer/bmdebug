@@ -1894,7 +1894,7 @@ void MainWindow::sendRtt(const QByteArray &bytes)
     m_rttBusy = true;
 }
 
-uint32_t MainWindow::addressOf(const QString &expression) const
+uint32_t MainWindow::addressOf(const QString &expression)
 {
     // A name or a number, and possibly something to add.
     static const QRegularExpression form(QStringLiteral("^&?\\s*(.+?)\\s*(?:([+-])\\s*(0x[0-9a-fA-F]+|\\d+))?$"));
@@ -1906,7 +1906,12 @@ uint32_t MainWindow::addressOf(const QString &expression) const
         const auto node = shown().node(name.toStdString());
         if (!node)
             throw std::runtime_error(tr("%1 is neither an address nor a variable").arg(expression).toStdString());
-        address = node->address;
+        probe::Node there = *node;
+        if (there.via) // it takes reading the pointers to tell
+            m_sampler.call([&](probe::Memory &memory, probe::RunControl &) { probe::place(shown(), there, memory); });
+        if (!there.placed())
+            throw std::runtime_error(tr("the pointer to %1 does not lead anywhere").arg(name).toStdString());
+        address = there.address;
     }
     const uint32_t offset = m.captured(3).toUInt(nullptr, 0);
     return m.captured(2) == QLatin1String("-") ? address - offset : address + offset;
@@ -2539,7 +2544,7 @@ std::optional<probe::Node> MainWindow::globalNamed(const std::string &expression
     if (auto node = shown().node(expression))
         return node;
     // A static variable in a function has that in its name. Only if there is no doubt about it.
-    const std::string base = expression.substr(0, expression.find_first_of(".[")), ending = "::" + base;
+    const std::string base = expression.substr(0, expression.find_first_of(".[-")), ending = "::" + base;
     const probe::Node *found = nullptr;
     for (const auto &v : shown().variables)
         if (v.path.ends_with(ending) && std::exchange(found, &v))
@@ -2553,7 +2558,7 @@ void MainWindow::showValueAt(SourceEdit *edit, const QString &expression, const 
         if (edit)
             QToolTip::showText(pos, QStringLiteral("%1 = %2").arg(expression, value.left(500)) + (type.isEmpty() ? QString() : QLatin1Char('\n') + type), edit);
     };
-    const auto node = globalNamed(expression.toStdString());
+    auto node = globalNamed(expression.toStdString());
     const auto typeOf = [this](const probe::Node &n) { return QString::fromStdString(shown().types[size_t(n.type)].name); };
     auto &gdb = m_debugger->gdb();
     // GDB knows local variables too, but of several programs it may take the wrong one's globals.
@@ -2571,6 +2576,12 @@ void MainWindow::showValueAt(SourceEdit *edit, const QString &expression, const 
     const auto status = m_sampler.status();
     if (!node || status.state != State::Running || m_programming || (!status.liveReads && status.core != probe::RunControl::State::Halted))
         return;
+    if (node->via)
+        try {
+            m_sampler.call([&](probe::Memory &m, probe::RunControl &) { probe::place(shown(), *node, m); });
+        } catch (const std::exception &) {
+            return;
+        }
     // A struct or array shows what is directly in it.
     std::vector<probe::Node> parts{*node};
     const uint32_t count = shown().childCount(*node), most = std::min(count, 12u);

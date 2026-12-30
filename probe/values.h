@@ -25,12 +25,18 @@ private:
     std::vector<bool> m_ok;
 };
 
-// Adds the aligned words that formatValue() needs. `text` is where a string was last seen to
+// For what is behind a pointer: finds out where that is now, from the words that addWords() asked for.
+// False if the pointer does not lead anywhere, or that is not known yet. Always true for the rest.
+bool place(const Program &program, Node &node, const Snapshot &snapshot);
+// The same, but reads the pointers now. Throws if that fails.
+bool place(const Program &program, Node &node, Memory &memory);
+
+// Adds the aligned words that formatValue() needs, and place(). `text` is where a string was last seen to
 // start, or 0.
 void addWords(const Program &program, const Node &node, uint32_t text, std::vector<uint32_t> &words);
 
 struct Formatted {
-    enum class State { Missing, Unreadable, Inactive, Ok }; // Inactive: in another variant
+    enum class State { Missing, Unreadable, Inactive, Ok }; // Inactive: in another variant, or behind no pointer
     State state = State::Missing;
     std::string text; // empty for a struct or array with nothing short to say
     uint32_t textAddress = 0;

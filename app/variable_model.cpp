@@ -30,7 +30,7 @@ void VariableModel::setProgram(const probe::Program *program, std::vector<probe:
     connect(this, &QStandardItemModel::itemChanged, this, &VariableModel::changed);
 
     for (auto &node : nodes) {
-        const uint32_t count = program->childCount(node);
+        const uint32_t count = countOf(node);
         add(invisibleRootItem(), {std::move(node), 0, count, false, false});
     }
 
@@ -44,7 +44,7 @@ void VariableModel::setProgram(const probe::Program *program, std::vector<probe:
     for (size_t i = 0; i < queue.size() && m_entries.size() < kLoadUpFront; i++) {
         const Entry &e = m_entries[size_t(queue[i]->data(EntryRole).toInt())];
         const bool array = program->types[size_t(e.node.type)].kind == probe::TypeInfo::Kind::Array;
-        if (e.count == 0 || (array && e.count > kSmallArray))
+        if (e.count == 0 || (array && e.count > kSmallArray) || program->isPointer(e.node)) // those may go round in circles
             continue;
         load(queue[i]);
         enqueue(queue[i]);
@@ -77,6 +77,14 @@ void VariableModel::fetchMore(const QModelIndex &parent)
         load(itemFromIndex(parent));
 }
 
+uint32_t VariableModel::countOf(const probe::Node &node) const
+{
+    if (!m_program->isPointer(node))
+        return m_program->childCount(node);
+    const auto &to = m_program->types[size_t(m_program->types[size_t(node.type)].pointee)];
+    return to.kind == probe::TypeInfo::Kind::Struct ? uint32_t(to.members.size()) : 1;
+}
+
 void VariableModel::load(QStandardItem *item)
 {
     auto &stored = m_entries[size_t(item->data(EntryRole).toInt())];
@@ -89,9 +97,13 @@ void VariableModel::load(QStandardItem *item)
             add(item, {e.node, first, std::min(kGroup, e.count - first), false, true});
         return;
     }
-    for (uint32_t i = 0; i < e.count; i++) {
+    for (auto &child : m_program->pointed(e.node)) {
+        const uint32_t count = countOf(child);
+        add(item, {std::move(child), 0, count, false, false});
+    }
+    for (uint32_t i = 0; i < e.count && !m_program->isPointer(e.node); i++) {
         probe::Node child = m_program->child(e.node, e.first + i);
-        const uint32_t count = m_program->childCount(child);
+        const uint32_t count = countOf(child);
         add(item, {std::move(child), 0, count, false, false});
     }
 }
@@ -110,7 +122,7 @@ void VariableModel::add(QStandardItem *parent, Entry e)
     auto *value = new QStandardItem;
     auto *kind = new QStandardItem(typeText);
     const uint32_t offset = e.group ? e.first * m_program->types[size_t(type.element)].size : 0;
-    auto *address = new QStandardItem(QStringLiteral("0x%1").arg(e.node.address + offset, 8, 16, QLatin1Char('0')));
+    auto *address = new QStandardItem(e.node.via ? QString() : QStringLiteral("0x%1").arg(e.node.address + offset, 8, 16, QLatin1Char('0')));
 
     name->setData(int(m_entries.size()), EntryRole);
     name->setData(path, PathRole);
@@ -123,15 +135,18 @@ void VariableModel::add(QStandardItem *parent, Entry e)
     } else if (e.count == 0 && type.kind == probe::TypeInfo::Kind::Unsupported) {
         for (auto *item : {name, value, kind, address})
             item->setEnabled(false);
+    } else if (e.node.via) {
+        name->setToolTip(tr("%1: cannot be plotted, as the pointer to it may change").arg(path));
     } else if (e.count == 0) {
         name->setToolTip(tr("%1: cannot be plotted, as it takes more than a single 32-bit access").arg(path));
     }
-    if (e.count == 0)
+    if (e.count == 0 || variable)
         m_items.insert(key({e.node.path, e.node.address}), name);
     for (auto *item : {name, kind, address})
         item->setEditable(false);
     value->setEditable(!e.group && probe::isEditable(*m_program, e.node));
     e.value = value;
+    e.address = address;
     m_entries.push_back(std::move(e));
     parent->appendRow({name, value, kind, address});
 }
@@ -202,7 +217,7 @@ bool VariableModel::isHexadecimal(QString path) const
     while (!m_hex.isEmpty() && !path.isEmpty()) {
         if (m_hex.contains(path))
             return true;
-        path.truncate(std::max({qsizetype(0), path.lastIndexOf(QLatin1Char('.')), path.lastIndexOf(QLatin1Char('['))}));
+        path.truncate(std::max({qsizetype(0), path.lastIndexOf(QLatin1Char('.')), path.lastIndexOf(QLatin1Char('[')), path.lastIndexOf(QLatin1String("->"))}));
     }
     return false;
 }
@@ -226,6 +241,14 @@ void VariableModel::showValues(const std::vector<int> &entries, const probe::Sna
         Entry &e = m_entries[size_t(i)];
         if (e.group)
             continue;
+        if (e.node.via) {
+            const bool placed = probe::place(*m_program, e.node, snapshot);
+            const QString address = placed ? QStringLiteral("0x%1").arg(e.node.address, 8, 16, QLatin1Char('0')) : QString();
+            if (e.address->text() != address) {
+                e.address->setText(address);
+                e.value->setEditable(probe::isEditable(*m_program, e.node));
+            }
+        }
         const auto v = probe::formatValue(*m_program, e.node, snapshot, isHexadecimal(QString::fromStdString(e.node.path)));
         if (v.state == State::Missing) // it has only just come into view
             continue;
@@ -245,7 +268,7 @@ QVariant VariableModel::data(const QModelIndex &index, int role) const
         return QGuiApplication::palette().brush(QPalette::Disabled, QPalette::Text);
     if (role == BreakableRole) { // what one of the chip's comparators can watch
         const Entry *e = index.isValid() ? entry(index) : nullptr;
-        if (!e || e->group || m_program->childCount(e->node) > 0)
+        if (!e || e->group || e->node.via || m_program->childCount(e->node) > 0)
             return false;
         const uint32_t size = m_program->types[size_t(e->node.type)].size;
         return (size == 1 || size == 2 || size == 4) && e->node.address % size == 0;
