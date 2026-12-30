@@ -411,19 +411,22 @@ static void testKernel(const QString &elf, const QString &shots, const std::stri
     CHECK(rows->index(0, 0).data().toString() == kernel.first && rows->index(rows->rowCount() - 1, 0).data().toString() == kernel.idle);
     std::printf("      from %s to %s\n", qPrintable(rows->index(0, 0).data().toString()), qPrintable(rows->index(rows->rowCount() - 1, 0).data().toString()));
     // Always there, however busy the kernel is with its lists.
-    int told = 0;
+    int told = 0, wrong = 0;
     int least = 1000;
     QStringList seen;
     for (int i = 0; i < 100; i++, QTest::qWait(50)) {
         const QString left = text("sleeper", TaskModel::TicksLeft);
-        told += !left.isEmpty() && QString(left).remove(',').toInt() <= 5100;
+        told += !left.isEmpty();
+        wrong += !left.isEmpty() && QString(left).remove(',').toInt() > 5100;
         if (seen.isEmpty() || seen.back() != left)
             seen << left;
         if (const QString worker = text("worker", TaskModel::TicksLeft); !worker.isEmpty())
             least = std::min(least, worker.toInt());
     }
     std::printf("      ticks left in %d of 100: %s; worker at least %d\n", told, qPrintable(seen.join(' ')), least);
-    CHECK(told >= 70); // about ten refreshes, and now and then the list changes too much to tell
+    // About ten refreshes. After it has slept again, the list can change too much to tell for several of them.
+    CHECK(told >= 30);
+    CHECK(wrong == 0);
     CHECK(least <= 10);
     // Once the thread has gone as deep as it goes, it counts the rest itself.
     const Program program = readProgram(elf.toStdString());

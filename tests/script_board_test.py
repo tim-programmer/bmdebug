@@ -389,9 +389,13 @@ def test_events_by_another_clock(board, window, monkeypatch, clock, counter):
                     and 0.02 < values.time[i] + values.start - e.start < e.seconds - 0.2]
             offs = []
             for i in seen if clock == "systick" else []:  # with ticks, the interrupt is over at the moment it began
-                offs.append(min(abs(values.time[i] + values.start - e.start - b) for b in begins))
-                assert offs[-1] < 2.5e-3
-            print("off by at most", max(offs, default=None))
+                # It went up between two samples, which can be further apart if the computer was busy with something else.
+                before, after = (values.time[k] + values.start - e.start for k in (i - 1, i))
+                offs.append(min(max(before - b, b - after, 0) for b in begins))
+            if offs:  # not all: without a cycle counter, a sample's time is as late as the computer was
+                offs.sort()
+                print("off by at most", offs[-1], "and mostly", offs[len(offs) * 9 // 10])
+                assert len(offs) > 60 and offs[len(offs) * 9 // 10] < 2.5e-3
         if clock == "systick":  # so that some come when the tick has begun, but is not counted yet
             r["g_timer_hz"] = 1013
             for _ in range(3):

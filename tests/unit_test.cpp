@@ -3338,6 +3338,51 @@ private slots:
         QVERIFY(d.clock() == clock && d.corrected() == clock);
     }
 
+    // The tick's handler does not start at the same time in each, and the others come right before and after.
+    void sysviewTickJitters()
+    {
+        std::vector<uint8_t> all(10, 0);
+        const auto number = [&](uint32_t v) {
+            for (; v > 127; v >>= 7)
+                all.push_back(uint8_t(v | 128));
+            all.push_back(uint8_t(v));
+        };
+        uint32_t clock = 0;
+        std::vector<uint32_t> real;
+        const auto put = [&](uint32_t at, bool counted, std::initializer_list<uint32_t> event) {
+            for (const uint32_t n : event)
+                number(n);
+            const uint32_t read = counted ? at : at - 12000;
+            number(read - clock);
+            clock = read;
+            real.push_back(at);
+        };
+        put(5, true, {10});
+        std::srand(1);
+        for (uint32_t t = 12000; t < 12000 * 2000; t += 12000) {
+            const auto some = [](int most) { return uint32_t(std::rand() % most); };
+            uint32_t begins = t + 10 + some(90);
+            if (t > 50 * 12000 && t / 12000 % 3 == 0) {
+                put(t - 1 - some(4), true, {3}); // the timer's interrupt comes when something else has just ended
+                put(t + some(4), false, {2, 47});
+                put(t + 300, false, {3});
+                begins = t + 301 + some(4);
+            }
+            put(begins, true, {2, 15});
+            put(begins + 40, true, {3});
+        }
+        std::vector<probe::TargetEvent> out;
+        probe::SysviewDecoder d;
+        d.feed(all, out);
+        QCOMPARE(out.size(), real.size());
+        int worst = 0, back = 0;
+        for (size_t i = 0; i < real.size(); i++) {
+            worst = std::max(worst, std::abs(int(out[i].cycles - real[i])));
+            back += i && int(out[i].cycles - out[i - 1].cycles) < 0;
+        }
+        QVERIFY2(worst < 100 && back == 0, qPrintable(QString("%1 off, %2 times back").arg(worst).arg(back)));
+    }
+
     void foreignClock_data()
     {
         QTest::addColumn<double>("real");

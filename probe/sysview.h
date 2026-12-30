@@ -53,6 +53,8 @@ private:
     void correct(bool tickBegins, bool anew);
     uint32_t m_clock = 0, m_frequency = 0;
     uint32_t m_when = 0, m_tick = 0, m_newTick = 0; // m_tick: how far apart ticks are, 0: not known
+    uint32_t m_firstTick = 0, m_ticks = 0;          // what its mean is taken from
+    bool m_measured = false, m_added = false;       // m_tick is from many of them; m_when is not m_clock
     std::optional<uint32_t> m_lastTick;
     std::optional<uint32_t> m_ramBase; // is taken off addresses to make them short
     uint32_t m_shift = 0, m_dropped = 0;

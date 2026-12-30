@@ -136,18 +136,37 @@ void SysviewDecoder::correct(bool tickBegins, bool anew)
 {
     if (anew) // some may be missing
         m_lastTick.reset();
-    const uint32_t back = m_when - m_clock;
-    m_when = back > 0 && back <= m_tick ? m_clock + m_tick : m_clock;
+    // How long a tick is, is not known exactly, and the next event can come at once.
+    const auto back = int32_t(m_when - m_clock), slack = int32_t(m_tick / 32);
+    if (back > 0 && back <= slack && m_added) {
+        // One that is right, after one that was put a little too late: at the same time then.
+    } else if (back > 0 && back <= int32_t(m_tick) + slack) {
+        m_when = std::max(m_when, m_clock + m_tick);
+        m_added = true;
+    } else {
+        m_when = m_clock;
+        m_added = false;
+    }
     if (!tickBegins)
         return;
-    if (const uint32_t apart = m_lastTick ? m_clock - *m_lastTick : 0; apart > 0 && apart < 1u << 31) {
-        const auto like = [&](uint32_t t) { return apart > t - t / 8 && apart < t + t / 8 + 2; };
-        if (like(m_tick))
-            m_tick += int32_t(apart - m_tick) / 16;
-        else if (like(m_newTick))
+    const uint32_t apart = m_lastTick ? m_clock - *m_lastTick : 0;
+    const auto like = [&](uint32_t t) { return apart > t - t / 8 && apart < t + t / 8 + 2; };
+    if (apart > 0 && apart < 1u << 30 && like(m_tick) && m_ticks < 4096) {
+        // Its handler does not always start at once, which matters less and less over many of them.
+        m_ticks++;
+        const uint32_t mean = (m_clock - m_firstTick + m_ticks / 2) / m_ticks;
+        if (m_ticks >= 16 || !m_measured)
+            m_tick = mean;
+        m_measured |= m_ticks >= 16;
+    } else {
+        if (apart > 0 && apart < 1u << 30 && !like(m_tick) && like(m_newTick)) {
             m_tick = apart;
-        m_newTick = apart;
+            m_measured = false;
+        }
+        m_firstTick = m_clock;
+        m_ticks = 0;
     }
+    m_newTick = apart;
     m_lastTick = m_clock;
 }
 
