@@ -1703,11 +1703,13 @@ void MainWindow::updateEvents()
     // Goes by the symbols of the recorder. Without its debug information this finds nothing.
     const auto last = program.find("_SYSVIEW_Globals.LastTxTimeStamp"), dropped = program.find("_SYSVIEW_Globals.DropCount");
     const auto status = m_sampler.status();
-    const bool on = !m_eventDock->isHidden(), possible = last && program.rttAddress;
-    m_sampler.setEvents(on && possible && reads(TrafficPanel::Events) ? std::optional(probe::EventSource{program.rttAddress, last->address, dropped ? dropped->address : 0}) : std::nullopt);
+    const bool on = !m_eventDock->isHidden() || m_scriptEvents, possible = last && program.rttAddress;
+    m_sampler.setEvents(on && possible && (reads(TrafficPanel::Events) || m_scriptEvents) ? std::optional(probe::EventSource{program.rttAddress, last->address, dropped ? dropped->address : 0}) : std::nullopt);
     const auto events = m_sampler.pollEvents();
     if (on)
         m_eventLog.add(events);
+    if (m_scriptEvents)
+        giveEvents(events);
     m_plot->setEvents(on && !m_eventLog.runs().empty() ? &m_eventLog : nullptr);
     if (!on || (m_eventTimer.isValid() && m_eventTimer.elapsed() < 250))
         return;
@@ -1743,10 +1745,7 @@ void MainWindow::nameInterrupts()
         }
         for (const auto &[number, address] : *handlers) {
             const auto key = EventLog::key(EventLog::What::Interrupt, number);
-            QString name = placeOf(address & ~1u).function;
-            for (const char *ending : {"_IRQHandler", "_DriverIRQHandler", "_Handler", "_isr", "_ISR"})
-                if (name.endsWith(QLatin1String(ending)) && name.size() > qsizetype(qstrlen(ending)))
-                    name.chop(qsizetype(qstrlen(ending)));
+            const QString name = EventLog::handledBy(placeOf(address & ~1u).function);
             m_eventLog.setName(key, name.isEmpty() ? m_eventLog.name(key) : name); // and do not ask again
         }
         return;

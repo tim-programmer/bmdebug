@@ -12,10 +12,12 @@ Needs Python 3.9 or later, and nothing else but the program bmdebug-cli.
 """
 import array
 import base64
+import collections
 import csv
 import errno
 import getpass
 import io
+import itertools
 import json
 import math
 import os
@@ -28,7 +30,7 @@ import sys
 import tempfile
 import time
 
-__all__ = ["connect", "window", "probes", "Target", "Window", "Recording", "State", "Error", "ConnectionLost", "Timeout", "Halted"]
+__all__ = ["connect", "window", "probes", "Target", "Window", "Recording", "Trace", "State", "Error", "ConnectionLost", "Timeout", "Halted"]
 
 
 class Error(Exception):
@@ -296,6 +298,14 @@ class State:
         return f"<State: {self._text}>"
 
 
+def _numbers(text):
+    all = array.array("d")
+    all.frombytes(base64.b64decode(text))
+    if sys.byteorder == "big":
+        all.byteswap()
+    return all
+
+
 class Recording:
     """Samples of some variables. r["name"] are the values and r.time the seconds from the start,
     both as arrays of float, which numpy and matplotlib take as they are."""
@@ -303,6 +313,7 @@ class Recording:
     def __init__(self, names):
         self.names = list(names)
         self.time = array.array("d")
+        self.start = 0.0    # when it began, for comparing with a Trace
         self.lost = 0       # samples that were taken but not kept
         self.restarts = 0   # resets of the target during the recording
         self._columns = {n: array.array("d") for n in self.names}
@@ -311,13 +322,8 @@ class Recording:
         return {"names": self.names}
 
     def _fill(self, result):
-        columns = []
-        for text in result["columns"]:
-            column = array.array("d")
-            column.frombytes(base64.b64decode(text))
-            if sys.byteorder == "big":
-                column.byteswap()
-            columns.append(column)
+        columns = [_numbers(text) for text in result["columns"]]
+        self.start = result["start"]
         self.time = columns[0]
         if self.time:
             start = self.time[0]
@@ -437,18 +443,101 @@ class Load:
         return "<Load: " + ", ".join(f"{n} {s:.1%}" for n, s in shares) + ">"
 
 
+class Activity:
+    """What a trace tells of one interrupt, task, software timer or marked stretch. Times in seconds.
+
+    count          how often it ran. A task's runs are counted from switch to switch
+    total, share   how long it had the core itself, and as a part of all the time, from 0 to 1. For a marked
+                   stretch, from its start to its stop
+    longest        its longest run from start to end, with what came in between
+    longest_at     when that began, or None
+    longest_wait   tasks: the longest that it was ready to run while something else did, and _at when
+    """
+
+    def __init__(self, values, known):
+        self.name = values["name"]
+        self.count = values.get("count", 0)
+        self.total = values.get("total", 0.0)
+        self.share = self.total / known if known else 0.0
+        self.longest = values.get("longest", 0.0)
+        self.longest_at = values.get("longest_at")
+        self.longest_wait = values.get("longest_wait", 0.0)
+        self.longest_wait_at = values.get("longest_wait_at")
+
+    def __repr__(self):
+        return f"<{self.name}: {self.count} times, {self.share:.1%}, longest {self.longest * 1e6:.1f} us>"
+
+
+Run = collections.namedtuple("Run", "begin end kind name")
+Note = collections.namedtuple("Note", "time level text")
+
+
+class Trace:
+    """What the program recorded of itself with SEGGER SystemView. Times are in seconds from the start.
+
+    interrupts, tasks, timers, marks   an Activity for each, by name. Marks are stretches between
+                MarkStart() and MarkStop()
+    idle, scheduler   their parts of the time, from 0 to 1
+    runs        who had the core, in order: begin, end, kind and name. Kinds are those above in the singular, "idle",
+                "scheduler", "halted" and "unknown", as after lost events. The last million at most
+    stretches   the same for each marked stretch
+    notes       messages and single marks: time, level and text. Levels are "message", "warning", "error",
+                "mark" and "lost". The last 10,000 at most
+    events, lost, restarts   how many events, how many are missing, and resets of the target
+    start       when it began, as in a Recording: trace.start - r.start is how much later than that
+    """
+    _asks = "trace", "traced"
+
+    def __init__(self):
+        self.seconds = self.start = self.idle = self.scheduler = 0.0
+        self.events = self.lost = self.restarts = 0
+        self.interrupts, self.tasks, self.timers, self.marks = {}, {}, {}, {}
+        self.runs, self.stretches, self.notes = [], [], []
+
+    def _start(self):
+        return {}
+
+    def _fill(self, result):
+        self.start, self.seconds = result["start"], result["seconds"]
+        self.events, self.lost, self.restarts = result["events"], result["lost"], result["restarts"]
+        who = result["who"]
+        groups = {"interrupt": self.interrupts, "task": self.tasks, "timer": self.timers, "mark": self.marks}
+        for values in who:
+            a = Activity(values, result["known"])
+            if values["kind"] in groups:
+                name = a.name
+                for i in itertools.count(2):  # nothing keeps two tasks from having the same one
+                    if name not in groups[values["kind"]]:
+                        break
+                    name = f"{a.name} #{i}"
+                values["name"] = a.name = name
+                groups[values["kind"]][name] = a
+            elif values["kind"] in ("idle", "scheduler"):
+                setattr(self, values["kind"], a.share)
+
+        def spans(text):
+            c = _numbers(text)
+            return [Run(c[i], c[i + 1], who[int(c[i + 2])]["kind"], who[int(c[i + 2])]["name"]) for i in range(0, len(c), 3)]
+        self.runs, self.stretches = spans(result["runs"]), spans(result["marked"])
+        self.notes = [Note(*n) for n in result["notes"]]
+
+    def __repr__(self):
+        return f"<Trace: {self.events} events in {self.seconds:.3f} s, {self.lost} lost, idle {self.idle:.1%}>"
+
+
 class _Running:
     def __init__(self, target, recording):
         self._target = target
         self._recording = recording
+        self._begin, self._end = getattr(recording, "_asks", ("record", "recorded"))
 
     def __enter__(self):
-        self._target._ask("record", **self._recording._start())
+        self._target._ask(self._begin, **self._recording._start())
         return self._recording
 
     def __exit__(self, kind, *_):
         try:
-            result = self._target._ask("recorded")
+            result = self._target._ask(self._end)
         except Error:
             if kind is None:  # or else that one matters more
                 raise
@@ -618,6 +707,16 @@ class Target:
         with self.measuring_load() as load:
             time.sleep(seconds)
         return load
+
+    def tracing(self):
+        """Collects what the program records with SEGGER SystemView while the block runs: with t.tracing() as e: ..."""
+        return _Running(self, Trace())
+
+    def trace(self, seconds=1):
+        """Every interrupt, task switch, mark and message with its exact time, from a program with SEGGER SystemView."""
+        with self.tracing() as e:
+            time.sleep(seconds)
+        return e
 
     def tasks(self):
         """The tasks of FreeRTOS, ThreadX, RTX5 or Zephyr: dictionaries with name, state, priority, idle, waiting_for, stack_size and

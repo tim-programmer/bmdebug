@@ -15,6 +15,7 @@ and take the place of the sampled timeline. Without SystemView in the firmware, 
   Double-click a row to see its longest run in the plot, or its last column for the longest wait. **Start over** counts from now on.
 - When the core halts, what is left in the buffer is read, so you see what led to a breakpoint or a fault.
   A snapshot keeps the last 10 seconds of them, along with the plot.
+- Scripts get all of this too, as numbers to test: see `trace` in `docs/scripting.md`.
 
 ## In the firmware
 

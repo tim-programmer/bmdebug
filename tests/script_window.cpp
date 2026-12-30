@@ -6,6 +6,7 @@
 
 #include <QAction>
 #include <QApplication>
+#include <QDockWidget>
 #include <QFileInfo>
 #include <QLabel>
 #include <QPlainTextEdit>
@@ -43,6 +44,11 @@ static QString answer(MainWindow &w, const std::string &question)
     if (question.starts_with("shot ")) {
         w.grab().save(QString::fromStdString(question.substr(5)));
         return "saved";
+    }
+    if (question == "events") { // shows or hides them
+        auto *panel = w.findChild<QDockWidget *>("events");
+        panel->setVisible(panel->isHidden());
+        return panel->isHidden() ? "hidden" : "shown";
     }
     if (question == "source") {
         w.showSource(true);

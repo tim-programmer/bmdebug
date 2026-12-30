@@ -4,6 +4,7 @@ if they are elsewhere. With SCRIPT_WINDOW set to build/script_window, all of it 
 import math
 import os
 import pathlib
+import re
 import signal
 import subprocess
 import sys
@@ -21,6 +22,7 @@ RTOS = ROOT / "poc/rtos/build/rtos.elf"
 THREADX = ROOT / "poc/threadx/build/threadx.elf"
 RTX = ROOT / "poc/rtx/build/rtx.elf"
 ZEPHYR = ROOT / "poc/zephyr/build/zephyr.elf"
+EVENTS = ROOT / "poc/events/build/events.elf"
 FAULTS = ROOT / "poc/faults/build/faults.elf"
 WINDOW = os.environ.get("SCRIPT_WINDOW")
 connect = bmdebug.window if WINDOW else bmdebug.connect
@@ -299,6 +301,59 @@ def test_zephyr(board, minimal):
         assert math.isclose(sum(load.tasks.values()) + sum(load.interrupts.values()), 1)
         assert 0.2 < load.idle == load["idle"] < 0.95 and load["worker"] > 0.1
         print(load, load.interrupts)
+
+
+def test_events(board, window):
+    board.close()
+    with connect(POC) as r, pytest.raises(bmdebug.Error, match="does not use SEGGER SystemView"):
+        r.trace(0.1)
+    with connect(EVENTS) as r:
+        r.program()
+        r.wait_until("g_timer_count > 100")
+        for shown in (False, True) if window else (False,):
+            if shown:
+                assert window.tell("events") == "shown"
+                time.sleep(0.5)
+            for _ in range(2):  # the second time, the program does not begin anew
+                before = r["g_timer_count"]
+                with r.recording("g_timer_count") as values, r.tracing() as e:
+                    time.sleep(1)
+                    with pytest.raises(bmdebug.Error, match="recorded already"):
+                        r.trace(0.1)
+                after = r["g_timer_count"]
+                print(e, e.interrupts, e.tasks, e.marks)
+                assert 0.9 < e.seconds < 1.5 and e.lost == e.restarts == 0 and e.events > 1000
+                hz, length = r["g_timer_hz"], r["g_timer_length"] / 48e6
+                timer = e.interrupts["Timer"]
+                assert abs(timer.count - hz * e.seconds) <= 2 and timer.count <= after - before
+                assert length < timer.longest < length + 50e-6 and 0 <= timer.longest_at < e.seconds
+                assert math.isclose(e.interrupts["SysTick"].count, 4000 * e.seconds, rel_tol=0.01)  # made for 12 MHz, but at 48
+                assert set(e.tasks) == {"waiter", "worker", "talker", "low"} or set(e.tasks) == {"waiter", "worker", "talker", "low", "Tmr Svc"}
+                assert abs(e.tasks["waiter"].count - timer.count / 10) <= 2 and e.tasks["low"].longest_wait > 0
+                shares = [a.share for group in (e.interrupts, e.tasks, e.timers) for a in group.values()]
+                assert math.isclose(sum(shares) + e.idle + e.scheduler, 1, abs_tol=0.01) and e.idle > 0.1
+                # In order and without gaps, and they add up to the same.
+                assert e.runs[0].begin == 0 and all(a.end == b.begin and a.begin < a.end for a, b in zip(e.runs, e.runs[1:]))
+                ran = sum(x.end - x.begin for x in e.runs if x.name == "Timer")
+                assert math.isclose(ran, timer.total, rel_tol=0.01)
+                filters = [x.end - x.begin for x in e.stretches if x.name == "filter"]
+                assert len(filters) in (e.marks["filter"].count, e.marks["filter"].count - 1) and 190 < len(filters) / e.seconds < 210
+                assert all(500e-6 < x < 5e-3 for x in filters)
+                assert any(re.fullmatch(r"pass -?\d+ of 3, 0x00AB", n.text, re.I) and n.level == "message" for n in e.notes)
+                assert any(n.level == "mark" and n.text == "sync" for n in e.notes) and all(0 <= n.time <= e.seconds for n in e.notes)
+                # Both on the same time line: the counter goes up in the interrupt.
+                late = []
+                seen = [i for i in range(1, len(values)) if values["g_timer_count"][i] != values["g_timer_count"][i - 1]]
+                begins = [x.begin + e.start - values.start for x in e.runs if x.name == "Timer"]
+                for i in seen[50:-50]:
+                    late.append(min(abs(values.time[i] - b) for b in begins))
+                assert sorted(late)[len(late) // 2] < 200e-6
+            if shown:
+                assert window.tell("events") == "hidden"
+        assert r["g_timer_count"] > after
+    if window:
+        with connect(EVENTS) as r:
+            assert r.trace(0.2).events > 100
 
 
 def test_faults(board, tmp_path):

@@ -1,5 +1,6 @@
 // Carries out what scripts ask for: see docs/scripting.md. Needs no window.
 #pragma once
+#include "app/event_log.h"
 #include "app/expression.h"
 #include "app/packs.h"
 #include "probe/flash.h"
@@ -38,6 +39,9 @@ public:
     // Samples these as well as what is plotted, until it gets an empty list.
     virtual void sample(const std::vector<probe::Variable> &variables) = 0;
     virtual std::vector<probe::LiveSampler::Batch> samples() = 0;
+    // SystemView's events are collected for events() while this is on. Returns what the window knew so far.
+    virtual EventLog takeEvents(bool on) = 0;
+    virtual std::vector<probe::TargetEvent> events() = 0;
     virtual void takeText(bool on) = 0; // RTT output is read by the script, and not by the window
     virtual void showText(int channel, const probe::Bytes &text) = 0;
     virtual void plot(const QString &name, bool on) = 0;
@@ -69,6 +73,12 @@ private:
         unsigned restarts = 0;
     };
 
+    struct Trace {
+        EventLog log;
+        double from = 0;
+        unsigned restarts = 0; // as it was at the start
+    };
+
     QJsonValue carryOut(const QString &what, const QJsonObject &r);
     QJsonValue connect(const QJsonObject &r);
     QJsonValue program(const QJsonObject &r);
@@ -80,6 +90,10 @@ private:
     QJsonValue takeText(const QJsonObject &r);
     void startRecording(const QJsonObject &r);
     QJsonValue stopRecording();
+    void startTrace();
+    void takeEvents(); // for the trace
+    void endTrace();
+    QJsonValue stopTrace();
     QJsonObject profileOf(const Recording &rec) const;
     QJsonObject loadOf(const Recording &rec);
     std::unique_ptr<probe::Rtos> readTasks(bool stacks); // `stacks`: takes the time to search those. Throws if there are none
@@ -108,6 +122,7 @@ private:
     std::optional<probe::Program> m_program;
     std::unique_ptr<probe::SourceLines> m_lines;
     std::optional<Recording> m_recording;
+    std::optional<Trace> m_trace; // can go on at the same time
     bool m_open = false, m_server = false, m_faults = false;
 
     bool m_text = false; // it is being collected

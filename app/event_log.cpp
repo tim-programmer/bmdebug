@@ -365,6 +365,14 @@ QString EventLog::name(Key k) const
     return QObject::tr("unknown");
 }
 
+QString EventLog::handledBy(QString handler)
+{
+    for (const char *ending : {"_IRQHandler", "_DriverIRQHandler", "_Handler", "_isr", "_ISR"})
+        if (handler.endsWith(QLatin1String(ending)) && handler.size() > qsizetype(qstrlen(ending)))
+            handler.chop(qsizetype(qstrlen(ending)));
+    return handler;
+}
+
 std::vector<uint32_t> EventLog::unnamedInterrupts() const
 {
     std::vector<uint32_t> all;

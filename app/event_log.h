@@ -62,6 +62,7 @@ public:
     void forgetNames() { m_names.clear(); m_guessed.clear(); } // the program is another one
     QString name(Key k) const;
     std::vector<uint32_t> unnamedInterrupts() const;
+    static QString handledBy(QString handler); // the interrupt, by the name of its function
     // What there is to show, from top to bottom.
     std::vector<Key> rows() const;
 

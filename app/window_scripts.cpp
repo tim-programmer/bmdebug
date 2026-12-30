@@ -22,6 +22,7 @@ struct MainWindow::Scripts final : ScriptWindow {
     std::mutex mutex;
     std::vector<probe::LiveSampler::Batch> batches;
     size_t waiting = 0;
+    std::vector<probe::TargetEvent> found;
     ScriptServer server{*this}; // last, as its thread uses all this
 
     explicit Scripts(MainWindow &window) : w(window) { }
@@ -79,7 +80,7 @@ struct MainWindow::Scripts final : ScriptWindow {
 
     void release() override
     {
-        w.m_scripted = w.m_scriptText = false;
+        w.m_scripted = w.m_scriptText = w.m_scriptEvents = false;
         sample({});
         w.m_rtt.reset();
         w.m_attachTried = false;
@@ -122,6 +123,32 @@ struct MainWindow::Scripts final : ScriptWindow {
         }
         w.m_scriptVariables = variables;
         w.applySelection();
+    }
+
+    std::vector<probe::TargetEvent> events() override // from the script's thread
+    {
+        const std::lock_guard lock(mutex);
+        return std::exchange(found, {});
+    }
+    void add(const std::vector<probe::TargetEvent> &events)
+    {
+        const std::lock_guard lock(mutex);
+        found.insert(found.end(), events.begin(), events.end());
+        if (found.size() > kMost / 10)
+            found = {probe::TargetEvent{.kind = probe::TargetEvent::Kind::Lost, .time = found.back().time}};
+    }
+    EventLog takeEvents(bool on) override
+    {
+        w.updateEvents(); // to the very end
+        if (on)
+            (void)events();
+        w.m_scriptEvents = on;
+        EventLog log;
+        if (on) {
+            log = w.m_eventLog;
+            w.updateEvents();
+        }
+        return log;
     }
 
     void takeText(bool on) override { w.m_scriptText = on; }
@@ -185,6 +212,12 @@ void MainWindow::giveSamples(const probe::LiveSampler::Batch &batch)
 {
     if (!m_scriptVariables.empty() && m_scripts)
         m_scripts->add(batch);
+}
+
+void MainWindow::giveEvents(const std::vector<probe::TargetEvent> &events)
+{
+    if (m_scripts && !events.empty())
+        m_scripts->add(events);
 }
 
 // A halted core stays halted.

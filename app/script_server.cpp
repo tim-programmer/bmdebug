@@ -120,6 +120,7 @@ struct ScriptServer::Session : ScriptWindow {
 
     LiveSampler &sampler() override { return window.sampler(); }
     std::vector<LiveSampler::Batch> samples() override { return window.samples(); }
+    std::vector<TargetEvent> events() override { return window.events(); }
     Opened open(const QString &elf) override
     {
         return inWindow([this, elf] { return window.open(elf); });
@@ -139,6 +140,12 @@ struct ScriptServer::Session : ScriptWindow {
     void sample(const std::vector<Variable> &variables) override
     {
         inWindow([this, variables] { window.sample(variables); });
+    }
+    EventLog takeEvents(bool on) override
+    {
+        EventLog log;
+        inWindow([this, on, &log] { log = window.takeEvents(on); });
+        return log;
     }
     void takeText(bool on) override
     {

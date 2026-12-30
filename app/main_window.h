@@ -475,12 +475,14 @@ private:
     QLabel *m_scriptNote;
     bool m_scripted = false;   // a script is in control, and GDB waits until it ends
     bool m_scriptText = false; // and reads the RTT output
+    bool m_scriptEvents = false; // and wants events
     std::vector<probe::Variable> m_scriptVariables; // that it records
     std::optional<probe::AfterProgram> m_programAfter;    // what it wants instead of the user's choice
     std::optional<probe::ProgramResult> m_programResult; // of the last time, if that went well
     void setUpScripts();
     void endScripts();
     void giveSamples(const probe::LiveSampler::Batch &batch);
+    void giveEvents(const std::vector<probe::TargetEvent> &events);
     void collectSamples();
     void letGoOfGdb();
     void saveSettings();

@@ -194,6 +194,9 @@ QJsonObject ScriptHost::handle(const QJsonObject &request)
 void ScriptHost::close()
 {
     m_recording.reset();
+    if (!m_window) // which does it in release()
+        endTrace();
+    m_trace.reset();
     m_text = false;
     m_channels.reset();
     m_collected.clear();
@@ -426,6 +429,12 @@ QJsonValue ScriptHost::carryOut(const QString &what, const QJsonObject &r)
     }
     if (what == "recorded")
         return stopRecording();
+    if (what == "trace") {
+        startTrace();
+        return {};
+    }
+    if (what == "traced")
+        return stopTrace();
     if (what == "text")
         return takeText(r);
     if (what == "send") {
@@ -927,6 +936,11 @@ void ScriptHost::takeSamples()
     }
 }
 
+static QString packed(const std::vector<double> &all)
+{
+    return QString::fromLatin1(QByteArray(reinterpret_cast<const char *>(all.data()), qsizetype(all.size() * sizeof(double))).toBase64());
+}
+
 QJsonValue ScriptHost::stopRecording()
 {
     if (!m_recording)
@@ -945,8 +959,150 @@ QJsonValue ScriptHost::stopRecording()
     }
     QJsonArray columns;
     for (const auto &c : rec.data)
-        columns.append(QString::fromLatin1(QByteArray(reinterpret_cast<const char *>(c.data()), qsizetype(c.size() * sizeof(double))).toBase64()));
-    return QJsonObject{{"columns", columns}, {"lost", qint64(rec.lost + status.dropped - rec.dropped)}, {"restarts", qint64(status.restarts - rec.restarts)}};
+        columns.append(packed(c));
+    return QJsonObject{{"start", rec.data[0].empty() ? 0 : rec.data[0].front()}, {"columns", columns}, {"lost", qint64(rec.lost + status.dropped - rec.dropped)}, {"restarts", qint64(status.restarts - rec.restarts)}};
+}
+
+void ScriptHost::startTrace()
+{
+    using S = LiveSampler::Status::Events;
+    if (m_trace)
+        fail(QStringLiteral("events are being recorded already"));
+    if (!m_sampler.status().liveReads)
+        fail(QStringLiteral("this GDB server cannot read memory while the core runs"));
+    const auto last = elf().find("_SYSVIEW_Globals.LastTxTimeStamp"), dropped = elf().find("_SYSVIEW_Globals.DropCount");
+    if (!last || !elf().rttAddress)
+        fail(QStringLiteral("the program does not use SEGGER SystemView, or its SEGGER_SYSVIEW.c was compiled without -g"));
+    Trace trace;
+    trace.restarts = m_sampler.status().restarts;
+    if (m_window) {
+        trace.log = m_window->takeEvents(true); // with the names, if it was following them already
+        trace.log.startOver();
+    } else {
+        (void)m_sampler.pollEvents();
+        m_sampler.setEvents(EventSource{elf().rttAddress, last->address, dropped ? dropped->address : 0});
+    }
+    m_trace = std::move(trace);
+    // As above, not before something comes.
+    const auto end = Clock::now() + std::chrono::seconds(3);
+    while (!m_trace->log.events()) {
+        const auto s = m_sampler.status();
+        if (s.state != State::Running || s.events == S::Failed || Clock::now() > end) {
+            endTrace();
+            m_trace.reset();
+            if (s.state != State::Running)
+                throw ScriptError("connection", QString::fromStdString(s.error));
+            fail(s.events == S::Failed    ? QStringLiteral("no events: %1").arg(QString::fromStdString(s.eventsError))
+                 : s.events == S::Waiting ? QStringLiteral("the program has not set up SystemView so far")
+                                          : QStringLiteral("no events are coming"));
+        }
+        wait(2);
+    }
+    m_trace->from = m_trace->log.end();
+    m_trace->log.startOver();
+}
+
+void ScriptHost::takeEvents()
+{
+    if (m_trace)
+        m_trace->log.add(m_window ? m_window->events() : m_sampler.pollEvents());
+}
+
+void ScriptHost::endTrace()
+{
+    if (!m_trace)
+        return;
+    if (m_window)
+        m_window->takeEvents(false);
+    else
+        m_sampler.setEvents(std::nullopt);
+}
+
+QJsonValue ScriptHost::stopTrace()
+{
+    if (!m_trace)
+        fail(QStringLiteral("no events are being recorded"));
+    wait(20); // what the program recorded until now is on its way
+    endTrace();
+    takeEvents();
+    Trace trace = std::move(*m_trace);
+    m_trace.reset();
+    EventLog &log = trace.log;
+    const auto status = m_sampler.status();
+    if (status.state != State::Running)
+        throw ScriptError("connection", QString::fromStdString(status.error));
+    log.forgetBefore(trace.from);
+    if (const auto numbers = log.unnamedInterrupts(); !numbers.empty())
+        call([&](Memory &m, RunControl &) {
+            const uint32_t vectors = m.read32(0xE000ED08);
+            for (const uint32_t n : numbers) {
+                const uint32_t handler = m.read32(vectors + 4 * n) & ~1u;
+                const auto p = m_lines->find(handler);
+                const QString name = EventLog::handledBy(QString::fromStdString(plainName(p.function.empty() ? m_lines->symbol(handler) : p.function)));
+                const auto key = EventLog::key(EventLog::What::Interrupt, n);
+                log.setName(key, name.isEmpty() ? log.name(key) : name);
+            }
+        });
+
+    using What = EventLog::What;
+    std::map<EventLog::Key, int> numbers;
+    QJsonArray who;
+    const auto number = [&](EventLog::Key k) {
+        const auto [it, added] = numbers.try_emplace(k, int(numbers.size()));
+        if (added) {
+            const char *kind = "";
+            switch (EventLog::what(k)) {
+            case What::Unknown: kind = "unknown"; break;
+            case What::Paused: kind = "halted"; break;
+            case What::Interrupt: kind = "interrupt"; break;
+            case What::Task: kind = "task"; break;
+            case What::Timer: kind = "timer"; break;
+            case What::Idle: kind = "idle"; break;
+            case What::Scheduler: kind = "scheduler"; break;
+            case What::Mark: kind = "mark"; break;
+            }
+            QJsonObject o{{"kind", kind}, {"name", log.name(k)}};
+            if (const auto s = log.stats().find(k); s != log.stats().end()) {
+                const auto &x = s->second;
+                o["count"] = qint64(x.count);
+                o["total"] = x.total;
+                o["longest"] = x.longest;
+                o["longest_at"] = x.longest > 0 ? QJsonValue(x.longestAt - trace.from) : QJsonValue();
+                o["longest_wait"] = x.longestWait;
+                o["longest_wait_at"] = x.longestWait > 0 ? QJsonValue(x.longestWaitAt - trace.from) : QJsonValue();
+            }
+            who.append(o);
+        }
+        return it->second;
+    };
+    for (const auto &[k, x] : log.stats())
+        number(k);
+    std::vector<double> runs, marked;
+    for (size_t i = 0; i < log.runs().size(); i++) {
+        const auto &r = log.runs()[i];
+        const double end = i + 1 < log.runs().size() ? log.runs()[i + 1].begin : log.end();
+        if (end > r.begin)
+            runs.insert(runs.end(), {r.begin - trace.from, end - trace.from, double(number(r.key))});
+    }
+    for (const auto &m : log.marked())
+        if (m.begin >= trace.from)
+            marked.insert(marked.end(), {m.begin - trace.from, m.end - trace.from, double(number(m.key))});
+    QJsonArray notes;
+    for (const auto &n : log.notes()) {
+        if (n.time < trace.from)
+            continue;
+        const char *level = "";
+        switch (n.level) {
+        case EventLog::Note::Level::Mark: level = "mark"; break;
+        case EventLog::Note::Level::Message: level = "message"; break;
+        case EventLog::Note::Level::Warning: level = "warning"; break;
+        case EventLog::Note::Level::Error: level = "error"; break;
+        case EventLog::Note::Level::Lost: level = "lost"; break;
+        }
+        notes.append(QJsonArray{n.time - trace.from, level, n.text});
+    }
+    return QJsonObject{{"start", trace.from}, {"seconds", log.end() - trace.from}, {"known", log.known()}, {"events", qint64(log.events())}, {"lost", qint64(log.lost())},
+                       {"restarts", qint64(status.restarts - trace.restarts)}, {"who", who}, {"runs", packed(runs)}, {"marked", packed(marked)}, {"notes", notes}};
 }
 
 QJsonObject ScriptHost::profileOf(const Recording &rec) const
@@ -1173,6 +1329,7 @@ void ScriptHost::idle()
     if (!m_open)
         return;
     takeSamples();
+    takeEvents();
     if (m_text && Clock::now() - m_lastText > std::chrono::milliseconds(50) && m_sampler.status().state == State::Running) {
         try {
             takeRtt();

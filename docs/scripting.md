@@ -91,6 +91,7 @@ A program made for RAM is gone after a reset: use `board.program()` instead of `
 | Record | `record(names, seconds)`, or `with t.recording(names) as r:` to do other things meanwhile |
 | Recording | `r["name"]`, `r.time`, `len(r)`, `r.rate`, `r.lost`, `r.restarts`, `r.save_csv(path)` |
 | Time | `profile(seconds)` for the functions, `load(seconds)` for tasks (FreeRTOS, ThreadX, RTX5, Zephyr) and interrupts, `tasks()`; `with t.profiling() as p:` and `with t.measuring_load() as l:` to do other things meanwhile |
+| Events | `trace(seconds)`, or `with t.tracing() as e:`, from a program with SEGGER SystemView: `e.interrupts`, `e.tasks`, `e.timers`, `e.marks`, `e.runs`, `e.stretches`, `e.notes`, `e.lost` |
 | Wait | `wait_until("g_state == 3", timeout)` |
 | Keep | `snapshot("crash.core")`, for the window to open later (see `docs/debugging.md`) |
 | Text | `text(timeout)`, `wait_text(pattern, timeout)`, `send(text)`, through SEGGER RTT |
@@ -102,6 +103,11 @@ A program made for RAM is gone after a reset: use `board.program()` instead of `
 - **Shares of the time** are from 0 to 1, by sampling. The more seconds, the better: 1 s has some 10,000 samples. So a test can say
   `assert t.load(2).idle > 0.2`, `assert t.profile()["crc32"] < 0.05`, or that no task is short of stack:
   `assert all(x["stack_size"] - x["stack_peak"] > 100 for x in t.tasks())`.
+- **Exact times** come from a program with SEGGER SystemView (see `docs/events.md`): `e = t.trace(2)` has every interrupt, task switch,
+  mark and message. `assert e.interrupts["Timer"].longest < 50e-6`, or `e.tasks["control"].longest_wait < 1e-3`, misses nothing as long as
+  `e.lost` is 0. `e.runs` lists who had the core from when to when, and `e.stretches` what the program marked itself. To see values along
+  with that, record them at the same time: `with t.recording("speed") as r, t.tracing() as e: ...`. `e.start - r.start` is how much later
+  the times of the trace begin.
 - **Chips:** `chip` is not needed for a program in RAM, for most GDB servers, or if the window has programmed that ELF before.
 
 ## Good to know
@@ -134,5 +140,4 @@ through a window: `tests/script_window.cpp`.
 
 ## Not planned
 
-Stepping by source line, call stacks and local variables, since those come from GDB, which has Python scripting itself. The events of
-SystemView can follow later.
+Stepping by source line, call stacks and local variables, since those come from GDB, which has Python scripting itself.
