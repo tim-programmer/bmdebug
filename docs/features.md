@@ -19,6 +19,7 @@ of them was tried out. What the app can do already is in `README.md` and `docs/d
 - **Markers, statistics and a trigger** in the plot, a row for **each interrupt** in the task table, and **four memory windows** with rates of
   their own: see `README.md` and `docs/debugging.md`.
 - **Plots of 64-bit integers and `double`**, and a **choice of how many samples to keep**: see `README.md`.
+- **The profile in snapshots**: see `docs/debugging.md`.
 - **Following pointers** in the variable tree and the watch list: see `README.md`.
 - **Streams in expressions**, and an **XY plot** of one variable against another: see `README.md`.
 - **Breakpoints that log** a message with values instead of stopping: see `docs/debugging.md`.
@@ -36,7 +37,6 @@ All asked for on 2026-12-29, in this order:
 ## Later, in no order yet
 
 - **SWO**: exact times, and output without polling. Needs a probe that supports it and the pin wired.
-- **More in snapshots**: the profile.
 - **Syntax highlighting** for Alloy and Jai: not decided.
 
 ## Not planned

@@ -42,8 +42,12 @@ public:
     Result all() { return sum(m_counts); }
     Result between(const History &history, double from, double to);
 
-private:
     using Counts = QHash<uint32_t, uint64_t>;
+    const Counts &counts() const { return m_counts; }
+    // Of a snapshot, whose history has that many samples, which are counted already.
+    void restore(Counts counts, uint64_t samples);
+
+private:
     static void count(Counts &counts, const History &history, uint64_t begin, uint64_t end);
     Result sum(const Counts &counts);
 

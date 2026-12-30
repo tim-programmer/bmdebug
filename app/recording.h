@@ -4,6 +4,7 @@
 #include "app/history.h"
 
 #include <QByteArray>
+#include <QHash>
 #include <optional>
 
 struct Recording {
@@ -20,8 +21,10 @@ struct Recording {
     std::vector<int> slots_;      // colours of `samples`
     std::vector<double> resets;
     EventLog events;
+    Table code; // the program counter, for the profile
+    QHash<uint32_t, uint64_t> counts; // of that, also from before
 
-    bool empty() const { return samples.rows.empty() && stream.rows.empty() && tasks.rows.empty() && events.runs().empty(); }
+    bool empty() const { return counts.isEmpty() && samples.rows.empty() && stream.rows.empty() && tasks.rows.empty() && events.runs().empty(); }
     QByteArray pack() const;
     // Nothing if it is damaged, or from a newer version. It may come from someone else.
     static std::optional<Recording> unpack(const QByteArray &data);

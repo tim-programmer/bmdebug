@@ -122,6 +122,10 @@ QByteArray Recording::pack() const
     for (const double t : resets)
         s << t;
     events.write(s);
+    writeTable(s, code);
+    s << quint32(counts.size());
+    for (auto it = counts.begin(); it != counts.end(); ++it)
+        s << quint32(it.key()) << quint64(it.value());
     return qCompress(out);
 }
 
@@ -151,6 +155,19 @@ std::optional<Recording> Recording::unpack(const QByteArray &data)
         r.resets.push_back(t);
     }
     if (!r.events.read(s) || s.status() != QDataStream::Ok)
+        return std::nullopt;
+    if (s.atEnd()) // from before there was a profile in it
+        return r;
+    if (!readTable(s, r.code, 1))
+        return std::nullopt;
+    s >> count;
+    for (quint32 i = 0; i < count && s.status() == QDataStream::Ok; i++) {
+        quint32 address = 0;
+        quint64 times = 0;
+        s >> address >> times;
+        r.counts[address] = times & 0xFFFFFFFFFFFF; // so that adding them up is safe
+    }
+    if (s.status() != QDataStream::Ok)
         return std::nullopt;
     return r;
 }

@@ -6,6 +6,7 @@
 #include "app/main_window.h"
 #include "app/memory_panel.h"
 #include "app/plot_widget.h"
+#include "app/profile_panel.h"
 #include "app/task_panel.h"
 #include "app/terminal_panel.h"
 #include "app/variable_model.h"
@@ -292,6 +293,7 @@ try {
         CHECK(w.openElf(elf) && w.setPlotted("g_event_cost", true) && w.setPlotted("g_timer_count", true) && w.setPlotted("g_timer_count % 10", true));
         CHECK(w.setPlotted("g_event_cost", false)); // so that the first colour is free
         w.findChild<QDockWidget *>("events")->show();
+        w.findChild<QDockWidget *>("profile")->show();
         CHECK(w.setStream("counted"));
         w.start();
         WAIT(w.status().state == LiveSampler::State::Running);
@@ -321,6 +323,17 @@ try {
         const auto live = rowsOf(from);
         const auto runs = w.events().runs();
         const QStringList liveTable = table();
+        auto *profile = w.findChild<ProfilePanel *>();
+        const auto profiled = [&] {
+            QStringList all;
+            for (int i = 0; i < profile->tree()->topLevelItemCount(); i++)
+                all << profile->tree()->topLevelItem(i)->text(0) + profile->tree()->topLevelItem(i)->text(1);
+            all.sort();
+            return all << profile->note()->text();
+        };
+        const QStringList liveProfile = profiled();
+        CHECK(liveProfile.size() > 3 && !liveProfile.last().contains("looking"));
+        std::printf("      profile: %s\n", qPrintable(liveProfile.join(", ")));
         const QImage livePlot = plot->grab().toImage();
         livePlot.save(dir + "/plot-live.png");
         CHECK(live.size() > 100000 && runs.size() > 50000 && plot->recorded()->first < 1);
@@ -329,6 +342,8 @@ try {
         w.stop();
         CHECK(w.setPlotted("g_timer_count % 10", false) && w.setPlotted("g_flood", true)); // what the user plots later
         w.findChild<QDockWidget *>("events")->hide();
+        w.findChild<QDockWidget *>("profile")->hide();
+        profile->clear();
         const auto same = [&] {
             CHECK(rowsOf(from) == live);
             CHECK(plot->recorded()->second == end && plot->recorded()->first > end - 10.01);
@@ -341,6 +356,17 @@ try {
         std::printf("      opened in %lld ms\n", static_cast<long long>(t.elapsed()));
         same();
         WAIT(table() == liveTable);
+        WAIT(profiled() == liveProfile);
+        profile->setOnlyPlot(true);
+        WAIT(profiled().size() > 1 && profiled() != liveProfile);
+        std::printf("      in the plot: %s\n", qPrintable(profiled().last()));
+        profile->setOnlyPlot(false);
+        emit profile->startOver();
+        w.findChild<QDockWidget *>("profile")->hide();
+        QTest::qWait(300);
+        w.findChild<QDockWidget *>("profile")->show(); // which counts nothing twice
+        QTest::qWait(700);
+        CHECK(profiled() == liveProfile);
         CHECK(h.variables().size() == 2 && h.variables()[1].name == "g_timer_count % 10");
         QTest::qWait(500);
         CHECK(plot->grab().toImage() == livePlot);
@@ -369,6 +395,7 @@ try {
         std::puts("-- with nothing plotted");
         CHECK(w.setPlotted("g_timer_count", false) && w.setPlotted("g_flood", false) && w.setStream({}));
         w.findChild<QDockWidget *>("events")->hide();
+        w.findChild<QDockWidget *>("profile")->hide();
         w.findChild<QDockWidget *>("tasks")->hide();
         w.stop();
         w.start();

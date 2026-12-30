@@ -310,6 +310,10 @@ MainWindow::MainWindow()
     m_profilePanel = new ProfilePanel;
     m_profileDock = addPanel(tr("Profile"), "profile", m_profilePanel, Qt::RightDockWidgetArea);
     connect(m_profilePanel, &ProfilePanel::startOver, this, [this] {
+        if (m_recording) {
+            statusBar()->showMessage(tr("This is a snapshot, so nothing more is counted."), 8000);
+            return;
+        }
         m_profile.clear();
         m_profileTimer.invalidate();
     });
@@ -1379,6 +1383,7 @@ void MainWindow::applySelection()
     if (m_recording) { // a column that comes back has to be filled again
         m_recording->samples.fill(m_history);
         m_recording->tasks.fill(m_taskHistory);
+        m_recording->code.fill(m_codeHistory);
     }
     updateLanes();
     std::vector<probe::Variable> sampled;

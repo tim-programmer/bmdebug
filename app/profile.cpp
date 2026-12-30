@@ -30,6 +30,12 @@ void Profile::take(const History &h)
 
 void Profile::clear() { m_counts.clear(); }
 
+void Profile::restore(Counts counts, uint64_t samples)
+{
+    m_counts = std::move(counts);
+    m_next = samples;
+}
+
 Profile::Result Profile::between(const History &h, double from, double to)
 {
     Counts counts;

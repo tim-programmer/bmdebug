@@ -348,10 +348,10 @@ changed then. **Stop** closes it.
   registers that reading may change are skipped, unless *Keep reading it* is on for them. They are read last: if one hangs the chip, the
   snapshot has everything before it and the app says which it was. The core is halted, but timers may go on
   until they are read. Do not tick peripherals that hold keys if you pass the file on.
-- **The last 10 seconds before the halt** are in it: what was plotted, the stream, the tasks' timeline, and the events if
-  their panel was open. The table and messages of the events cover all the time since the start or **Start over**.
+- **The last 10 seconds before the halt** are in it: what was plotted, the stream, the tasks' timeline, and the events and the
+  profile if their panels were open. The table and messages of the events, and the whole profile, cover all the time since the start or **Start over**.
   Opening it shows what was plotted then; your own choice of variables comes back with **Start**. Only variables that were
-  plotted have a past: tick them before the crash. The profile and terminal text that was already read are not kept.
+  plotted have a past: tick them before the crash. Terminal text that was already read is not kept.
 - The file is an ELF core file. GDB can open it: `arm-none-eabi-gdb app.elf crash.core`. The app also opens those that
   GDB wrote with `generate-core-file`. They hold less, so variables or tasks may be missing.
 - Tested on the MCXN947 with a fault, 18 FreeRTOS tasks and RTT text: RAM, registers, call stacks and the task table

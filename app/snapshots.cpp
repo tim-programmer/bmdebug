@@ -135,7 +135,8 @@ bool MainWindow::saveSnapshot(const QString &path)
     // Nothing is sampled while the core is halted, so this ends there.
     const bool events = !m_eventDock->isHidden() && !m_eventLog.runs().empty();
     double end = events ? m_eventLog.end() : 0;
-    for (const auto *h : {&m_history, &m_streamHistory, &m_taskHistory})
+    const bool profile = !m_profileDock->isHidden();
+    for (const auto *h : {&m_history, &m_streamHistory, &m_taskHistory, &m_codeHistory})
         if (!h->empty() && !h->variables().empty())
             end = std::max(end, h->time(h->end() - 1));
     const double from = end - Recording::kSeconds;
@@ -146,6 +147,11 @@ bool MainWindow::saveSnapshot(const QString &path)
     recording.stream = {m_streamHistory, from};
     recording.tasks = {m_taskHistory, from};
     recording.resets = m_plot->resets();
+    if (profile) {
+        m_profile.take(m_codeHistory);
+        recording.code = {m_codeHistory, from};
+        recording.counts = m_profile.counts();
+    }
     if (events) {
         recording.events = m_eventLog;
         recording.events.forgetBefore(from);
@@ -379,7 +385,11 @@ void MainWindow::showRecording(Recording recording)
     m_streamExpressions.clear();
     m_streamSlots.clear();
     m_streamHistory.setVariables({});
+    m_profile.restore(m_recording->counts, m_recording->code.rows.size() / 2);
+    m_profileTimer.invalidate();
     applySelection(); // fills the plot too
+    if (!m_recording->counts.isEmpty())
+        m_profileDock->show();
     if (!m_recording->stream.variables.empty()) {
         setStreamChannels(m_recording->stream.variables);
         m_recording->stream.fill(m_streamHistory);
@@ -404,6 +414,8 @@ void MainWindow::leaveRecording()
     m_slots.clear();
     m_history.clear();
     m_taskHistory.clear();
+    m_codeHistory.clear();
+    m_profile.clear();
     m_eventLog.clear();
     m_eventPanel->clear();
     setStreamChannels({});
