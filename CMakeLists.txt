@@ -22,7 +22,7 @@ find_package(Threads REQUIRED)
 add_library(probe STATIC probe/cmsis_dap.cpp probe/mem_ap.cpp probe/elf_file.cpp probe/elf_symbols.cpp probe/dwarf_file.cpp
             probe/variables.cpp probe/values.cpp probe/watcher.cpp probe/rtos.cpp probe/freertos.cpp probe/faults.cpp probe/saved_context.cpp probe/flash.cpp probe/definitions.cpp probe/stages.cpp probe/live_sampler.cpp probe/stream.cpp probe/rtt.cpp probe/sysview.cpp
             probe/core_debug.cpp probe/gdb_server.cpp probe/gdb_remote.cpp probe/swd_bits.cpp probe/tcp_socket.cpp probe/pause.cpp
-            probe/jlink.cpp probe/usb_probe.cpp probe/connection.cpp probe/core_file.cpp probe/source_lines.cpp probe/code_index.cpp probe/log.cpp)
+            probe/jlink.cpp probe/usb_probe.cpp probe/connection.cpp probe/core_file.cpp probe/source_lines.cpp probe/code_index.cpp probe/code_exits.cpp probe/log.cpp)
 target_include_directories(probe PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(probe PRIVATE PkgConfig::LIBUSB PkgConfig::LIBDWARF PUBLIC Threads::Threads)
 if(WIN32)

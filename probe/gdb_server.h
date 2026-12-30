@@ -26,6 +26,7 @@ public:
     struct Target {
         Program program;                   // its RTOS tasks are GDB's threads
         std::vector<FlashAlgorithm> flash; // GDB's "load" can program this
+        uint32_t currentTask = 0;          // where the running task's id is, for when there is no `program`
     };
     void setTarget(std::shared_ptr<const Target> target); // counts from the next connection on
 

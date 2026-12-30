@@ -5,6 +5,7 @@
 #include "app/main_window.h"
 
 #include <QApplication>
+#include <QElapsedTimer>
 #include <QProcess>
 #include <QRegularExpression>
 #include <QSettings>
@@ -86,8 +87,16 @@ static void testThreads(MainWindow &w, uint16_t port, const QString &elf)
         threads << it.next().captured(1);
     CHECK(threads.size() == 2 && threads[0] == threads[1] && through.contains("PendSV_Handler") && !through.contains("SIG"));
 
-    // One that waits can be looked at, but its registers not changed. It can also be waited for.
     const auto numberOf = [&](const char *task) { return QRegularExpression(QString("Thread (\\d+) has target name '%1'").arg(task)).match(all).captured(1); };
+    // Out of a loop of 27,000 instructions, while other tasks run it too.
+    QElapsedTimer t;
+    t.start();
+    // GDB would step through all of it if it came from the line before, as the function is inlined.
+    const QString loop = gdb(elf, port, {"break main.c:33", "disable 1.1", "continue", "delete", "echo before\\n", "next", "thread"});
+    std::printf("      %.1f s\n", double(t.elapsed()) / 1e3);
+    CHECK(t.elapsed() < 6000 && has(loop.section("before", 1), "\\n34\\t(.|\\n)*Current thread is " + numberOf("worker") + " "));
+
+    // One that waits can be looked at, but its registers not changed. It can also be waited for.
     const QString one = gdb(elf, port, {"thread " + numberOf("sleeper"), "set var $r0 = 5", "thread " + numberOf("worker"), "finish", "thread", "echo now reset\\n",
                                         "monitor reset", "info threads"});
     CHECK(one.contains("Could not write register"));

@@ -1,4 +1,5 @@
 #include "probe/gdb_server.h"
+#include "probe/code_exits.h"
 #include "probe/log.h"
 #include "probe/rsp.h"
 #include "probe/rtos.h"
@@ -14,6 +15,7 @@
 #include <functional>
 #include <map>
 #include <optional>
+#include <set>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -185,6 +187,20 @@ private:
     std::string monitor(const std::string &command);
     void go(bool step);
 
+    // One source line, or part of it: GDB wants to hear when the core leaves it.
+    struct Range {
+        uint32_t start = 0, end = 0;
+        uint32_t task = 0, exception = 0; // whoever is to leave it
+        std::vector<uint32_t> exits; // breakpoints of ours, while it runs
+        bool running = false;
+        bool known = true; // as far as we know, its exits can be found
+    };
+    void goThrough(uint32_t start, uint32_t end);
+    bool stepInRange(RunControl &c); // some; returns whether that was all
+    void runInRange(Memory &m, RunControl &c); // if that is possible
+    bool leftRange(Memory &m, RunControl &c);   // after a halt; lets it run on if not
+    uint32_t taskNow(Memory &m);
+
     // Tasks. These are for within core().
     void findTasks(Memory &m);
     void findCurrent(Memory &m, RunControl &c);
@@ -211,6 +227,9 @@ private:
     std::string m_threads;        // the document that GDB is reading
     uint32_t m_current = 1;       // the thread that has the core: a task's id, or 1 if there are none
     uint32_t m_selected = 0;      // whose registers GDB wants, 0 for the one that has the core
+
+    std::optional<Range> m_range;
+    std::set<uint32_t> m_points; // GDB's own breakpoints
 
     std::vector<FlashPart> m_flash;
     bool m_erased = false;
@@ -414,8 +433,11 @@ std::string Session::point(std::string_view p)
     if (type < '0' || type > '4')
         return "";
     core([&](Memory &, RunControl &c) {
-        if (type <= '1')
-            return set ? c.setBreakpoint(address) : c.clearBreakpoint(address);
+        if (type <= '1') {
+            set ? c.setBreakpoint(address) : c.clearBreakpoint(address);
+            set ? void(m_points.insert(address & ~1u)) : void(m_points.erase(address & ~1u));
+            return;
+        }
         const auto access = type == '2' ? RunControl::Access::Write : type == '3' ? RunControl::Access::Read
                                                                                  : RunControl::Access::Any;
         set ? c.setWatchpoint(address, size, access) : c.clearWatchpoint(address, size, access);
@@ -529,6 +551,80 @@ std::string Session::programFlash()
     return "E." + text;
 }
 
+uint32_t Session::taskNow(Memory &m)
+{
+    const uint32_t at = m_rtos ? m_rtos->current()->address : m_target ? m_target->currentTask : 0;
+    try {
+        return at ? m.read32(at) : 0;
+    } catch (const std::exception &) {
+        m.clearErrors();
+        return 0;
+    }
+}
+
+void Session::goThrough(uint32_t start, uint32_t end)
+{
+    go(true);
+    if (!m_running) // interrupted
+        return;
+    m_range.emplace();
+    m_range->start = start;
+    m_range->end = end;
+}
+
+bool Session::stepInRange(RunControl &c)
+{
+    for (int i = 0; i < 25; i++) {
+        const uint32_t pc = c.readRegister(15) & ~1u;
+        if (pc < m_range->start || pc >= m_range->end || m_points.contains(pc) || c.state() != State::Halted || c.reason() != Reason::Step)
+            return true;
+        c.step();
+    }
+    return false;
+}
+
+// A loop can take very long to step through. It can also wait for an interrupt, and none comes while
+// stepping. So once it takes a while, run to wherever this code can go.
+void Session::runInRange(Memory &m, RunControl &c)
+{
+    Range &r = *m_range;
+    r.known = false; // unless it works out
+    if (r.end <= r.start || r.end - r.start > 4096)
+        return;
+    const auto exits = codeExits(r.start, m.readBytes(r.start, r.end - r.start));
+    if (!exits)
+        return;
+    try {
+        for (const uint32_t address : *exits)
+            if (!m_points.contains(address)) {
+                c.setBreakpoint(address);
+                r.exits.push_back(address);
+            }
+    } catch (const std::exception &) { // there are not that many
+        for (const uint32_t address : std::exchange(r.exits, {}))
+            c.clearBreakpoint(address);
+        return;
+    }
+    r.known = r.running = true;
+    r.task = taskNow(m);
+    r.exception = c.readRegister(16) & 0x1FF;
+    c.resume();
+}
+
+bool Session::leftRange(Memory &m, RunControl &c)
+{
+    Range &r = *m_range;
+    const uint32_t pc = c.readRegister(15) & ~1u;
+    if (c.reason() == Reason::Breakpoint && std::find(r.exits.begin(), r.exits.end(), pc) != r.exits.end() &&
+        ((c.readRegister(16) & 0x1FF) != r.exception || taskNow(m) != r.task)) { // another task got there, or an interrupt
+        c.resume();
+        return false;
+    }
+    for (const uint32_t address : std::exchange(r.exits, {}))
+        c.clearBreakpoint(address);
+    return true;
+}
+
 std::string Session::threadList()
 {
     core([&](Memory &m, RunControl &) { findTasks(m); });
@@ -615,9 +711,15 @@ std::string Session::handle(std::string_view p)
     if (p == "qsThreadInfo")
         return "l";
     if (p == "vCont?")
-        return "vCont;c;C;s;S";
+        return "vCont;c;C;s;S;r";
     if (is("vCont;")) {
         // Only the thread that has the core can step. For another one, GDB gets to see where the core is.
+        if (p.at(6) == 'r') {
+            p.remove_prefix(7);
+            const uint32_t start = number(p);
+            goThrough(start, number(p));
+            return kNoReply;
+        }
         go(p.at(6) == 's' || p.at(6) == 'S');
         return kNoReply;
     }
@@ -716,7 +818,8 @@ void Session::loop(const std::atomic<bool> &stop, const std::atomic<bool> &leave
     });
     while (!stop && !m_done) {
         std::string packet;
-        const Input input = receive(packet, m_running ? 10 : 100);
+        const bool stepping = m_running && m_range && !m_range->running;
+        const Input input = receive(packet, stepping ? 0 : m_running ? 10 : 100);
         if (input == Input::Closed)
             break;
         if (m_sampler.status().state != LiveSampler::State::Running) {
@@ -725,7 +828,14 @@ void Session::loop(const std::atomic<bool> &stop, const std::atomic<bool> &leave
         }
         if (input == Input::Break) {
             if (m_running)
-                core([](Memory &, RunControl &c) { c.halt(); });
+                core([&](Memory &, RunControl &c) {
+                    c.halt();
+                    if (m_range) {
+                        for (const uint32_t address : m_range->exits)
+                            c.clearBreakpoint(address);
+                        m_range.reset();
+                    }
+                });
             else
                 m_interrupted = std::chrono::steady_clock::now();
         }
@@ -745,6 +855,15 @@ void Session::loop(const std::atomic<bool> &stop, const std::atomic<bool> &leave
             bool halted = m_sampler.status().core == State::Halted;
             if (std::exchange(m_fresh, false))
                 core([&](Memory &, RunControl &c) { halted = c.state() == State::Halted; });
+            if (m_range) {
+                core([&](Memory &m, RunControl &c) {
+                    halted = m_range->running ? c.state() == State::Halted && leftRange(m, c) : stepInRange(c);
+                    if (!halted && !m_range->running && m_range->known)
+                        runInRange(m, c);
+                });
+                if (halted)
+                    m_range.reset();
+            }
             if (halted) {
                 m_running = false;
                 send(stopReply());

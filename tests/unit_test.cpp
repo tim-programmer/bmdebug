@@ -13,6 +13,7 @@
 #include "app/zip_file.h"
 #include "app/task_load.h"
 #include "app/spectrum.h"
+#include "probe/code_exits.h"
 #include "probe/code_index.h"
 #include "probe/core_file.h"
 #include "probe/definitions.h"
@@ -2811,6 +2812,28 @@ private slots:
         QVERIFY(log.notes().size() == 3 && log.notes()[1].text == "load" && log.notes()[2].level == EventLog::Note::Level::Warning);
         log.clear();
         QVERIFY(log.runs().empty() && log.stats().empty() && log.name(rows[2]) == "two");
+    }
+
+    // As the assembler has them; checked against objdump for whole programs, too.
+    void exits()
+    {
+        using Exits = std::vector<uint32_t>;
+        const auto exits = [](std::vector<uint8_t> code) { return probe::codeExits(0x1000, code); };
+        QCOMPARE(exits({0x00, 0xBF, 0x01, 0x3B}), Exits{0x1004});                           // nop; subs
+        QCOMPARE(exits({0x00, 0xBF, 0x01, 0x3B, 0xFC, 0xD1}), Exits{0x1006});               // and bne to the nop: a loop
+        QCOMPARE(exits({0xFE, 0xD0}), (Exits{0x1002}));                                     // beq to itself
+        QCOMPARE(exits({0x01, 0xD0}), (Exits{0x1006, 0x1002}));                             // beq
+        QCOMPARE(exits({0xFD, 0xE7}), (Exits{0xFFE, 0x1002}));                              // b
+        QCOMPARE(exits({0x0B, 0xB1}), (Exits{0x1006, 0x1002}));                             // cbz
+        QCOMPARE(exits({0x00, 0xF0, 0xDE, 0xF8}), (Exits{0x11C0, 0x1004}));                 // bl
+        QCOMPARE(exits({0xFF, 0xF7, 0xFE, 0xFF}), Exits{0x1004});                           // bl to itself
+        QCOMPARE(exits({0x00, 0xF0, 0xDE, 0x80}), (Exits{0x11C0, 0x1004}));                 // beq.w
+        QCOMPARE(exits({0xBF, 0xF3, 0x4F, 0x8F}), Exits{0x1004});                           // dsb
+        QCOMPARE(exits({0xDF, 0xF8, 0x04, 0x30}), Exits{0x1004});                           // ldr.w r3
+        for (const auto &code : std::vector<std::vector<uint8_t>>{{0x70, 0x47}, {0x10, 0xBD}, {0x98, 0x47}, {0x87, 0x46}, {0x00, 0xDF}, {0x00, 0xBE}, // bx, pop, blx, mov, svc, bkpt
+                                                                  {0xDF, 0xF8, 0x04, 0xF0}, {0xBD, 0xE8, 0x10, 0x80}, {0xDF, 0xE8, 0x03, 0xF0}, // ldr.w, pop.w, tbb
+                                                                  {0x00}, {0x00, 0xF0}}) // cut off
+            QVERIFY(!exits(code));
     }
 };
 

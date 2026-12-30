@@ -399,6 +399,10 @@ Front ends that can use a remote target, such as Seer, should work but were not 
   `break file.c:42 thread 5`. They come from the program that is open in the window. Registers of a waiting task cannot be changed, and
   only the running one can `step`. In another one, use `finish`, or a breakpoint for that thread.
 - Only one core.
+- **A line that loops for long** does not take long to `step` or `next` out of: after some instructions the core runs until it leaves the
+  line, with temporary breakpoints wherever that can be. Interrupts and other tasks run meanwhile, so `while (!flag);` ends too. This goes for
+  **Step over** in the window as well. If the loop is in a function that the compiler has inlined, GDB still takes each instruction
+  by itself when you step over the call. Step into it, or use a breakpoint after it.
 - After `monitor reset`, GDB still shows old registers until `maintenance flush register-cache` or the next step.
 - Any fault halts the core while GDB is connected directly to a probe.
 - While GDB is connected, the window's Continue, Step and Reset are disabled, because GDB

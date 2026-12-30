@@ -2219,6 +2219,11 @@ bool MainWindow::attachDebugger(bool thenContinue)
     serveGdb(false); // two of them would get in each other's way
     try {
         m_ownGdb = std::make_unique<probe::GdbServer>(m_sampler, 0);
+        if (const auto current = m_rtos ? m_rtos->current() : std::nullopt) { // so that it steps in the same task
+            auto target = std::make_shared<probe::GdbServer::Target>();
+            target->currentTask = current->address;
+            m_ownGdb->setTarget(std::move(target));
+        }
     } catch (const std::exception &e) {
         statusBar()->showMessage(QString::fromLocal8Bit(e.what()), 8000);
         return false;
