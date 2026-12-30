@@ -689,27 +689,6 @@ void LiveSampler::sampleUntilError(Connection &connection, TimeLine &time)
     }
 }
 
-namespace {
-
-// The aligned words that hold `vars`, in address order, and where to find each variable.
-struct Words {
-    std::vector<uint32_t> addresses;
-    std::vector<size_t> index;
-
-    explicit Words(const std::vector<Variable> &vars)
-    {
-        for (const auto &v : vars)
-            addresses.push_back(v.address & ~3u);
-        std::sort(addresses.begin(), addresses.end());
-        addresses.erase(std::unique(addresses.begin(), addresses.end()), addresses.end());
-        for (const auto &v : vars)
-            index.push_back(size_t(std::lower_bound(addresses.begin(), addresses.end(), v.address & ~3u) -
-                                   addresses.begin()));
-    }
-};
-
-} // namespace
-
 void LiveSampler::finishErrands(Memory &mem)
 {
     m_watcher.finish(mem);
@@ -727,8 +706,8 @@ void LiveSampler::clearErrands()
 // Returns true if it ended because the cycle counter stood still.
 bool LiveSampler::sampleFast(Memory &mem, const VariableList &vars, TimeLine &time, bool prompt)
 {
-    const Words words(*vars);
-    std::vector<uint32_t> addresses = words.addresses;
+    const WordPlan words(*vars);
+    std::vector<uint32_t> addresses = words.addresses();
     const size_t base = time.hz > 0 ? 1 : 0;
     if (base)
         addresses.insert(addresses.begin(), CYCCNT);
@@ -763,7 +742,7 @@ bool LiveSampler::sampleFast(Memory &mem, const VariableList &vars, TimeLine &ti
                 time.now = lastArrival + (arrival - lastArrival) * double(s + 1) / double(samples);
             rows.push_back(time.now);
             for (size_t v = 0; v < vars->size(); v++)
-                rows.push_back(decodeWord((*vars)[v], sample[base + words.index[v]]));
+                rows.push_back(words.value(v, sample + base));
         }
         lastArrival = arrival;
 
@@ -783,16 +762,16 @@ void LiveSampler::sampleWithStream(Memory &mem, RunControl &core, const Variable
                                    const std::shared_ptr<const StreamSource> &source, StreamReader *reader,
                                    Events *events, TimeLine &time)
 {
-    const Words words(*vars);
+    const WordPlan words(*vars);
     const size_t base = time.hz > 0 ? 1 : 0;
     std::vector<Memory::Op> pollOps;
     if (base)
         pollOps.push_back({CYCCNT});
-    for (size_t i = 0; i < words.addresses.size(); i++) {
-        if (i > 0 && words.addresses[i] == words.addresses[i - 1] + 4)
+    for (size_t i = 0; i < words.addresses().size(); i++) {
+        if (i > 0 && words.addresses()[i] == words.addresses()[i - 1] + 4)
             pollOps.back().words++;
         else
-            pollOps.push_back({words.addresses[i]});
+            pollOps.push_back({words.addresses()[i]});
     }
 
     VariableList channels;
@@ -858,7 +837,7 @@ void LiveSampler::sampleWithStream(Memory &mem, RunControl &core, const Variable
         const size_t piece = polls ? std::max<size_t>(4, (bytes / polls + 4) & ~size_t(3)) : 1024;
         // Errands go in between too, a few words at a time, for the same reason.
         constexpr size_t kEvery = 4;
-        const size_t errand = polls ? std::max(2 * (base + words.addresses.size()), piece / 4) : 64;
+        const size_t errand = polls ? std::max(2 * (base + words.addresses().size()), piece / 4) : 64;
         const size_t helpings = std::max<size_t>(1, polls / kEvery);
         const std::vector<uint32_t> watched = m_errands.next(2 * errand * helpings);
         const size_t helping = (watched.size() + helpings - 1) / helpings;
@@ -950,8 +929,8 @@ void LiveSampler::sampleWithStream(Memory &mem, RunControl &core, const Variable
                 }
                 rows.push_back(base ? time.at(p[0]) : began + (ended - began) * double(i + 1) / double(polls));
                 for (size_t v = 0; v < vars->size(); v++)
-                    rows.push_back(decodeWord((*vars)[v], p[base + words.index[v]]));
-                p += base + words.addresses.size();
+                    rows.push_back(words.value(v, p + base));
+                p += base + words.addresses().size();
             }
             if (pieces[i].bytes) {
                 const auto *b = reinterpret_cast<const uint8_t *>(p) + pieces[i].skip;

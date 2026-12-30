@@ -119,6 +119,7 @@ int main(int argc, char **argv)
         w.setEndpoint(Kind::JLink);
         w.findChild<ProbeBox *>("probe")->choose("12345678", "J-Link – 12345678");
         w.plot()->setSpan(0.5);
+        w.setPlotRate(100);
         w.spectrum()->setPoints(4096);
         w.setStopAtMain(true);
         PathMap::save({{"/src", a + "/sources", elf}, {"/other", "/elsewhere", "another.elf"}});
@@ -307,6 +308,7 @@ int main(int argc, char **argv)
         CHECK(w.watch()->model()->rowCount() == 2);
         auto *box = w.findChild<ProbeBox *>("probe");
         CHECK(box->isVisible() && box->id() == "12345678");
+        CHECK(w.plotRate() == 100);
         CHECK(w.plot()->span() == 0.5 && w.spectrum()->points() == 4096);
         CHECK(QTest::qWaitFor([&] { return registers(w) == "PORTA"; }, 5000));
         const auto rules = PathMap::load();

@@ -79,6 +79,9 @@ Right-click the plot, or use *View*:
 - **Trigger on it…** freezes the plot when that variable crosses a level, with that moment in the middle. It does so once, and again when you
   unfreeze the plot (F6), or each time. Moving the plot by hand holds it. It only sees what is sampled, so it can miss something short.
   The core is not halted: for that there are breakpoints.
+- **Samples kept in the plot** sets how many per second: all, or from 10,000 down to 1. There is room for a million of each variable, so with
+  1,000 per second the plot goes back 17 minutes, and with 100 almost 3 hours. As many are read as before, and everything but the plot
+  gets them all. Whatever is shorter than the time between two that are kept may not be seen, by the trigger and the spectrum either.
 - **Reset the plot's data** forgets all samples so far, while sampling goes on.
 
 ### Expressions
@@ -145,8 +148,9 @@ The core does not stop for this, and it costs next to no sampling speed.
 - **Watch list:** right-click a variable, or a name in the source, and choose Watch. The list
   is kept for each ELF. Delete takes an entry off.
 - **Hexadecimal** in the same menu applies to everything inside a struct or array too.
-- 64-bit numbers and `double` are shown but cannot be plotted. They take two reads, so on a
-  running core the halves may not belong together.
+- 64-bit integers and `double` can be plotted too, but take two or three reads. The plot puts the right halves of an integer together, as
+  long as it does not jump by more than 2³² in between, and a `double` is right to about a millionth. Above 2⁵³ integers are rounded. In the
+  tree and the watch list, the halves of a value that is just changing may not belong together.
 - Strings show their first 64 characters. A pointer is only followed into memory that the
   program itself occupies, because reading a peripheral can have side effects.
 - Rust enums show the active case, such as `Some(7)`, and a dash in the others. Zig works too,
@@ -286,8 +290,7 @@ held (Ctrl+Shift+E): `time_s`, then one column per plotted variable. Integers an
 read back exactly. A stream goes to a second file ending in `-stream`, because its samples
 have their own times. A cell is empty where a variable was not being sampled yet.
 
-Not supported yet: following pointers to structs, plotting 64-bit values, choosing a sample rate or between
-several probes.
+Not supported yet: following pointers to structs.
 
 ## Tests
 

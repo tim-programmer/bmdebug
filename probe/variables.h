@@ -9,26 +9,49 @@
 
 namespace probe {
 
-// F64 is only for what the host works out: nothing in the target is read like that.
-enum class Type : uint8_t { U8, I8, U16, I16, U32, I32, F32, F64 };
+// Snapshots have these numbers in them.
+enum class Type : uint8_t { U8, I8, U16, I16, U32, I32, F32, F64, U64, I64 };
 
 const char *typeName(Type t);
 uint32_t typeSize(Type t);
 
-// Something a single aligned 32-bit read can fetch.
+// Something that one aligned 32-bit read can fetch, or a few for those of 64 bits.
 struct Variable {
     std::string name; // full path, such as "motor.gains.kp" or "points[3].x"
     uint32_t address = 0;
     Type type = Type::U32;
     uint8_t bitOffset = 0, bitSize = 0; // bitSize 0: not a bit-field
+    bool computed() const { return type == Type::F64 && address == 0; } // by the host, such as an expression
     bool operator==(const Variable &) const = default;
 };
 
-// Converts the aligned 32-bit word that contains `v` to its value.
+// Converts the aligned 32-bit word that contains `v` to its value. Not for 64 bits.
 double decodeWord(const Variable &v, uint32_t word);
 
+// Which words to read for some variables, and how to get their values from those.
+//
+// The target may write a value of 64 bits while its halves are being read. The high half of a
+// double is right to about a millionth by itself, so any low half will do. Integers have theirs
+// read twice, before and after the low one. If it moved by one, the low half tells which of them
+// it goes with. If it moved by more, the result is somewhere near the old or the new value.
+class WordPlan {
+public:
+    explicit WordPlan(const std::vector<Variable> &variables);
+    const std::vector<uint32_t> &addresses() const { return m_addresses; } // aligned, to be read in this order
+    double value(size_t variable, const uint32_t *words) const;
+
+private:
+    struct Place {
+        Variable variable;
+        size_t word = 0;
+        size_t before = 0; // the high half of an integer of 64 bits, read ahead of the rest
+    };
+    std::vector<uint32_t> m_addresses;
+    std::vector<Place> m_places;
+};
+
 struct TypeInfo {
-    // Wide: a 64-bit number, which can be shown but not plotted.
+    // Wide: a 64-bit number.
     enum class Kind : uint8_t { Scalar, Struct, Array, Unsupported, Wide };
     enum class Encoding : uint8_t { Unsigned, Signed, Float, Bool, Char, Unicode, Pointer };
     enum class Text : uint8_t { No, Terminated, Counted }; // Counted: only with a length next to it
@@ -97,7 +120,7 @@ struct Program {
 
     uint32_t childCount(const Node &node) const;
     Node child(const Node &node, uint32_t index) const;
-    // Empty for structs and arrays, and for anything one 32-bit read cannot fetch.
+    // Empty for structs and arrays, and for what a Variable cannot be.
     std::optional<Variable> scalar(const Node &node) const;
     // Looks up a path as found in Node::path and Variable::name.
     std::optional<Node> node(std::string_view path) const;

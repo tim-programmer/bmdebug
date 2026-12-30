@@ -133,6 +133,7 @@ QJsonObject MainWindow::projectOf(const QDir &folder, const QStringList &program
     o["plotted"] = QJsonArray::fromStringList(plottedNames());
     o["expressions"] = QJsonArray::fromStringList(m_expressionTexts);
     o["timeSpan"] = m_plot->span();
+    o["samplesKept"] = plotRate();
     o["stream"] = QJsonObject{{"name", m_stream->currentIndex() > 0 ? m_stream->currentText() : QString()}, {"format", m_streamFormat->text()}};
     o["spectrum"] = QJsonObject{{"points", m_spectrum->points()}, {"decibels", m_spectrum->decibels()}};
     o["terminal"] = QJsonObject{{"times", m_terminal->times()->isChecked()}, {"ending", m_terminal->ending()}};
@@ -342,6 +343,7 @@ bool MainWindow::openProject(const QString &path)
     m_spectrum->setDecibels(spectrum["decibels"].toBool(true));
     m_terminal->times()->setChecked(terminal["times"].toBool());
     m_terminal->setEnding(terminal["ending"].toInt());
+    setPlotRate(o["samplesKept"].toDouble());
     if (const double span = o["timeSpan"].toDouble(); span > 0)
         m_plot->setSpan(span);
     if (const QByteArray geometry = QByteArray::fromBase64(window["geometry"].toString().toLatin1()); !geometry.isEmpty())

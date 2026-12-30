@@ -252,7 +252,8 @@ int main(int argc, char **argv)
     CHECK(before.size() == 8);
     w.stop();
     CHECK(!w.setPlotted("g_counter / nothing", true, &error) && error.contains("nothing"));
-    CHECK(!w.setPlotted("g_motor", true) && !w.setPlotted("g_motor.wide * 2", true));
+    CHECK(!w.setPlotted("g_motor", true) && !w.setPlotted("g_motor * 2", true));
+    CHECK(w.setPlotted("g_motor.wide * 2", true) && w.setPlotted("g_motor.wide * 2", false));
     std::printf("%d failure(s)\n", failures);
     return failures != 0;
 }

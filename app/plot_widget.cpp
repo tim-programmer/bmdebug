@@ -15,7 +15,7 @@ using namespace axes;
 
 namespace {
 
-constexpr double kMinSpan = 0.0001, kMaxSpan = 60;
+constexpr double kMinSpan = 0.0001, kMaxSpan = 3600;
 
 QString valueLabel(double v, probe::Type type)
 {
@@ -819,7 +819,7 @@ void PlotWidget::contextMenuEvent(QContextMenuEvent *e)
         const QString name = QString::fromStdString(lanes[index].variable().name).replace(QLatin1Char('&'), QStringLiteral("&&"));
         remove = menu.addAction(tr("Stop plotting %1").arg(name));
         trigger = menu.addAction(tr("Trigger on it…"));
-        change = lanes[index].variable().type == probe::Type::F64 ? menu.addAction(tr("Change the expression…")) : nullptr;
+        change = lanes[index].variable().computed() ? menu.addAction(tr("Change the expression…")) : nullptr;
         menu.addSeparator();
     }
     if (recorded()) {

@@ -159,6 +159,9 @@ public:
     SpectrumWidget *spectrum() const { return m_spectrum; }
     const History &taskHistory() const { return m_taskHistory; }
     double sampleRate() const { return m_rate; }
+    // How many samples per second the plot keeps, or 0 for all. Everything else gets all of them.
+    void setPlotRate(double perSecond);
+    double plotRate() const { return m_thinner.rate(); }
 
 protected:
     void closeEvent(QCloseEvent *event) override;
@@ -494,6 +497,8 @@ private:
     QStringList m_loggedWarnings;
     QTimer m_timer;
     QElapsedTimer m_rateTimer;
-    uint64_t m_rateFrom = 0;
+    uint64_t m_polled = 0, m_rateFrom = 0; // samples
+    Thinner m_thinner;
+    QActionGroup *m_plotRates;
     double m_rate = 0;
 };

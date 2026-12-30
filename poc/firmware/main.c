@@ -8,6 +8,7 @@
  * sin(2*pi * (g_counter % SINE_TICKS) / SINE_TICKS). The host can therefore
  * check one variable against the other as well as against the cycle counter.
  */
+#include <stdlib.h>
 #include <math.h>
 #include <stdint.h>
 
@@ -55,7 +56,9 @@ typedef struct {
     signed offset : 4;            /* (g_counter & 15) - 8 */
     union { uint32_t word; uint8_t byte[4]; } raw; /* ~g_counter */
     struct { int32_t negative; }; /* -g_counter, in an anonymous struct */
-    uint64_t wide;                /* cannot be read in one go */
+    uint64_t wide;                /* g_counter << 28, so the high half changes all the time */
+    int64_t around;               /* up and down through 0, in steps of 1 << 29 */
+    double real;                  /* g_counter * 1.1 */
 } motor_t;
 
 volatile motor_t g_motor = {.gains = {1.5f, 0.25f}};
@@ -148,7 +151,9 @@ void SysTick_Handler(void)
     g_motor.offset = (int)(n & 15u) - 8;
     g_motor.raw.word = ~n;
     g_motor.negative = -(int32_t)n;
-    g_motor.wide = n;
+    g_motor.wide = (uint64_t)n << 28;
+    g_motor.around = ((int64_t)abs((int)(n % 256u) - 128) - 64) * (1 << 29);
+    g_motor.real = n * 1.1;
     for (int i = 0; i < 4; i++) {
         g_points[i].x = (int16_t)i;
         g_points[i].y = (int16_t)((int)(n % 100u) + i);

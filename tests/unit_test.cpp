@@ -226,6 +226,60 @@ private slots:
         QCOMPARE(decodeWord({"", 0x100, Type::U32, 0, 32}, 0xFFFFFFFF), 4294967295.0);
     }
 
+    void thinner()
+    {
+        std::vector<double> all{};
+        for (int i = 0; i < 100'000; i++) {
+            all.push_back(i * 0.0001 + 1e-6);
+            all.push_back(i);
+            if (i >= 50'000 && i < 50'020) // a gap, and an odd number that is there for long
+                all.back() = std::numeric_limits<double>::quiet_NaN();
+        }
+        auto rows = all;
+        Thinner(0).thin(rows, 2);
+        QCOMPARE(rows.size(), all.size());
+        Thinner t(100);
+        std::vector<double> kept;
+        for (size_t at = 0; at < all.size(); at += 2 * 777) { // as it comes, in pieces
+            std::vector<double> part(all.begin() + ptrdiff_t(at), all.begin() + ptrdiff_t(std::min(all.size(), at + 2 * 777)));
+            t.thin(part, 2);
+            kept.insert(kept.end(), part.begin(), part.end());
+        }
+        QCOMPARE(kept.size() / 2, 1001u);
+        size_t gaps = 0;
+        for (size_t i = 2; i < kept.size(); i += 2) {
+            gaps += std::isnan(kept[i + 1]);
+            QVERIFY(kept[i] > kept[i - 2] && kept[i] - kept[i - 2] < 0.0121);
+            QVERIFY(std::isnan(kept[i + 1]) || std::abs(kept[i] - kept[i + 1] * 0.0001) < 2e-6); // each with its own time
+        }
+        QCOMPARE(gaps, 1u);
+    }
+
+    void wideWords()
+    {
+        // In between is another one, and one of 32 bits that is the first half of the first.
+        const std::vector<Variable> vars{{"u", 0x108, Type::U64}, {"i", 0x100, Type::I64}, {"b", 0x105, Type::U8}, {"d", 0x110, Type::F64}, {"w", 0x108, Type::U32}};
+        const probe::WordPlan plan(vars);
+        QCOMPARE(plan.addresses(), (std::vector<uint32_t>{0x104, 0x10C, 0x100, 0x104, 0x108, 0x10C, 0x110, 0x114}));
+        const auto d = std::bit_cast<uint64_t>(-0.1);
+        const auto read = [&](size_t v, uint64_t before, uint64_t after, bool lowAfter) {
+            const uint32_t low = uint32_t(lowAfter ? after : before), h0 = uint32_t(before >> 32), h1 = uint32_t(after >> 32);
+            const uint32_t words[] = {h0, h0, low, h1, low, h1, uint32_t(d), uint32_t(d >> 32)};
+            return plan.value(v, words);
+        };
+        QCOMPARE(read(3, 0, 0, true), -0.1);
+        QCOMPARE(read(2, 0x3412ull << 32, 0x3412ull << 32, true), 0x34);
+        QCOMPARE(read(4, 0x1234567800000007, 0x1234567800000007, true), 7.0);
+        QCOMPARE(read(0, ~0ull, ~0ull, true), 18446744073709551616.0);
+        // Counting up and down across a change of the high half, whenever the low one was read.
+        for (const bool late : {false, true})
+            for (const auto &[a, b] : std::vector<std::pair<int64_t, int64_t>>{{0xFFFFFFF0, 0x100000010}, {0x500000010, 0x4FFFFFFF0}, {-3, 5}, {5, -3}, {-0x100000001LL, -0xFFFFFFF0LL}, {7, 7}}) {
+                QCOMPARE(read(1, uint64_t(a), uint64_t(b), late), double(late ? b : a));
+                if (a > 0 && b > 0)
+                    QCOMPARE(read(0, uint64_t(a), uint64_t(b), late), double(late ? b : a));
+            }
+    }
+
     void paths()
     {
         using probe::TypeInfo;
@@ -234,8 +288,14 @@ private slots:
                    {TypeInfo::Kind::Struct, "pt", 6, Type::U32, {{"x", 0, 0, 0, 0}, {"xy", 4, 0, 0, 0}}},
                    {TypeInfo::Kind::Array, "pt[4]", 24, Type::U32, {}, 1, 4},
                    {TypeInfo::Kind::Unsupported, "double", 8, Type::U32, {}},
-                   {TypeInfo::Kind::Scalar, "uint32_t", 4, Type::U32, {}}};
-        p.variables = {{"a", "a", 0x100, 2}, {"ab", "ab", 0x200, 0}, {"d", "d", 0x300, 3}, {"odd", "odd", 0x402, 4}};
+                   {TypeInfo::Kind::Scalar, "uint32_t", 4, Type::U32, {}},
+                   {TypeInfo::Kind::Wide, "double", 8, Type::U32, {}, -1, 0, TypeInfo::Encoding::Float},
+                   {TypeInfo::Kind::Wide, "int64_t", 8, Type::U32, {}, -1, 0, TypeInfo::Encoding::Signed},
+                   {TypeInfo::Kind::Wide, "uint64_t", 8, Type::U32, {}}};
+        p.variables = {{"a", "a", 0x100, 2}, {"ab", "ab", 0x200, 0}, {"d", "d", 0x300, 3}, {"odd", "odd", 0x402, 4},
+                       {"r", "r", 0x404, 5}, {"s", "s", 0x408, 6}, {"u", "u", 0x410, 7}, {"half", "half", 0x41A, 7}};
+        QVERIFY(p.find("r")->type == Type::F64 && p.find("s")->type == Type::I64 && p.find("u")->type == Type::U64);
+        QVERIFY(!p.find("r")->computed() && !p.find("half"));
         QCOMPARE(p.find("a[3].xy")->address, 0x100u + 18 + 4);
         QCOMPARE(p.find("a[3].xy")->name, std::string("a[3].xy"));
         QCOMPARE(p.find("ab")->address, 0x200u);

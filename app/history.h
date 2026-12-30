@@ -37,6 +37,20 @@ private:
     std::vector<std::vector<double>> m_values;
 };
 
+// Keeps about so many rows per second, evenly spaced, and with their exact times.
+class Thinner {
+public:
+    explicit Thinner(double perSecond = 0) : m_rate(perSecond) { }
+    double rate() const { return m_rate; } // 0: all of them
+    // Removes rows of `width` values, the first of which is the time. A gap stays one.
+    void thin(std::vector<double> &rows, size_t width);
+
+private:
+    double m_rate;
+    double m_last = -1; // which step of time the last one was in
+    bool m_gap = false;
+};
+
 // One plotted line. Polled variables and stream channels live in separate histories,
 // because they are sampled at different times.
 struct Lane {

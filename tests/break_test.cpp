@@ -308,7 +308,7 @@ int main(int argc, char **argv)
     add("Fault_Handler", Kind::Code);
     WAIT(tree->topLevelItemCount() == 5);
     CHECK(gdb.state() == State::Running || gdb.state() == State::Halted);
-    w.debugger()->addBreakpoint("main.c:138", Kind::Code, "at {n}, a local");
+    w.debugger()->addBreakpoint("main.c:141", Kind::Code, "at {n}, a local");
     WAIT(tree->topLevelItemCount() == 6 && gdb.breakpoints().back().log == "at {n}, a local");
 
     // Remembered, whatever their kind.

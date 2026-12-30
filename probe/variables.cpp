@@ -16,13 +16,13 @@ namespace probe {
 
 const char *typeName(Type t)
 {
-    static const char *const names[] = {"u8", "i8", "u16", "i16", "u32", "i32", "float", "double"};
+    static const char *const names[] = {"u8", "i8", "u16", "i16", "u32", "i32", "float", "double", "u64", "i64"};
     return names[size_t(t)];
 }
 
 uint32_t typeSize(Type t)
 {
-    return t <= Type::I8 ? 1 : t <= Type::I16 ? 2 : t == Type::F64 ? 8 : 4;
+    return t <= Type::I8 ? 1 : t <= Type::I16 ? 2 : t >= Type::F64 ? 8 : 4;
 }
 
 double decodeWord(const Variable &v, uint32_t word)
@@ -42,9 +42,54 @@ double decodeWord(const Variable &v, uint32_t word)
     case Type::U32: return word;
     case Type::I32: return int32_t(word);
     case Type::F32: return double(std::bit_cast<float>(word));
-    case Type::F64: break;
+    case Type::F64:
+    case Type::U64:
+    case Type::I64: break;
     }
     return 0;
+}
+
+WordPlan::WordPlan(const std::vector<Variable> &variables)
+{
+    const auto twice = [](const Variable &v) { return v.type == Type::U64 || v.type == Type::I64; };
+    const auto tidy = [](std::vector<uint32_t> &all) {
+        std::sort(all.begin(), all.end());
+        all.erase(std::unique(all.begin(), all.end()), all.end());
+    };
+    const auto find = [](const std::vector<uint32_t> &all, uint32_t address) {
+        return size_t(std::lower_bound(all.begin(), all.end(), address) - all.begin());
+    };
+    std::vector<uint32_t> before, words;
+    for (const auto &v : variables) {
+        words.push_back(v.address & ~3u);
+        if (typeSize(v.type) == 8)
+            words.push_back((v.address & ~3u) + 4);
+        if (twice(v))
+            before.push_back((v.address & ~3u) + 4);
+    }
+    tidy(before);
+    tidy(words);
+    for (const auto &v : variables)
+        m_places.push_back({v, before.size() + find(words, v.address & ~3u), twice(v) ? find(before, (v.address & ~3u) + 4) : 0});
+    m_addresses = std::move(before);
+    m_addresses.insert(m_addresses.end(), words.begin(), words.end());
+}
+
+double WordPlan::value(size_t variable, const uint32_t *words) const
+{
+    const auto &[v, word, before] = m_places[variable];
+    if (typeSize(v.type) < 8)
+        return decodeWord(v, words[word]);
+    const uint32_t low = words[word];
+    uint32_t high = words[word + 1]; // the next address, so it is the next word as well
+    if (v.type != Type::F64) {
+        const uint32_t old = words[before];
+        const bool upper = low >> 31;
+        if ((high == old + 1 && upper) || (high == old - 1 && !upper)) // the low half is from before that
+            high = old;
+    }
+    const uint64_t all = uint64_t(high) << 32 | low;
+    return v.type == Type::F64 ? std::bit_cast<double>(all) : v.type == Type::I64 ? double(int64_t(all)) : double(all);
 }
 
 uint32_t Program::childCount(const Node &node) const
@@ -83,6 +128,10 @@ int TypeInfo::variant(uint64_t tag) const
 std::optional<Variable> Program::scalar(const Node &node) const
 {
     const TypeInfo &t = types[size_t(node.type)];
+    if (t.kind == TypeInfo::Kind::Wide && !node.bitSize && (node.address & 3) == 0) {
+        const bool isSigned = t.encoding == TypeInfo::Encoding::Signed;
+        return Variable{node.path, node.address, t.encoding == TypeInfo::Encoding::Float ? Type::F64 : isSigned ? Type::I64 : Type::U64};
+    }
     if (t.kind != TypeInfo::Kind::Scalar)
         return std::nullopt;
     const uint32_t bits = node.bitSize ? node.bitOffset + node.bitSize : 8 * typeSize(t.scalar);

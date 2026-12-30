@@ -64,7 +64,7 @@ bool readTable(QDataStream &s, Recording::Table &t, size_t most)
         quint8 type = 0;
         probe::Variable v;
         s >> name >> address >> type >> v.bitOffset >> v.bitSize;
-        if (s.status() != QDataStream::Ok || type > quint8(probe::Type::F64) || v.bitOffset + v.bitSize > 32)
+        if (s.status() != QDataStream::Ok || type > quint8(probe::Type::I64) || v.bitOffset + v.bitSize > 32)
             return false;
         v.name = name.toStdString();
         v.address = address;

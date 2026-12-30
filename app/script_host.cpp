@@ -320,7 +320,7 @@ QJsonValue ScriptHost::carryOut(const QString &what, const QJsonObject &r)
     }
     if (what == "watchpoint") {
         const auto v = elf().scalar(node(text(r, "name")));
-        if (!v)
+        if (!v || typeSize(v->type) > 4)
             fail(QStringLiteral("this only works for a number of at most 32 bits"));
         const QString access = r["access"].toString("write");
         const auto a = access == "write" ? RunControl::Access::Write : access == "read" ? RunControl::Access::Read : RunControl::Access::Any;
@@ -716,8 +716,9 @@ QJsonValue ScriptHost::waitUntil(const QJsonObject &r)
     const double seconds = r["timeout"].toDouble(5);
     const Expression e(condition.toStdString(), [&](const std::string &name) { return elf().find(name); });
     std::vector<Memory::Op> ops;
-    for (const auto &v : e.inputs())
-        ops.push_back({v.address & ~3u});
+    const WordPlan plan(e.inputs());
+    for (const uint32_t a : plan.addresses())
+        ops.push_back({a});
     const auto end = Clock::now() + std::chrono::duration<double>(seconds);
     for (;;) {
         std::vector<double> values;
@@ -725,8 +726,8 @@ QJsonValue ScriptHost::waitUntil(const QJsonObject &r)
         call([&](Memory &m, RunControl &c) {
             core = c.state(); // first, as it may halt in between
             const auto words = m.batch(ops);
-            for (size_t i = 0; i < words.size(); i++)
-                values.push_back(decodeWord(e.inputs()[i], words[i]));
+            for (size_t i = 0; i < e.inputs().size(); i++)
+                values.push_back(plan.value(i, words.data()));
         });
         const double v = e.evaluate(values);
         if (v != 0 && !std::isnan(v))

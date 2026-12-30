@@ -57,7 +57,10 @@ static void checkMembers(MainWindow &w, const std::vector<std::pair<QString, std
             const auto n = int64_t(h.value(0, i));
             bool ok = false;
             for (int lag = -2; lag <= 2; lag++)
-                ok |= std::abs(members[v].second(n + lag) - h.value(v + 1, i)) < 1e-5;
+                {
+                const double expected = members[v].second(n + lag);
+                ok |= std::abs(expected - h.value(v + 1, i)) < std::max(1e-5, 1e-6 * std::abs(expected)); // see WordPlan
+            }
             wrong += !ok;
         }
         std::printf("%s  %s: %llu of %llu wrong\n", wrong ? "FAIL" : "ok  ", qPrintable(members[v].first),
@@ -129,7 +132,10 @@ int main(int argc, char **argv)
                      {"g_points[3].x", [](int64_t) { return 3.0; }},
                      {"g_points[3].y", [](int64_t n) { return double(n % 100 + 3); }},
                      {"g_grid[1][2]", [](int64_t) { return 12.0; }}});
-    CHECK(!w.setPlotted("g_motor.wide", true));
+    // Of 64 bits, so the halves are read one after the other. A mix of two values would be far off.
+    checkMembers(w, {{"g_motor.wide", [](int64_t n) { return std::ldexp(double(n), 28); }},
+                     {"g_motor.around", [](int64_t n) { return std::ldexp(double(std::abs(n % 256 - 128) - 64), 29); }},
+                     {"g_motor.real", [](int64_t n) { return double(n) * 1.1; }}});
     CHECK(!w.setPlotted("g_motor", true));
 
     // Spectrum. The board's tick is 10 kHz by its own clock, so scale by what that measures.
@@ -360,6 +366,19 @@ int main(int argc, char **argv)
     QTest::qWait(500);
     CHECK(h.end() > idle);
     CHECK(h.time(h.end() - 1) - h.time(idle - 1) > 0.6); // the gap shows up in the time line
+
+    // Fewer of them in the plot, though as many are read.
+    w.setPlotRate(100);
+    QTest::qWait(200);
+    const uint64_t few = h.end();
+    const double from = h.time(few - 1);
+    QTest::qWait(2000);
+    const double kept = double(h.end() - few) / (h.time(h.end() - 1) - from);
+    std::printf("      %.0f samples/s read, %.1f kept\n", w.sampleRate(), kept);
+    CHECK(kept > 95 && kept < 101 && w.sampleRate() > 5000);
+    CHECK(statusText(w).contains(", 100 kept"));
+    w.setPlotRate(0);
+    QTest::qWait(500);
 
     QElapsedTimer paint;
     w.setPlotted("g_sine", true);

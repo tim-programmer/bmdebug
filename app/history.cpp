@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <cmath>
 #include <limits>
 #include <stdexcept>
 
@@ -57,4 +58,23 @@ uint64_t History::find(double t) const
             hi = mid;
     }
     return lo;
+}
+
+void Thinner::thin(std::vector<double> &rows, size_t width)
+{
+    if (m_rate <= 0 || width < 2)
+        return;
+    size_t kept = 0;
+    for (size_t i = 0; i + width <= rows.size(); i += width) {
+        const bool gap = std::all_of(rows.begin() + ptrdiff_t(i) + 1, rows.begin() + ptrdiff_t(i + width), [](double v) { return std::isnan(v); });
+        const double step = std::floor(rows[i] * m_rate);
+        if (gap ? m_gap : step == m_last)
+            continue;
+        if (!gap)
+            m_last = step;
+        m_gap = gap;
+        std::copy_n(rows.begin() + ptrdiff_t(i), width, rows.begin() + ptrdiff_t(kept));
+        kept += width;
+    }
+    rows.resize(kept);
 }

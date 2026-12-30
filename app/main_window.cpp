@@ -64,6 +64,8 @@ using State = probe::LiveSampler::State;
 
 static QString spanText(double s)
 {
+    if (s >= 60)
+        return QStringLiteral("%1 min").arg(s / 60, 0, 'g', 3);
     return s < 1 ? QStringLiteral("%1 ms").arg(s * 1000, 0, 'g', 3) : QStringLiteral("%1 s").arg(s, 0, 'g', 3);
 }
 
@@ -512,6 +514,19 @@ MainWindow::MainWindow()
     });
     for (auto *a : {m_markers, m_statistics, m_noTrigger, m_clearPlot}) // for its context menu
         m_plot->addAction(a);
+    auto *rates = new QMenu(tr("Samples kept in the plot"), this);
+    rates->setToolTipsVisible(true);
+    m_plotRates = new QActionGroup(this);
+    for (const int n : {0, 10'000, 1000, 100, 10, 1}) {
+        auto *a = rates->addAction(n ? tr("%L1 per second").arg(n) : tr("All of them"));
+        a->setToolTip(tr("The plot has room for about a million samples of each variable. With fewer of them, it goes back further"));
+        a->setCheckable(true);
+        a->setData(double(n));
+        m_plotRates->addAction(a);
+    }
+    connect(m_plotRates, &QActionGroup::triggered, this, [this](const QAction *a) { setPlotRate(a->data().toDouble()); });
+    setPlotRate(QSettings().value(QStringLiteral("plotRate")).toDouble());
+    m_plot->insertAction(m_clearPlot, rates->menuAction());
     auto *spectrum = spectrumDock->toggleViewAction();
     spectrum->setIcon(QIcon::fromTheme(QStringLiteral("view-object-histogram-linear"), QIcon::fromTheme(QStringLiteral("office-chart-line"), drawnIcon(Drawn::Spectrum))));
     spectrum->setShortcut(Qt::Key_F7);
@@ -587,7 +602,7 @@ MainWindow::MainWindow()
 
     bar->addWidget(new QLabel(tr(" Show ")));
     m_span = new QComboBox;
-    for (double s : {0.01, 0.05, 0.1, 0.5, 1.0, 5.0, 10.0, 30.0})
+    for (double s : {0.01, 0.05, 0.1, 0.5, 1.0, 5.0, 10.0, 30.0, 60.0, 300.0, 1800.0})
         m_span->addItem(spanText(s), s);
     m_span->setCurrentIndex(m_span->findData(m_plot->span()));
     m_span->setPlaceholderText(QStringLiteral("0.0000 ms")); // room for zoomed values
@@ -852,7 +867,7 @@ void MainWindow::setUpMenus(QAction *openAction, QMenu *programMenu)
     auto *view = menuBar()->addMenu(tr("&View"));
     view->setToolTipsVisible(true);
     view->addAction(m_pause);
-    view->addActions({m_markers, m_statistics, m_noTrigger, m_clearPlot});
+    view->addActions(m_plot->actions());
     view->addSeparator();
     view->addAction(m_sourceAction);
     // In the order of their names. What the source view consists of comes and goes with it.
@@ -1308,16 +1323,18 @@ void MainWindow::applySelection()
     }
     updateLanes();
     std::vector<probe::Variable> sampled;
-    std::set<uint32_t> words; // of the target, as each is only read once
+    size_t words = 0; // of the target, as most are only read once
     m_perSample = {};
     const auto add = [&](TrafficPanel::Use use, const std::vector<probe::Variable> &all) {
         if (!reads(use))
             return;
         for (const auto &v : all)
-            if (v.type != probe::Type::F64 && std::find(sampled.begin(), sampled.end(), v) == sampled.end()) {
+            if (!v.computed() && std::find(sampled.begin(), sampled.end(), v) == sampled.end()) {
+                const size_t before = std::exchange(words, 0);
                 sampled.push_back(v);
-                if (words.insert(v.address & ~3u).second)
-                    m_perSample[use] += 4;
+                const probe::WordPlan plan(sampled);
+                words = plan.addresses().size();
+                m_perSample[use] += double(4 * (words - before));
             }
     };
     add(TrafficPanel::Plot, m_selected);
@@ -1981,7 +1998,8 @@ void MainWindow::begin(probe::LiveSampler::Config config)
     m_tasks->setLoad({});
     m_countTimer.start();
     m_rate = 0;
-    m_rateFrom = 0;
+    m_polled = m_rateFrom = 0;
+    m_thinner = Thinner(plotRate()); // time starts over
     m_attachTried = false;
     m_sampler.start(std::move(config));
     m_timer.start();
@@ -2342,7 +2360,7 @@ void MainWindow::clearPlot()
     for (auto *h : {&m_history, &m_streamHistory, &m_taskHistory})
         h->clear();
     m_eventLog.forgetBefore(m_eventLog.end());
-    m_rateFrom = 0;
+    m_rateFrom = m_polled;
     m_rateTimer.restart();
     m_ran.clear();
     m_tasks->setLoad({});
@@ -2368,8 +2386,19 @@ void MainWindow::collectSamples()
         m_codeHistory.append(*batch.variables, batch.rows);
         auto variables = *batch.variables;
         addResults(m_expressions, variables, batch.rows);
+        m_polled += batch.rows.size() / (variables.size() + 1);
+        m_thinner.thin(batch.rows, variables.size() + 1);
         m_history.append(variables, batch.rows);
     }
+}
+
+void MainWindow::setPlotRate(double perSecond)
+{
+    const auto all = m_plotRates->actions();
+    const auto it = std::find_if(all.begin(), all.end(), [&](const auto *a) { return a->data().toDouble() == perSecond; });
+    (it == all.end() ? all.first() : *it)->setChecked(true);
+    m_thinner = Thinner(m_plotRates->checkedAction()->data().toDouble());
+    QSettings().setValue(QStringLiteral("plotRate"), plotRate());
 }
 
 void MainWindow::tick()
@@ -2389,11 +2418,11 @@ void MainWindow::tick()
         }
         m_requests.pop_front();
     }
-    if (m_history.empty() || m_recording) {
+    if (!m_polled || m_recording) {
         m_rateTimer.start(); // do not count the time it takes to connect
     } else if (m_rateTimer.elapsed() >= 500) {
-        m_rate = double(m_history.end() - m_rateFrom) * 1000 / double(m_rateTimer.restart());
-        m_rateFrom = m_history.end();
+        m_rate = double(m_polled - m_rateFrom) * 1000 / double(m_rateTimer.restart());
+        m_rateFrom = m_polled;
     }
     if (status.state == State::Stopped || status.state == State::Failed) {
         m_timer.stop();
@@ -2863,8 +2892,9 @@ void MainWindow::showStatus(const probe::LiveSampler::Status &status)
             m_state->setText(tr("Stopped: %1").arg(QString::fromStdString(status.error)));
         break;
     case State::Running:
-        m_state->setText(tr("%1  ·  %L2 samples/s  ·  %3")
+        m_state->setText(tr("%1  ·  %L2 samples/s%3  ·  %4")
                              .arg(QString::fromStdString(status.connection)).arg(m_rate, 0, 'f', 0)
+                             .arg(plotRate() > 0 && plotRate() < m_rate ? tr(", %L1 kept").arg(plotRate()) : QString())
                              .arg(status.coreHz > 0 ? tr("target clock %1 MHz").arg(status.coreHz / 1e6, 0, 'f', 2)
                                                     : tr("no steady cycle counter, times are approximate")) +
                          streamText(status));
