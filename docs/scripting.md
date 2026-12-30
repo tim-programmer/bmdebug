@@ -107,7 +107,7 @@ A program made for RAM is gone after a reset: use `board.program()` instead of `
   mark and message. `assert e.interrupts["Timer"].longest < 50e-6`, or `e.tasks["control"].longest_wait < 1e-3`, misses nothing as long as
   `e.lost` is 0. `e.runs` lists who had the core from when to when, and `e.stretches` what the program marked itself. To see values along
   with that, record them at the same time: `with t.recording("speed") as r, t.tracing() as e: ...`. `e.start - r.start` is how much later
-  the times of the trace begin.
+  the times of the trace begin. It works on a Cortex-M0+ too, if the firmware makes its own time stamps; `e.own_clock` is true then.
 - **Chips:** `chip` is not needed for a program in RAM, for most GDB servers, or if the window has programmed that ELF before.
 
 ## Good to know

@@ -23,6 +23,35 @@ volatile uint32_t g_starts[256]; /* cycle count at the start of each, by g_timer
 volatile uint32_t g_event_cost, g_event_cost_max; /* cycles for one event */
 volatile uint32_t g_flood; /* marks to record in one go, to overrun the buffer */
 volatile uint32_t g_flooded;
+/* Where the time stamps come from: the cycle counter, or as on a Cortex-M0+, which has none, SysTick and a
+ * count of ticks, or that count alone. SysTick runs at 48 MHz here, 4,000 ticks a second. */
+#define CLOCK_CYCLES 0
+#define CLOCK_SYSTICK 1
+#define CLOCK_TICKS 2
+#ifndef CLOCK
+#define CLOCK CLOCK_CYCLES
+#endif
+static volatile uint32_t s_ticks;
+void SysTick_Handler(void);
+#if CLOCK == CLOCK_CYCLES
+#define Tick_Handler SysTick_Handler
+#else
+static void Tick_Handler(void) { s_ticks++; SysTick_Handler(); } /* before anything is recorded */
+#endif
+U32 SEGGER_SYSVIEW_X_GetTimestamp(void)
+{
+#if CLOCK == CLOCK_TICKS
+    return s_ticks;
+#else
+    const uint32_t period = REG(0xE000E014u) + 1;
+    uint32_t left = REG(0xE000E018u), ticks = s_ticks;
+    if (ICSR & 1u << 26) { /* it has just begun anew, and the handler is still to come */
+        left = REG(0xE000E018u);
+        ticks++;
+    }
+    return ticks * period + (period - left);
+#endif
+}
 extern const SEGGER_SYSVIEW_OS_API SYSVIEW_X_OS_TraceAPI;
 static SemaphoreHandle_t s_every_tenth;
 BMD_STREAM(counted, BMD_S32, 1, 500, 256, 1); /* a stream at the same time */
@@ -100,7 +129,7 @@ __attribute__((noreturn, used)) static void run(void)
     VTOR = (uint32_t)g_vectors;
     REG(0xE000EDFCu) |= 1u << 24; /* the cycle counter, for the time stamps */
     REG(0xE0001000u) |= 1;
-    SEGGER_SYSVIEW_Init(configCPU_CLOCK_HZ, configCPU_CLOCK_HZ, &SYSVIEW_X_OS_TraceAPI, describe);
+    SEGGER_SYSVIEW_Init(CLOCK == CLOCK_CYCLES ? configCPU_CLOCK_HZ : CLOCK == CLOCK_SYSTICK ? 48000000 : 4000, configCPU_CLOCK_HZ, &SYSVIEW_X_OS_TraceAPI, describe);
     SEGGER_SYSVIEW_SetRAMBase(0x20000000);
 
     bmd_init(&counted);
@@ -129,7 +158,6 @@ __attribute__((noreturn, used)) static void run(void)
 
 void SVC_Handler(void);
 void PendSV_Handler(void);
-void SysTick_Handler(void);
 static void fault(void) { for (;;) ; }
 __attribute__((naked, noreturn, used)) void Reset_Handler(void)
 {
@@ -138,4 +166,4 @@ __attribute__((naked, noreturn, used)) void Reset_Handler(void)
 
 __attribute__((section(".vectors"), used, aligned(256))) void (*const g_vectors[16 + TIMER_IRQ + 1])(void) = {
     [0] = (void (*)(void))&__stack_top__, [1] = Reset_Handler, [2 ... 6] = fault, [11] = SVC_Handler, [12] = fault,
-    [14] = PendSV_Handler, [15] = SysTick_Handler, [16 + TIMER_IRQ] = Timer_IRQHandler};
+    [14] = PendSV_Handler, [15] = Tick_Handler, [16 + TIMER_IRQ] = Timer_IRQHandler};

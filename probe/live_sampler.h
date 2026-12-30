@@ -65,6 +65,7 @@ public:
 
         enum class Events { Off, Waiting, Silent, Running, Failed } events = Events::Off; // Silent: asked, but no answer
         std::string eventsError;
+        bool eventsOtherClock = false; // their times are by a clock of the firmware, not the cycle counter
         uint64_t eventBytes = 0; // received so far
         uint32_t eventBuffer = 0; // its size in bytes
 

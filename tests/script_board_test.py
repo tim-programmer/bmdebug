@@ -356,6 +356,43 @@ def test_events(board, window):
             assert r.trace(0.2).events > 100
 
 
+# As on a Cortex-M0+, which has no cycle counter: SEGGER's example for those takes the time from SysTick and a count of
+# ticks. With this chip's counter there but not used by the firmware, and as if there was none.
+@pytest.mark.parametrize("clock, counter", [("systick", True), ("systick", False), ("ticks", False)])
+def test_events_by_another_clock(board, window, monkeypatch, clock, counter):
+    if not counter:
+        if window:
+            pytest.skip("the window has been started already")
+        monkeypatch.setenv("BMDEBUG_NO_CYCLE_COUNTER", "1")
+    board.close()
+    with connect(EVENTS.with_stem(f"events-{clock}")) as r:
+        r.program()
+        r.wait_until("g_timer_count > 100")
+        r["g_timer_hz"] = 50  # far enough apart to tell which is which
+        for _ in range(2):
+            with r.recording("g_timer_count") as values, r.tracing() as e:
+                time.sleep(2)
+            print(e, e.interrupts, e.tasks, e.marks)
+            assert e.own_clock and 1.9 < e.seconds < 2.6 and e.lost == 0
+            timer = e.interrupts["Timer"]
+            assert abs(timer.count - 50 * e.seconds) <= 2
+            assert set(e.tasks) >= {"waiter", "worker", "talker", "low"}
+            begins = [x.begin for x in e.runs if x.name == "Timer"]
+            if clock == "systick":
+                assert 10e-6 < timer.longest < 60e-6
+                apart = sorted(b - a for a, b in zip(begins, begins[1:]))
+                print(apart[0], apart[len(apart) // 2], apart[-1])
+                assert math.isclose(apart[len(apart) // 2], 20e-3, rel_tol=0.01) and apart[len(apart) // 20] > 19.8e-3 and apart[-len(apart) // 20] < 20.2e-3
+                assert 0.8 < sum(a.total for a in e.tasks.values()) / (0.44 * e.seconds) < 1.2
+            seen = [i for i in range(1, len(values)) if values["g_timer_count"][i] != values["g_timer_count"][i - 1]
+                    and 0.02 < values.time[i] + values.start - e.start < e.seconds - 0.2]
+            offs = []
+            for i in seen if clock == "systick" else []:  # with ticks, the interrupt is over at the moment it began
+                offs.append(min(abs(values.time[i] + values.start - e.start - b) for b in begins))
+                assert offs[-1] < 2.5e-3
+            print("off by at most", max(offs, default=None))
+
+
 def test_faults(board, tmp_path):
     board.close()  # one at a time
     with connect(FAULTS) as f:

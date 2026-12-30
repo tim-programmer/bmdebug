@@ -1101,7 +1101,7 @@ QJsonValue ScriptHost::stopTrace()
         }
         notes.append(QJsonArray{n.time - trace.from, level, n.text});
     }
-    return QJsonObject{{"start", trace.from}, {"seconds", log.end() - trace.from}, {"known", log.known()}, {"events", qint64(log.events())}, {"lost", qint64(log.lost())},
+    return QJsonObject{{"start", trace.from}, {"seconds", log.end() - trace.from}, {"known", log.known()}, {"events", qint64(log.events())}, {"own_clock", status.eventsOtherClock}, {"lost", qint64(log.lost())},
                        {"restarts", qint64(status.restarts - trace.restarts)}, {"who", who}, {"runs", packed(runs)}, {"marked", packed(marked)}, {"notes", notes}};
 }
 

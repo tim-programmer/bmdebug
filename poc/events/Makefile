@@ -12,7 +12,12 @@ LDFLAGS := -T ../firmware/sram.ld -nostartfiles -Wl,--gc-sections --specs=nano.s
 SRC := main.c $(addprefix $(FREERTOS_DIR)/,tasks.c queue.c list.c portable/MemMang/heap_4.c) $(PORT)/port.c $(PORT)/portasm.c \
        $(addprefix $(SYSVIEW_DIR)/SEGGER/,SEGGER_RTT.c SEGGER_RTT_ASM_ARMv7M.S) $(SYSVIEW_DIR)/SEGGER/SEGGER_SYSVIEW.c $(SYSVIEW_DIR)/Sample/FreeRTOSV11/SEGGER_SYSVIEW_FreeRTOS.c
 
-build/events.elf: main.c FreeRTOSConfig.h ../rtos/FreeRTOSConfig.h Makefile ../firmware/sram.ld
+all: build/events.elf build/events-systick.elf build/events-ticks.elf
+STAMP = '-DSEGGER_SYSVIEW_GET_TIMESTAMP()=SEGGER_SYSVIEW_X_GetTimestamp()'
+build/events-systick.elf: CFLAGS += $(STAMP) -DCLOCK=1
+build/events-ticks.elf: CFLAGS += $(STAMP) -DCLOCK=2
+
+build/events.elf build/events-systick.elf build/events-ticks.elf: main.c FreeRTOSConfig.h ../rtos/FreeRTOSConfig.h Makefile ../firmware/sram.ld
 	mkdir -p build
 	$(CC) $(CFLAGS) $(SRC) $(LDFLAGS) -o $@
 	arm-none-eabi-size $@

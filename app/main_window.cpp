@@ -1728,7 +1728,8 @@ void MainWindow::updateEvents()
         : status.events == S::Failed ? tr("No events: %1").arg(QString::fromStdString(status.eventsError))
         : status.events == S::Waiting ? tr("The firmware has not set up SystemView so far.")
         : status.events == S::Silent ? tr("Asked the firmware to start, but it has not recorded anything yet.")
-        : tr("%L1 events").arg(m_eventLog.events()) + (m_eventLog.lost() ? tr(", %L1 lost: the buffer of %L2 bytes is too small for so many").arg(m_eventLog.lost()).arg(status.eventBuffer) : QString()));
+        : tr("%L1 events").arg(m_eventLog.events()) + (m_eventLog.lost() ? tr(", %L1 lost: the buffer of %L2 bytes is too small for so many").arg(m_eventLog.lost()).arg(status.eventBuffer) : QString()) +
+              (status.eventsOtherClock ? tr(". They have a clock of their own, so next to the plots they can be a little off") : QString()));
 }
 
 // Interrupts that the firmware gives no name are called after their handlers.

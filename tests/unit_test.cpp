@@ -3253,6 +3253,81 @@ private slots:
         }
     }
 
+    // A clock that nobody can read, seen through what comes over a connection now and then.
+    void foreignClock_data()
+    {
+        QTest::addColumn<double>("real");
+        QTest::addColumn<double>("said");
+        QTest::addColumn<double>("round");
+        QTest::addColumn<double>("within"); // how exact it has to be after a while
+        QTest::newRow("as it says") << 48e6 << 48e6 << 0.005 << 0.0005;
+        QTest::newRow("a little off") << 48.3e6 << 48e6 << 0.005 << 0.003;
+        QTest::newRow("slow connection") << 47.9e6 << 48e6 << 0.08 << 0.03;
+        QTest::newRow("wrong") << 48e6 << 12e6 << 0.005 << 0.003;
+        QTest::newRow("not said") << 48e6 << 0.0 << 0.005 << 0.003;
+        QTest::newRow("ticks") << 1000.0 << 1000.0 << 0.005 << 0.0015;
+    }
+    void foreignClock()
+    {
+        QFETCH(double, real);
+        QFETCH(double, said);
+        QFETCH(double, round);
+        QFETCH(double, within);
+        std::mt19937 random(1);
+        std::uniform_real_distribution<double> part(0, 1);
+        probe::ForeignClock clock(said);
+        QVERIFY(!clock.ready());
+        const auto count = [&](double t) { return uint32_t(int64_t(t * real) + 0xF0000000ll); }; // wraps
+        double worst = 0, soon = 0, length = 0;
+        const auto go = [&](double begin, double end) {
+            for (double t = begin; t < end;) {
+                const double next = t + round * (0.7 + part(random)), event = t + (next - t) * part(random);
+                clock.saw(count(event), t, next);
+                if (clock.ready() && t > begin + 3) {
+                    // It gets that exact slowly, so that lengths stay right.
+                    if (const double off = std::abs(clock.at(count(event)) - event); t > begin + 60)
+                        worst = std::max(worst, off);
+                    else
+                        soon = std::max(soon, off);
+                    length = std::max(length, std::abs(clock.at(count(event)) - clock.at(count(event) - uint32_t(real / 100)) - 0.01));
+                }
+                t = next;
+            }
+        };
+        go(1, 200);
+        QVERIFY(clock.ready());
+        QVERIFY2(worst < within, qPrintable(QString::number(worst)));
+        QVERIFY2(length < 0.01 * 0.007, qPrintable(QString::number(length)));
+        QVERIFY2(std::abs(clock.hz() / real - 1) < 0.003, qPrintable(QString::number(clock.hz())));
+        // It stood still, and so did what it counts.
+        clock.stopped();
+        QVERIFY(!clock.ready());
+        go(200, 300);
+        QVERIFY2(soon < 0.006 + 1.3 * round, qPrintable(QString::number(soon)));
+        QVERIFY2(worst < within, qPrintable(QString::number(worst)));
+    }
+
+    // It stops while the core sleeps, so what it says of longer times is wrong. But what is recorded still
+    // appears when it came.
+    void foreignClockThatSleeps()
+    {
+        std::mt19937 random(2);
+        std::uniform_real_distribution<double> part(0, 1);
+        probe::ForeignClock clock(1e6);
+        double asleep = 0, worst = 0;
+        for (double t = 0; t < 20;) {
+            const double nap = part(random) < 0.3 ? 0.2 * part(random) : 0;
+            asleep += nap;
+            const double next = t + nap + 0.005, event = t + nap + 0.004 * part(random);
+            clock.saw(uint32_t(int64_t((event - asleep) * 1e6)), t, next);
+            const double told = !clock.ready() ? 0 : clock.at(uint32_t(int64_t((event - asleep) * 1e6)));
+            QVERIFY2(!clock.ready() || (told >= t - 0.006 && told <= next + 0.006), qPrintable(QStringLiteral("%1 in %2 to %3").arg(told, 0, 'f', 7).arg(t, 0, 'f', 7).arg(next, 0, 'f', 7)));
+            worst = std::max(worst, std::abs(clock.hz() / 1e6 - 1));
+            t = next;
+        }
+        QVERIFY2(worst < 0.9, qPrintable(QString::number(worst)));
+    }
+
     void eventLog()
     {
         using probe::TargetEvent, probe::SysviewDecoder, probe::formatMessage;

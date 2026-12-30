@@ -484,6 +484,8 @@ class Trace:
     notes       messages and single marks: time, level and text. Levels are "message", "warning", "error",
                 "mark" and "lost". The last 10,000 at most
     events, lost, restarts   how many events, how many are missing, and resets of the target
+    own_clock   True if the time stamps come from the program, and not the cycle counter, as on a Cortex-M0+. Then these times
+                can be a ms or so off from those of a Recording, but not from each other
     start       when it began, as in a Recording: trace.start - r.start is how much later than that
     """
     _asks = "trace", "traced"
@@ -491,6 +493,7 @@ class Trace:
     def __init__(self):
         self.seconds = self.start = self.idle = self.scheduler = 0.0
         self.events = self.lost = self.restarts = 0
+        self.own_clock = False
         self.interrupts, self.tasks, self.timers, self.marks = {}, {}, {}, {}
         self.runs, self.stretches, self.notes = [], [], []
 
@@ -499,6 +502,7 @@ class Trace:
 
     def _fill(self, result):
         self.start, self.seconds = result["start"], result["seconds"]
+        self.own_clock = result["own_clock"]
         self.events, self.lost, self.restarts = result["events"], result["lost"], result["restarts"]
         who = result["who"]
         groups = {"interrupt": self.interrupts, "task": self.tasks, "timer": self.timers, "mark": self.marks}

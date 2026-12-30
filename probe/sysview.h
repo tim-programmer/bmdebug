@@ -64,6 +64,46 @@ struct EventSource {
     bool operator==(const EventSource &) const = default;
 };
 
+// Tells when things were by a clock of the firmware that cannot be read, such as one made of SysTick and
+// a count of ticks. All that is known is between which two moments something was recorded. That narrows down
+// how the two clocks relate, while the time from one event to the next stays as exact as the firmware's.
+class ForeignClock {
+public:
+    explicit ForeignClock(double nominal = 0) : m_nominal(nominal) { } // per second, 0: not known
+    void setNominal(double hz);
+    // When its count was `count`, it was between `from` and `to`. Counts wrap, and must not be older than the last one
+    // by more than half of that.
+    void saw(uint32_t count, double from, double to);
+    bool ready() const { return m_told.has_value(); } // takes a moment
+    double at(uint32_t count) const { return *m_told + double(int32_t(count - m_count)) / hz(); }
+    double hz() const { return (m_measured > 0 ? m_measured : m_nominal) * m_trim; }
+    void stopped(); // and goes on now, so how it relates to ours is open again
+
+private:
+    struct Sight {
+        double count, from, to;
+    };
+    static constexpr double kAnyRate = 1e10;
+    double m_nominal, m_measured = 0, m_lastRate = 0;
+    double m_least = 0, m_most = kAnyRate; // what it can be, since m_first
+    bool m_known = false;
+    uint32_t m_count = 0;
+    double m_total = 0, m_time = 0; // both of m_count
+    std::optional<double> m_told; // m_time as at() has it, which goes after it slowly
+    int m_sights = 0;
+    double m_trim = 1; // for its rate, by how m_time had to be corrected lately:
+    void startWindow(double t)
+    {
+        m_since = t;
+        m_seen = 0;
+        m_correction = 0;
+        m_soonest = 1e9;
+    }
+    double m_since = 0, m_correction = 0, m_soonest = 1e9;
+    int m_seen = 0, m_windows = 0;
+    std::optional<Sight> m_first, m_before; // since it is steady, and the one that its rate was last taken from
+};
+
 // Follows the events along with other reading. Each round: acknowledge(), reads() and status()
 // say what to do, in this order, and finish() takes the results.
 class EventReader {
@@ -84,15 +124,17 @@ public:
     std::vector<Range> reads(uint32_t most);
     std::optional<Memory::Op> acknowledge() const;
     void addStatus(std::vector<Memory::Op> &ops) const; // kStatusWords words
-    // `now` is the cycle count right after the status, at time `t`. Adds to `out` what has a time.
+    // `now` is the cycle count right after the status, at time `t`, and `began` was before the status was read. With no
+    // cycle counter, `hz` is 0. Adds to `out` what has a time.
     // Returns false if the buffer was set up again or does not add up: then open() it again.
-    bool finish(std::span<const uint8_t> data, const uint32_t *status, uint32_t now, double t, double hz, std::vector<TargetEvent> &out);
+    bool finish(std::span<const uint8_t> data, const uint32_t *status, uint32_t now, double began, double t, double hz, std::vector<TargetEvent> &out);
     // Whether the firmware should be asked to start once more, as it has not said a word.
     bool silent() const { return m_open && !m_decoder.started(); }
     void askToStart(Memory &memory);
     bool caughtUp() const { return m_offset == m_written; }
-    // The time stamps are not from the cycle counter, so there is no telling when things were.
-    bool otherClock() const { return m_doubts > 20 + m_fits; }
+    // The time stamps are not from the cycle counter, so when things were is less exact.
+    bool otherClock() const { return m_other; }
+    void resumed(double t); // the core was halted until now, and maybe the clock with it
     uint32_t bufferSize() const { return m_up.size; }
 
 private:
@@ -109,6 +151,10 @@ private:
     uint32_t m_before = 0; // cycle count of the last round
     bool m_first = true;
     double m_latest = 0;
+    bool m_other = false;
+    ForeignClock m_clock;
+    double m_beganBefore = 0;
+    std::optional<std::pair<double, double>> m_when; // when the event that ends at m_written was recorded
     std::vector<TargetEvent> m_waiting; // without a time so far
 };
 

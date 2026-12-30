@@ -1,6 +1,7 @@
 #include "probe/sysview.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <stdexcept>
@@ -233,6 +234,98 @@ void SysviewDecoder::feed(std::span<const uint8_t> bytes, std::vector<TargetEven
         throw std::runtime_error("an event has no end");
 }
 
+void ForeignClock::setNominal(double hz)
+{
+    if (hz > 0)
+        m_nominal = hz;
+}
+
+void ForeignClock::stopped()
+{
+    m_known = false;
+    m_told.reset();
+    m_sights = m_windows = 0;
+    m_first.reset();
+    m_before.reset();
+    m_least = 0;
+    m_most = kAnyRate;
+}
+
+void ForeignClock::saw(uint32_t count, double from, double to)
+{
+    m_total += m_known || m_first ? double(int32_t(count - m_count)) : 0;
+    const Sight sight{m_total, from, to};
+    if (!m_first) {
+        m_first = m_before = sight;
+        startWindow(to);
+    }
+    // Its rate can be a few percent off, or what the firmware says of it is wrong. But if it stops now and
+    // then, as in sleep, the rate over a longer time says nothing.
+    const auto middle = [](const Sight &s) { return (s.from + s.to) / 2; };
+    const double between = middle(sight) - middle(*m_before), blur = std::max(to - from, m_before->to - m_before->from);
+    if (between > 0.5 && between > 20 * blur) {
+        const double rate = (sight.count - m_before->count) / between, unsure = 0.005 + 2 * blur / between;
+        if (m_lastRate > 0 && std::abs(rate / m_lastRate - 1) < unsure) {
+            // Both ends were seen within some time, which limits what it can be, more and more so.
+            const double all = sight.count - m_first->count;
+            m_least = std::max(m_least, all / (to - m_first->from));
+            if (from > m_first->to)
+                m_most = std::min(m_most, all / (from - m_first->to));
+            const double about = (m_least + m_most) / 2;
+            if (m_nominal > 0 && std::abs(about / m_nominal - 1) < 0.02) {
+                m_measured = 0; // close enough for m_trim to do the rest
+            } else if (m_measured <= 0 || hz() < m_least || hz() > m_most) {
+                m_measured = about;
+                m_trim = 1;
+            }
+        } else {
+            m_measured = m_least = 0;
+            m_most = kAnyRate;
+            m_first = sight;
+        }
+        m_lastRate = rate;
+        m_before = sight;
+    }
+    if (hz() > 0) {
+        // The last thing recorded is mostly from just before it was read, and in some rounds from right before.
+        // So of all these times the ones that seem to come soonest are the most exact.
+        const double passed = double(int32_t(count - m_count)) / hz(), guess = m_known ? m_time + passed : to;
+        // It may have gone on by almost one since it was read.
+        const double sure = std::clamp(guess, std::min(from - 1 / (m_nominal > 0 ? m_nominal : hz()), to), to);
+        m_correction += sure - guess;
+        m_time = sure;
+        m_known = true;
+        m_soonest = std::min(m_soonest, to - sure);
+        const bool early = m_windows < 4; // quickly at first, and then more exactly
+        if (++m_seen >= (early ? 30 : 50) && to - m_since > (early ? 0.3 : 1)) {
+            m_time += m_soonest;
+            m_correction += m_soonest;
+            const double off = m_correction / (to - m_since);
+            if (m_told && std::abs(off) < 0.01)
+                m_trim = std::clamp(m_trim / (1 + (early ? 0.8 : 0.3) * off), 0.98, 1.02);
+            startWindow(to);
+            m_windows++;
+        }
+        // What was found out meanwhile should not change how long things seem to take, or by next to nothing.
+        constexpr double kSlew = 0.005, kFar = 0.005;
+        if (m_told) {
+            const double told = *m_told + passed;
+            m_told = told < from - kFar || told > to + kFar ? m_time : told + std::clamp(m_time - told, -kSlew * std::abs(passed), kSlew * std::abs(passed));
+        } else if (++m_sights >= 50 || middle(sight) - middle(*m_first) > 0.5) {
+            m_told = m_time;
+            startWindow(to);
+        }
+    }
+    m_count = count;
+}
+
+void EventReader::resumed(double t)
+{
+    m_latest = std::max(m_latest, t);
+    m_clock.stopped();
+    m_when.reset();
+}
+
 bool EventReader::open(Memory &memory)
 {
     m_open = false;
@@ -315,7 +408,7 @@ void EventReader::addStatus(std::vector<Memory::Op> &ops) const
     ops.push_back({m_up.written()});
 }
 
-bool EventReader::finish(std::span<const uint8_t> data, const uint32_t *status, uint32_t now, double t, double hz, std::vector<TargetEvent> &out)
+bool EventReader::finish(std::span<const uint8_t> data, const uint32_t *status, uint32_t now, double began, double t, double hz, std::vector<TargetEvent> &out)
 {
     const uint32_t acknowledged = m_offset; // that was written before this round's reads
     m_acknowledged = acknowledged;
@@ -330,7 +423,15 @@ bool EventReader::finish(std::span<const uint8_t> data, const uint32_t *status, 
 
     // At the end of what was written, the decoder's last event is the one that the firmware
     // gives the time of.
-    if (caughtUp() && m_lastTime && m_any) {
+    m_other = m_other || hz <= 0 || m_doubts > 20 + m_fits;
+    if (m_first)
+        m_beganBefore = began;
+    if (caughtUp() && m_any && m_when) {
+        m_clock.setNominal(m_decoder.frequency());
+        m_clock.saw(m_decoder.clock(), m_when->first, m_when->second);
+        m_when.reset();
+    }
+    if (!m_other && caughtUp() && m_lastTime && m_any) {
         if (!m_decoder.whole())
             return false;
         const uint32_t shift = *m_lastTime - m_decoder.clock();
@@ -344,7 +445,15 @@ bool EventReader::finish(std::span<const uint8_t> data, const uint32_t *status, 
     }
 
     // `t` is when `now` was.
-    if (m_shift) {
+    if (m_other) {
+        if (m_clock.ready()) {
+            for (auto &e : m_waiting) {
+                e.time = m_latest = std::max(m_latest, m_clock.at(e.cycles));
+                out.push_back(std::move(e));
+            }
+            m_waiting.clear();
+        }
+    } else if (m_shift && m_doubts <= m_fits) { // else it takes a moment to see which clock it is
         for (auto &e : m_waiting) {
             e.cycles += *m_shift;
             e.time = std::max(m_latest, t + double(int32_t(e.cycles - now)) / hz);
@@ -352,7 +461,8 @@ bool EventReader::finish(std::span<const uint8_t> data, const uint32_t *status, 
             out.push_back(std::move(e));
         }
         m_waiting.clear();
-    } else if (m_waiting.size() > kMostWaiting) {
+    }
+    if (m_waiting.size() > kMostWaiting) {
         m_waiting.erase(m_waiting.begin(), m_waiting.begin() + ptrdiff_t(std::max(before, kMostWaiting / 2)));
     }
 
@@ -362,6 +472,9 @@ bool EventReader::finish(std::span<const uint8_t> data, const uint32_t *status, 
     m_lastTime = status[2] == status[5] ? std::optional(status[4]) : std::nullopt;
     if (!m_first && status[2] != m_written && m_lastTime) // it is from this round
         now - *m_lastTime <= now - m_before ? m_fits++ : m_doubts++;
+    if (status[2] != m_written)
+        m_when = std::pair(m_beganBefore, t);
+    m_beganBefore = began;
     m_written = status[2];
     m_before = now;
     m_first = false;

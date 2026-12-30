@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <limits>
 #include <span>
 #include <stdexcept>
@@ -51,6 +52,8 @@ double rate(const Mark &a, const Mark &b)
 // while the core sleeps, which would make it useless as a time base.
 double measureClock(Memory &mem)
 {
+    if (std::getenv("BMDEBUG_NO_CYCLE_COUNTER")) // for testing without a chip like that
+        return 0;
     if ((mem.read32(CPUID) >> 16 & 0xF) == 0xC) // ARMv6-M, such as Cortex-M0+: there is no such counter
         return 0;
     mem.write32(DEMCR, mem.read32(DEMCR) | 1u << 24);
@@ -417,9 +420,7 @@ void LiveSampler::openEvents(Memory &mem, Events &events, TimeLine &time)
     if (!events.error.empty() || time.host() < events.nextTry || (events.reader.isOpen() && !events.reader.silent()))
         return;
     using S = Status::Events;
-    if (time.hz <= 0) {
-        events.error = "events need the cycle counter, which this chip does not have or stops at times";
-    } else if (!events.source->lastTime) {
+    if (!events.source->lastTime) {
         events.error = "compile SEGGER_SYSVIEW.c with -g, or there is no telling when the events were";
     } else if (events.reader.isOpen()) {
         events.reader.askToStart(mem);
@@ -444,8 +445,8 @@ void LiveSampler::openEvents(Memory &mem, Events &events, TimeLine &time)
 void LiveSampler::lastEvents(Memory &mem, Events &events, TimeLine &time)
 {
     std::vector<TargetEvent> found;
-    const uint32_t now = mem.read32(CYCCNT);
-    const double t = time.now + (time.seen >= 0 ? double(now - time.cycles) / time.hz : 0);
+    const uint32_t now = time.hz > 0 ? mem.read32(CYCCNT) : 0;
+    const double t = time.hz <= 0 ? time.host() : time.now + (time.seen >= 0 ? double(now - time.cycles) / time.hz : 0);
     // One round to see what is there, one to read it, one to acknowledge that and see its time again.
     for (int round = 0; round < 6 && events.reader.isOpen(); round++) {
         std::vector<Memory::Op> ops;
@@ -459,11 +460,11 @@ void LiveSampler::lastEvents(Memory &mem, Events &events, TimeLine &time)
         events.reader.addStatus(ops);
         const auto raw = mem.batch(ops);
         events.bytes += data.size();
-        if (!events.reader.finish(data, raw.data(), now, t, time.hz, found))
+        if (!events.reader.finish(data, raw.data(), now, t, t, time.hz, found))
             events.reader.close();
     }
     events.haltedAt = now;
-    found.push_back({.kind = TargetEvent::Kind::Paused, .cycles = now, .time = t});
+    found.push_back({.kind = TargetEvent::Kind::Paused, .cycles = now, .time = found.empty() ? t : std::max(t, found.back().time)});
     const std::lock_guard lock(m_mutex);
     m_status.eventBytes = events.bytes;
     queueEvents(found);
@@ -896,7 +897,8 @@ void LiveSampler::sampleWithStream(Memory &mem, RunControl &core, const Variable
         }
         if (eventful) {
             events->reader.addStatus(ops);
-            ops.push_back({CYCCNT});
+            if (base)
+                ops.push_back({CYCCNT});
         }
         const uint32_t haltFlag = core.haltFlagAddress();
         if (haltFlag)
@@ -960,19 +962,18 @@ void LiveSampler::sampleWithStream(Memory &mem, RunControl &core, const Variable
         }
         std::vector<TargetEvent> found;
         if (eventful) {
-            const uint32_t now = p[EventReader::kStatusWords];
-            const double t = time.at(now);
-            if (const auto from = std::exchange(events->haltedAt, std::nullopt)) // it stood still, so this is exact
-                found.push_back({.kind = TargetEvent::Kind::Resumed, .cycles = *from, .time = t - double(now - *from) / time.hz});
-            if (!events->reader.finish(std::span(data).subspan(streamBytes), p, now, t, time.hz, found)) {
+            const uint32_t now = base ? p[EventReader::kStatusWords] : 0;
+            const double t = base ? time.at(now) : ended, start = t - (ended - began);
+            if (const auto from = std::exchange(events->haltedAt, std::nullopt)) { // it stood still, so this is exact
+                const double resumed = base ? t - double(now - *from) / time.hz : start;
+                events->reader.resumed(resumed);
+                found.push_back({.kind = TargetEvent::Kind::Resumed, .cycles = *from, .time = resumed});
+            }
+            if (!events->reader.finish(std::span(data).subspan(streamBytes), p, now, start, t, time.hz, found)) {
                 events->reader.close();
                 found.push_back({.time = t}); // some are lost
             }
             events->bytes += data.size() - streamBytes;
-            if (events->reader.otherClock()) {
-                events->reader.askToStop(mem);
-                events->error = "the time stamps of the events do not come from the cycle counter, which is the default";
-            }
         }
         if (!base)
             time.now = ended;
@@ -983,6 +984,7 @@ void LiveSampler::sampleWithStream(Memory &mem, RunControl &core, const Variable
             queueEvents(found);
             if (events) {
                 m_status.eventBytes = events->bytes;
+                m_status.eventsOtherClock = events->reader.otherClock();
                 m_status.eventsError = events->error;
                 m_status.events = !events->error.empty() ? Status::Events::Failed : !events->reader.isOpen() ? Status::Events::Waiting
                                 : events->reader.silent() ? Status::Events::Silent : Status::Events::Running;
