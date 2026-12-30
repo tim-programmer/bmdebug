@@ -347,7 +347,8 @@ static void testWrap(const QString &elf)
         fewer += w.tasks()->table()->model()->rowCount() < rows - 1; // one of them comes and goes
     }
     std::printf("      wrapped after %u, %zu times with fewer tasks; %s\n", most, fewer, qPrintable(summary()));
-    CHECK(wraps == 1 && most > 64'000 && most < 65'536 && fewer == 0 && rows > 8);
+    // The table follows every half a second, in which the count goes up by about 2,000.
+    CHECK(wraps == 1 && most > 62'000 && most < 65'536 && fewer == 0 && rows > 8);
 }
 
 // Another program runs than that of the ELF.
