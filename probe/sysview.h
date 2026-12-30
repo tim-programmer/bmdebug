@@ -43,13 +43,17 @@ public:
     bool whole() const { return m_rest.empty(); } // no event is cut off
     // Time of the last event, relative to the first bytes. Wraps.
     uint32_t clock() const { return m_clock; }
+    uint32_t corrected() const { return m_when; } // the same, but never a tick too old: see correct()
     bool started() const { return m_ramBase.has_value(); }
     void setDropped(uint32_t count) { m_dropped = count; } // so far, by the firmware's count
     uint32_t frequency() const { return m_frequency; } // of the time stamps, as the firmware says
 
 private:
     std::vector<uint8_t> m_rest;
+    void correct(bool tickBegins, bool anew);
     uint32_t m_clock = 0, m_frequency = 0;
+    uint32_t m_when = 0, m_tick = 0, m_newTick = 0; // m_tick: how far apart ticks are, 0: not known
+    std::optional<uint32_t> m_lastTick;
     std::optional<uint32_t> m_ramBase; // is taken off addresses to make them short
     uint32_t m_shift = 0, m_dropped = 0;
 };

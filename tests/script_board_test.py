@@ -392,6 +392,13 @@ def test_events_by_another_clock(board, window, monkeypatch, clock, counter):
                 offs.append(min(abs(values.time[i] + values.start - e.start - b) for b in begins))
                 assert offs[-1] < 2.5e-3
             print("off by at most", max(offs, default=None))
+        if clock == "systick":  # so that some come when the tick has begun, but is not counted yet
+            r["g_timer_hz"] = 1013
+            for _ in range(3):
+                with r.tracing() as e:
+                    time.sleep(1)
+                begins = [x.begin for x in e.runs if x.name == "Timer"]
+                assert e.lost == 0 and max(b - a for a, b in zip(begins, begins[1:])) < 1.3 / 1013
 
 
 def test_faults(board, tmp_path):

@@ -130,6 +130,27 @@ std::string formatMessage(std::string_view format, std::span<const uint32_t> val
     return out;
 }
 
+// Where the time is made of SysTick and a count of ticks, as in SEGGER's example for the Cortex-M0+, an interrupt
+// can come when the tick's handler has begun but not counted it yet. Its times are a tick too old then.
+void SysviewDecoder::correct(bool tickBegins, bool anew)
+{
+    if (anew) // some may be missing
+        m_lastTick.reset();
+    const uint32_t back = m_when - m_clock;
+    m_when = back > 0 && back <= m_tick ? m_clock + m_tick : m_clock;
+    if (!tickBegins)
+        return;
+    if (const uint32_t apart = m_lastTick ? m_clock - *m_lastTick : 0; apart > 0 && apart < 1u << 31) {
+        const auto like = [&](uint32_t t) { return apart > t - t / 8 && apart < t + t / 8 + 2; };
+        if (like(m_tick))
+            m_tick += int32_t(apart - m_tick) / 16;
+        else if (like(m_newTick))
+            m_tick = apart;
+        m_newTick = apart;
+    }
+    m_lastTick = m_clock;
+}
+
 void SysviewDecoder::feed(std::span<const uint8_t> bytes, std::vector<TargetEvent> &out)
 {
     m_rest.insert(m_rest.end(), bytes.begin(), bytes.end());
@@ -182,9 +203,10 @@ void SysviewDecoder::feed(std::span<const uint8_t> bytes, std::vector<TargetEven
         }
         done = in.at;
         m_clock += delta;
+        correct(id == 2 && n[0] == 15, id == 1 || id == 10);
 
         const auto add = [&](Kind kind, uint32_t which = 0, uint32_t value = 0) {
-            out.push_back({.kind = kind, .id = which, .value = value, .cycles = m_clock, .text = text});
+            out.push_back({.kind = kind, .id = which, .value = value, .cycles = m_when, .text = text});
         };
         const auto address = [&] { return *m_ramBase + (n[0] << m_shift); };
         switch (id) {
@@ -428,7 +450,7 @@ bool EventReader::finish(std::span<const uint8_t> data, const uint32_t *status, 
         m_beganBefore = began;
     if (caughtUp() && m_any && m_when) {
         m_clock.setNominal(m_decoder.frequency());
-        m_clock.saw(m_decoder.clock(), m_when->first, m_when->second);
+        m_clock.saw(m_decoder.corrected(), m_when->first, m_when->second);
         m_when.reset();
     }
     if (!m_other && caughtUp() && m_lastTime && m_any) {

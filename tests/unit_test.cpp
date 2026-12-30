@@ -3295,6 +3295,49 @@ private slots:
     }
 
     // A clock that nobody can read, seen through what comes over a connection now and then.
+    // An interrupt that comes before the tick's handler has counted the tick.
+    void sysviewTickTooOld()
+    {
+        using probe::TargetEvent, probe::SysviewDecoder;
+        using K = TargetEvent::Kind;
+        std::vector<uint8_t> all(10, 0);
+        const auto number = [&](uint32_t v) {
+            for (; v > 127; v >>= 7)
+                all.push_back(uint8_t(v | 128));
+            all.push_back(uint8_t(v));
+        };
+        uint32_t clock = 0;
+        const auto put = [&](uint32_t at, std::initializer_list<uint32_t> event) {
+            for (const uint32_t n : event)
+                number(n);
+            number(at - clock); // wraps if that is before
+            clock = at;
+        };
+        put(5, {10});
+        for (const uint32_t t : {1000u, 13000u, 25010u, 37000u}) {
+            put(t + 20, {2, 15});
+            put(t + 60, {3});
+        }
+        // The timer interrupt is at 49005 to 49300, but it reads a tick less until the handler goes on.
+        put(37005, {2, 47});
+        put(37300, {3});
+        put(49320, {2, 15});
+        put(49360, {3});
+        put(50000, {2, 47});
+        put(50100, {3});
+        put(50100u + (1u << 31) + 5, {2, 47}); // long after, not before
+        std::vector<TargetEvent> out;
+        SysviewDecoder d;
+        for (const uint8_t b : all)
+            d.feed({&b, 1}, out);
+        QCOMPARE(out.size(), 16u);
+        const auto near = [&](size_t i, uint32_t t) { return std::abs(int(out[i].cycles - t)) < 100; };
+        QVERIFY(out[8].cycles == 37060 && out[9].kind == K::InterruptEnter && out[9].id == 47 && near(9, 49005) && near(10, 49300));
+        QCOMPARE(out[10].cycles - out[9].cycles, 295u);
+        QVERIFY(out[11].cycles == 49320 && out[13].cycles == 50000 && out[15].cycles == 50105 + (1u << 31));
+        QVERIFY(d.clock() == clock && d.corrected() == clock);
+    }
+
     void foreignClock_data()
     {
         QTest::addColumn<double>("real");

@@ -1,6 +1,7 @@
 #include "probe/usb_probe.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <memory>
 #include <stdexcept>
 #include <utility>
@@ -136,12 +137,15 @@ UsbProbe::~UsbProbe()
         libusb_exit(ctx);
 }
 
-void UsbProbe::open(const Wanted &wanted, const std::string &id)
+void UsbProbe::open(const Wanted &wanted, const std::string &chosen)
 {
     checkUsb(libusb_init(&ctx), "libusb_init");
     bool denied = false;
     std::vector<Found> all = scan(ctx, wanted, &denied);
     const std::string what = wanted.what;
+    std::string id = chosen;
+    if (const char *mine = std::getenv("BMDEBUG_PROBE"); mine && id.empty() && std::any_of(all.begin(), all.end(), [&](const Found &f) { return f.info.serial == mine; })) // for tests, next to other probes
+        id = mine;
     if (!id.empty()) {
         // One that is exactly this goes before others that also fit.
         const auto exact = [&](const Found &f) { return f.info.id == id || f.info.port == id || f.info.serial == id; };
