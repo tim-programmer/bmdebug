@@ -11,6 +11,7 @@
 #include <QProcess>
 #include <QSet>
 #include <functional>
+#include <optional>
 #include <vector>
 
 class GdbSession : public QObject {
@@ -36,12 +37,21 @@ public:
         QString expression; // the variable, or for code what it was set by, unless that is the line
         QString function;
         QSet<quint32> addresses; // of code: none, or several if the compiler has copied it
+        QString log = {}; // of code: say this instead of stopping, with values for {expressions}
     };
     struct Value {
         QString name, type, value;
         QString handle;  // for children(); empty for a plain value
         bool expandable = false;
     };
+
+    // `Breakpoint::log`, taken apart.
+    struct LogFormat {
+        QStringList texts; // around the expressions, so one more than there are of those
+        QStringList expressions;
+        bool operator==(const LogFormat &) const = default;
+    };
+    static std::optional<LogFormat> logFormat(const QString &log); // nothing if the braces do not match
 
     explicit GdbSession(QObject *parent = nullptr);
     ~GdbSession() override;
@@ -124,6 +134,7 @@ public:
     void removeBreakpoint(int number);
     void setCondition(int number, const QString &condition);
     void setEnabled(int number, bool enabled);
+    void setLog(int number, const QString &log); // empty: stop there
 
     const QStringList &sources() const { return m_sources; } // full paths on this computer
     const QStringList &sourcesInElf() const { return m_listed; } // the same as GDB has them
@@ -141,6 +152,7 @@ signals:
     void breakpointsChanged();
     void sourcesChanged();
     void message(const QString &text); // something went wrong
+    void logged(const QString &text);  // by a breakpoint that logs
 
 private:
     using Reply = std::function<void(const MiRecord &)>;
@@ -156,9 +168,14 @@ private:
     void leaveTask();
     int firstOwnFrame() const;
     void updateBreakpoint(const QVariantMap &data);
+    // `replaced` goes, and its place in the list is taken, once GDB has accepted the new one.
+    void insert(const Breakpoint &wanted, int replaced);
+    void readConsole(const QString &text);
+    void logFailed(const QString &error);
     // Switches off what the chip had no room for, if that is what `error` is about.
     bool dropRefused(const MiRecord &error);
     void resumeOurs();
+    void pause();
     // Runs `f` while GDB accepts commands, that is, not while the core runs.
     void whileHalted(std::function<void()> f);
     Frame frameOf(const QVariantMap &data);
@@ -167,11 +184,16 @@ private:
     QByteArray m_buffer;
     State m_state = State::Off;
     int m_token = 0, m_runToken = 0; // the latter started the core
+    QString m_line; // what GDB has printed of a line so far
+    QHash<int, LogFormat> m_logs; // by the number that GDB prints with the values
+    int m_lastLog = 0;
     QString m_notes; // what GDB has said since its last answer
     QHash<int, Reply> m_replies;
     const bool m_log = qEnvironmentVariableIsSet("BMDEBUG_LOG_GDB"); // to stderr, for finding faults
     bool m_quitting = false;
     bool m_pausing = false;     // we interrupted the core ourselves, and mean to let it go on
+    bool m_goingOn = false;     // it has been told to, and takes no more commands
+    bool m_canLogValues = true;
     std::vector<std::function<void()>> m_whenHalted;
     std::vector<Frame> m_frames;
     int m_frame = 0;

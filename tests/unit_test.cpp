@@ -1,3 +1,4 @@
+#include "app/gdb_session.h"
 #include "app/mi.h"
 #include "app/csv.h"
 #include "app/cpu_panel.h"
@@ -968,6 +969,12 @@ private slots:
         QCOMPARE(r.data["stack"].toList()[1].toMap()["level"].toString(), "1");
         QCOMPARE(r.data["text"].toString(), QString::fromUtf8("a \"b\"\n\303\251 \\"));
         QCOMPARE(parseMi("~\"hi\\n\"").text, "hi\n");
+        QCOMPARE(parseMi("~\"\\a7\\a\\n\"").text, "\a7\a\n");
+        using Format = GdbSession::LogFormat;
+        QCOMPARE(GdbSession::logFormat("a { b.c } is 5% {{x}} \\n {d[1]}"), (Format{{"a ", " is 5% {x} \\n ", ""}, {"b.c", "d[1]"}}));
+        QCOMPARE(GdbSession::logFormat("plain"), (Format{{"plain"}, {}}));
+        for (const char *odd : {"{", "}", "a {b", "a b}", "{}", "{ }", "{a{b}}"})
+            QVERIFY(!GdbSession::logFormat(odd));
         for (const char *odd : {"", "(gdb)", "^", "5", "^done,", "^done,a", "^done,a=", "^done,a={", "^done,a=[x", "^done,a=\"x", "=x,a=[b=", "^done,a=[}", "^done,a={]"})
             parseMi(odd); // must not hang or crash
         QCOMPARE(miQuote("a\"b\\"), QString("\"a\\\"b\\\\\""));

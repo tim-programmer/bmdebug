@@ -16,17 +16,17 @@
 
 using Kind = GdbSession::Breakpoint::Kind;
 
-static constexpr int kNumber = Qt::UserRole;
+static constexpr int kNumber = Qt::UserRole, kLogs = Qt::UserRole + 1;
 
 namespace {
 
-// Only conditions can be typed over.
-class ConditionDelegate : public QStyledItemDelegate {
+// Only conditions and messages can be typed over.
+class TextDelegate : public QStyledItemDelegate {
 public:
     using QStyledItemDelegate::QStyledItemDelegate;
     QWidget *createEditor(QWidget *parent, const QStyleOptionViewItem &option, const QModelIndex &index) const override
     {
-        return index.column() == BreakpointPanel::Condition ? QStyledItemDelegate::createEditor(parent, option, index) : nullptr;
+        return index.column() == BreakpointPanel::Condition || index.column() == BreakpointPanel::Message ? QStyledItemDelegate::createEditor(parent, option, index) : nullptr;
     }
 };
 
@@ -48,29 +48,38 @@ BreakpointPanel::BreakpointPanel(QWidget *parent) : QWidget(parent)
     m_kind = new QComboBox;
     for (const Kind k : {Kind::Code, Kind::Write, Kind::Read, Kind::Access})
         m_kind->addItem(k == Kind::Code ? tr("Stop at") : tr("Stop when %1").arg(kindText(k)), int(k));
+    m_kind->insertItem(1, tr("Log at"), int(Kind::Code));
+    m_kind->setItemData(1, true, kLogs);
+    m_message = new QLineEdit;
+    m_message->setClearButtonEnabled(true);
+    m_message->setPlaceholderText(tr("message, e.g. speed is {g_motor.speed}"));
+    m_message->setToolTip(tr("Written to the log each time the program gets there, with the values of what is in braces. It then goes on"));
     m_input = new QLineEdit;
     m_input->setClearButtonEnabled(true);
     const auto hint = [this] {
         m_input->setPlaceholderText(Kind(m_kind->currentData().toInt()) == Kind::Code ? tr("function, main.c:42 or *0x20001000")
                                                                                       : tr("variable, e.g. g_motor.phase"));
+        m_message->setVisible(m_kind->currentData(kLogs).toBool());
     };
     hint();
     connect(m_kind, &QComboBox::currentIndexChanged, this, hint);
     auto *button = new QPushButton(tr("Add"));
     connect(button, &QPushButton::clicked, this, &BreakpointPanel::add);
     connect(m_input, &QLineEdit::returnPressed, this, &BreakpointPanel::add);
+    connect(m_message, &QLineEdit::returnPressed, this, &BreakpointPanel::add);
 
     m_tree = new QTreeWidget;
-    m_tree->setHeaderLabels({tr("Where"), tr("Stops when"), tr("Only if"), tr("Hits")});
+    m_tree->setHeaderLabels({tr("Where"), tr("When"), tr("Only if"), tr("Logs"), tr("Hits")});
     m_tree->setRootIsDecorated(false);
     m_tree->setUniformRowHeights(true);
     m_tree->setAlternatingRowColors(true);
     m_tree->setSelectionMode(QAbstractItemView::ExtendedSelection);
     m_tree->setContextMenuPolicy(Qt::CustomContextMenu);
     m_tree->setEditTriggers(QAbstractItemView::EditKeyPressed);
-    m_tree->setItemDelegate(new ConditionDelegate(this));
+    m_tree->setItemDelegate(new TextDelegate(this));
     m_tree->setColumnWidth(Where, 230);
     m_tree->setColumnWidth(Condition, 180);
+    m_tree->setColumnWidth(Message, 220);
     m_tree->header()->setStretchLastSection(false);
     connect(m_tree, &QTreeWidget::itemChanged, this, [this](QTreeWidgetItem *item, int column) {
         if (m_filling)
@@ -80,9 +89,11 @@ BreakpointPanel::BreakpointPanel(QWidget *parent) : QWidget(parent)
             emit enableRequested(number, item->checkState(0) == Qt::Checked);
         else if (column == Condition)
             emit conditionRequested(number, item->text(Condition).trimmed());
+        else if (column == Message)
+            emit logRequested(number, item->text(Message).trimmed());
     });
     connect(m_tree, &QTreeWidget::itemDoubleClicked, this, [this](QTreeWidgetItem *item, int column) {
-        column == Condition ? m_tree->editItem(item, column) : emit openRequested(item->data(0, kNumber).toInt());
+        column == Condition || column == Message ? m_tree->editItem(item, column) : emit openRequested(item->data(0, kNumber).toInt());
     });
     connect(m_tree, &QWidget::customContextMenuRequested, this, &BreakpointPanel::showMenu);
     auto *remove = new QShortcut(QKeySequence::Delete, m_tree, nullptr, nullptr, Qt::WidgetShortcut);
@@ -93,6 +104,7 @@ BreakpointPanel::BreakpointPanel(QWidget *parent) : QWidget(parent)
     auto *line = new QHBoxLayout;
     line->addWidget(m_kind);
     line->addWidget(m_input, 1);
+    line->addWidget(m_message, 1);
     line->addWidget(button);
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(4, 4, 4, 4);
@@ -106,9 +118,21 @@ void BreakpointPanel::add()
 {
     const QString text = m_input->text().trimmed();
     if (text.isEmpty())
-        return;
-    emit addRequested(text, Kind(m_kind->currentData().toInt()));
+        return m_input->setFocus();
+    const bool logs = m_kind->currentData(kLogs).toBool();
+    const QString log = logs ? m_message->text().trimmed() : QString();
+    if (logs && log.isEmpty())
+        return m_message->setFocus();
+    emit addRequested(text, Kind(m_kind->currentData().toInt()), log);
     m_input->clear();
+    m_message->clear();
+}
+
+void BreakpointPanel::setKind(Kind kind, bool logs)
+{
+    for (int i = 0; i < m_kind->count(); i++)
+        if (Kind(m_kind->itemData(i).toInt()) == kind && m_kind->itemData(i, kLogs).toBool() == logs)
+            m_kind->setCurrentIndex(i);
 }
 
 void BreakpointPanel::remove(const QList<QTreeWidgetItem *> &items)
@@ -139,6 +163,8 @@ void BreakpointPanel::show(const std::vector<GdbSession::Breakpoint> &breakpoint
             item->setToolTip(When, tr("Writing the same value again does not count"));
         item->setText(Condition, b.condition);
         item->setToolTip(Condition, tr("For example  i == 3 && motor.speed > 100"));
+        item->setText(Message, b.log);
+        item->setToolTip(Message, b.kind == Kind::Code ? tr("Written to the log instead of stopping, for example  speed is {motor.speed}") : tr("Only for code"));
         item->setText(Hits, QString::number(b.hits));
         item->setTextAlignment(Hits, Qt::AlignRight | Qt::AlignVCenter);
         item->setData(0, kNumber, b.number);
@@ -199,6 +225,11 @@ void BreakpointPanel::showMenu(const QPoint &pos)
         if (it != m_breakpoints.end() && !it->file.isEmpty())
             menu.addAction(tr("Show source"), this, [this, number] { emit openRequested(number); });
         menu.addAction(tr("Change condition"), this, [this, item] { m_tree->editItem(item, Condition); });
+        if (it != m_breakpoints.end() && it->kind == Kind::Code) {
+            menu.addAction(it->log.isEmpty() ? tr("Log a message instead") : tr("Change message"), this, [this, item] { m_tree->editItem(item, Message); });
+            if (!it->log.isEmpty())
+                menu.addAction(tr("Stop instead"), this, [this, number] { emit logRequested(number, {}); });
+        }
         menu.addAction(tr("Remove"), this, [this] { remove(m_tree->selectedItems()); });
         menu.addSeparator();
     }

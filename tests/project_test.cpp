@@ -122,7 +122,7 @@ int main(int argc, char **argv)
         w.spectrum()->setPoints(4096);
         w.setStopAtMain(true);
         PathMap::save({{"/src", a + "/sources", elf}, {"/other", "/elsewhere", "another.elf"}});
-        QSettings().setValue("breakpoints", QVariantMap{{elf, QVariantList{QVariant(QVariantList{"kernel.c", 60, "x > 1", true, 0, ""})}}});
+        QSettings().setValue("breakpoints", QVariantMap{{elf, QVariantList{QVariant(QVariantList{"kernel.c", 60, "x > 1", true, 0, "", "x is {x}"})}}});
         w.setSvdFile(a + "/chip.svd");
         CHECK(QTest::qWaitFor([&] { return registers(w) == "PORTA"; }, 5000));
         w.findChild<QDockWidget *>("log")->show();
@@ -312,6 +312,7 @@ int main(int argc, char **argv)
         const auto rules = PathMap::load();
         CHECK(rules.size() == 1 && rules[0].from == "/src" && rules[0].to == b + "/sources" && rules[0].elf == moved);
         CHECK(QSettings().value("breakpoints").toMap().value(moved).toList().size() == 1);
+        CHECK(QSettings().value("breakpoints").toMap().value(moved).toList()[0].toList().value(6) == "x is {x}");
         CHECK(!w.findChild<QDockWidget *>("log")->isHidden() && w.windowTitle() == "my – app.elf – bmdebug");
         CHECK(QSettings().value("recentProjects").toStringList() == QStringList(there));
 

@@ -110,7 +110,7 @@ QJsonObject MainWindow::projectOf(const QDir &folder, const QStringList &program
     for (const QVariant &v : ofElf("breakpoints", elf).toList())
         if (const QVariantList b = v.toList(); b.size() >= 4)
             breakpoints << QJsonObject{{"file", b[0].toString()}, {"line", b[1].toInt()}, {"condition", b[2].toString()}, {"enabled", b[3].toBool()},
-                                       {"kind", b.value(4).toInt()}, {"expression", b.value(5).toString()}};
+                                       {"kind", b.value(4).toInt()}, {"expression", b.value(5).toString()}, {"log", b.value(6).toString()}};
     for (const auto &r : PathMap::load())
         if (r.elf.isEmpty() || r.elf == elf)
             paths << QJsonObject{{"from", r.from}, {"to", toFile(folder, r.to)}, {"onlyThisProgram", !r.elf.isEmpty()}};
@@ -296,7 +296,7 @@ bool MainWindow::openProject(const QString &path)
     for (const auto &v : o["breakpoints"].toArray()) {
         const QJsonObject b = v.toObject();
         breakpoints << QVariant(QVariantList{b["file"].toString(), b["line"].toInt(), b["condition"].toString(), b["enabled"].toBool(true),
-                                             std::clamp(b["kind"].toInt(), 0, int(GdbSession::Breakpoint::Kind::Access)), b["expression"].toString()});
+                                             std::clamp(b["kind"].toInt(), 0, int(GdbSession::Breakpoint::Kind::Access)), b["expression"].toString(), b["log"].toString()});
     }
     setOfElf("breakpoints", elf, breakpoints);
     setOfElf("expressions", elf, strings(o["expressions"]));

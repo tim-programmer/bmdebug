@@ -108,6 +108,7 @@ Debugger::Debugger(QObject *parent) : QObject(parent)
     connect(m_breaks, &BreakpointPanel::removeRequested, &m_gdb, &GdbSession::removeBreakpoint);
     connect(m_breaks, &BreakpointPanel::enableRequested, &m_gdb, &GdbSession::setEnabled);
     connect(m_breaks, &BreakpointPanel::conditionRequested, &m_gdb, &GdbSession::setCondition);
+    connect(m_breaks, &BreakpointPanel::logRequested, &m_gdb, &GdbSession::setLog);
     connect(m_breaks, &BreakpointPanel::openRequested, this, [this](int number) {
         for (const auto &b : m_gdb.breakpoints())
             if (b.number == number && !b.file.isEmpty()) {
@@ -142,9 +143,9 @@ void Debugger::setElf(const QString &path)
         const auto all = QSettings().value(QStringLiteral("breakpoints")).toMap();
         for (const QVariant &v : all[m_elf].toList()) {
             const QVariantList b = v.toList();
-            if (b.size() == 4 || b.size() == 6) { // 4: from before there were others than lines
+            if (b.size() == 4 || b.size() == 6 || b.size() == 7) { // 4: from before there were others than lines, 6: before messages
                 m_kept.push_back({0, b[0].toString(), b[1].toInt(), b[2].toString(), b[3].toBool(), 0,
-                                  GdbSession::Breakpoint::Kind(b.value(4).toInt()), b.value(5).toString(), {}, {}});
+                                  GdbSession::Breakpoint::Kind(b.value(4).toInt()), b.value(5).toString(), {}, {}, b.value(6).toString()});
             }
         }
     }
@@ -247,13 +248,16 @@ void Debugger::toggleBreakpoint(const QString &file, int line)
     emit breakpointAdded();
 }
 
-void Debugger::addBreakpoint(const QString &expression, GdbSession::Breakpoint::Kind kind)
+void Debugger::addBreakpoint(const QString &expression, GdbSession::Breakpoint::Kind kind, const QString &log)
 {
     if (m_gdb.state() == GdbSession::State::Off)
         return;
     GdbSession::Breakpoint b;
     b.kind = kind;
     b.expression = expression;
+    b.log = log;
+    if (!log.isEmpty())
+        emit logWanted();
     m_gdb.addBreakpoint(b);
     emit breakpointAdded();
 }
@@ -273,6 +277,12 @@ void Debugger::setUpEdit(SourceEdit *edit)
                 breakpointMenu(b.number, pos);
                 return;
             }
+        if (m_gdb.state() == GdbSession::State::Off)
+            return;
+        QMenu menu;
+        menu.addAction(tr("Breakpoint here"), this, [=, this] { toggleBreakpoint(edit->path(), line); });
+        menu.addAction(tr("Log a message here…"), this, [=, this] { askLog(edit->path(), line); });
+        menu.exec(pos);
     });
     connect(edit, &SourceEdit::hovered, this, [this, edit](const QString &expression, const QPoint &pos) { emit hovered(edit, expression, pos); });
     connect(edit, &SourceEdit::definitionWanted, this, &Debugger::goToDefinition);
@@ -367,6 +377,14 @@ void Debugger::breakpointMenu(int number, const QPoint &globalPos)
     const bool enabled = it->enabled;
     QMenu menu;
     menu.addAction(tr("Condition…"), this, [this, number] { askCondition(number); });
+    if (it->kind == GdbSession::Breakpoint::Kind::Code) {
+        const QString file = it->file, log = it->log;
+        const int line = it->line;
+        if (!file.isEmpty())
+            menu.addAction(log.isEmpty() ? tr("Log a message instead…") : tr("Message…"), this, [=, this] { askLog(file, line); });
+        if (!log.isEmpty())
+            menu.addAction(tr("Stop instead"), this, [=, this] { m_gdb.setLog(number, {}); });
+    }
     menu.addAction(enabled ? tr("Disable") : tr("Enable"), this, [=, this] { m_gdb.setEnabled(number, !enabled); });
     menu.addAction(tr("Remove"), this, [this, number] { m_gdb.removeBreakpoint(number); });
     menu.exec(globalPos);
@@ -384,6 +402,34 @@ void Debugger::askCondition(int number)
            "The core halts briefly every time it gets there, to check."), QLineEdit::Normal, old, &ok);
     if (ok)
         m_gdb.setCondition(number, text.trimmed());
+}
+
+void Debugger::askLog(const QString &file, int line)
+{
+    const auto at = [&](const auto &b) { return b.file == file && b.line == line; };
+    const auto find = [&]() -> const GdbSession::Breakpoint * {
+        const auto &all = m_gdb.breakpoints();
+        const auto it = std::find_if(all.begin(), all.end(), at);
+        return it == all.end() ? nullptr : &*it;
+    };
+    const auto *old = find();
+    bool ok = false;
+    const QString text = QInputDialog::getText(m_source, tr("Log a message"),
+        tr("What to write to the log each time the program gets here, for example  speed is {motor.speed}\n"
+           "Local variables work too. The core halts briefly every time, and goes on by itself."), QLineEdit::Normal, old ? old->log : QString(), &ok).trimmed();
+    if (!ok || text.isEmpty())
+        return;
+    emit logWanted();
+    if (const auto *b = find()) { // others may have come and gone meanwhile
+        m_gdb.setLog(b->number, text);
+        return;
+    }
+    GdbSession::Breakpoint b;
+    b.file = file;
+    b.line = line;
+    b.log = text;
+    m_gdb.addBreakpoint(b);
+    emit breakpointAdded();
 }
 
 void Debugger::showFrames()
@@ -494,6 +540,7 @@ void Debugger::updateMarks()
         for (const auto &b : m_gdb.breakpoints())
             if (b.file == edit->path())
                 marks[b.line] = !b.enabled ? SourceEdit::Mark::Off
+                              : !b.log.isEmpty() ? SourceEdit::Mark::Log
                               : b.condition.isEmpty() ? SourceEdit::Mark::On : SourceEdit::Mark::Conditional;
         edit->setMarks(marks);
     }
@@ -505,7 +552,7 @@ void Debugger::save() const
     auto all = settings.value(QStringLiteral("breakpoints")).toMap();
     QVariantList list;
     for (const auto &b : m_kept)
-        list << QVariant(QVariantList{b.file, b.line, b.condition, b.enabled, int(b.kind), b.expression});
+        list << QVariant(QVariantList{b.file, b.line, b.condition, b.enabled, int(b.kind), b.expression, b.log});
     if (all.value(m_elf).toList() == list)
         return;
     list.isEmpty() ? void(all.remove(m_elf)) : void(all[m_elf] = list);

@@ -2,6 +2,7 @@
 // program: break_test POC_ELF SCREENSHOT_DIR
 #include "app/breakpoint_panel.h"
 #include "app/debugger.h"
+#include "app/log_panel.h"
 #include "app/main_area.h"
 #include "app/main_window.h"
 #include "app/variable_panel.h"
@@ -10,9 +11,12 @@
 #include <QApplication>
 #include <QComboBox>
 #include <QDockWidget>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QLabel>
 #include <QLineEdit>
+#include <QPlainTextEdit>
+#include <QRegularExpression>
 #include <QSettings>
 #include <QStandardPaths>
 #include <QStatusBar>
@@ -111,6 +115,112 @@ int main(int argc, char **argv)
     row("audio_block")->setCheckState(0, Qt::Unchecked);
     CHECK(!gdb.breakpoints()[0].enabled);
 
+    // One that logs. Typed while the core runs, which it goes on doing.
+    auto *log = w.findChild<QPlainTextEdit *>("logText");
+    const auto logged = [&] {
+        QStringList lines;
+        for (const QString &l : log->toPlainText().split('\n'))
+            if (const auto at = l.indexOf("» "); at >= 0)
+                lines << l.mid(at + 2);
+        return lines;
+    };
+    gdb.resume();
+    WAIT(gdb.state() == State::Running);
+    panel->setKind(Kind::Code, true);
+    CHECK(!panel->message()->isHidden());
+    QTest::keyClicks(panel->input(), "audio_block");
+    QTest::keyClick(panel->input(), Qt::Key_Return);
+    CHECK(tree->topLevelItemCount() == 1 && panel->input()->text() == "audio_block"); // the message is still missing
+    panel->message()->setText("no { end");
+    QTest::keyClick(panel->message(), Qt::Key_Return);
+    WAIT(said.contains("needs a }"));
+    // The same line has one already, so go by the address after it.
+    const auto address = [&] { return *gdb.breakpoints()[0].addresses.begin(); };
+    said.clear();
+    QTest::keyClicks(panel->input(), QString("*0x%1").arg(address() + 2, 8, 16, QChar('0')));
+    panel->message()->setText("frame {no_such_name}");
+    QTest::keyClick(panel->message(), Qt::Key_Return);
+    WAIT(said.contains("no_such_name"));
+    CHECK(tree->topLevelItemCount() == 1);
+    WAIT(gdb.state() == State::Running);
+    w.debugger()->addBreakpoint("SysTick_Handler", Kind::Code, "frame {s_frame}, 100% \"ü\" \\n {{x}} {g_motor.gains} {s_frame * 2 + 1}");
+    WAIT(tree->topLevelItemCount() == 2);
+    WAIT(gdb.breakpoints().back().condition.isEmpty());
+    WAIT(logged().size() > 5);
+    CHECK(gdb.state() == State::Running);
+    std::printf("      %s\n", qPrintable(logged().value(0)));
+    static const QRegularExpression shape("^frame (\\d+), 100% \"ü\" \\\\n \\{x\\} \\{kp = .*, ki = .*\\} (\\d+)$");
+    bool right = true;
+    for (const QString &l : logged())
+        if (const auto m = shape.match(l); !m.hasMatch() || m.captured(2).toUInt() != 2 * m.captured(1).toUInt() + 1)
+            right = false, std::printf("      odd: %s\n", qPrintable(l));
+    CHECK(right);
+    // How often, how much sampling is left, and what that does to the program.
+    const auto from0 = logged().size();
+    const auto stops = [&] { return log->toPlainText().count("breakpoint at"); };
+    const auto stops0 = stops();
+    const uint64_t samples = w.history().end();
+    QElapsedTimer t;
+    t.start();
+    QTest::qWait(2000);
+    std::printf("      %.0f messages/s, %.0f samples/s\n", double(logged().size() - from0) * 1000 / double(t.elapsed()), double(w.history().end() - samples) * 1000 / double(t.elapsed()));
+    CHECK(gdb.state() == State::Running);
+    CHECK(gdb.breakpoints().back().hits > 5);
+    CHECK(stops() == stops0); // its short halts are nothing to report
+
+    if (logged().isEmpty())
+        return std::puts("giving up"), 1;
+
+    // Other text and a condition, in place.
+    const int row1 = 1;
+    tree->topLevelItem(row1)->setText(Column::Message, "now {s_frame}");
+    WAIT(logged().last().startsWith("now "));
+    WAIT(tree->topLevelItem(row1)->text(Column::Message) == "now {s_frame}");
+    tree->topLevelItem(row1)->setText(Column::Message, "now {nonsense");
+    WAIT(tree->topLevelItem(row1)->text(Column::Message) == "now {s_frame}");
+    tree->topLevelItem(row1)->setText(Column::Condition, "s_frame % 480 == 0");
+    WAIT(gdb.breakpoints()[1].condition == "s_frame % 480 == 0");
+    QTest::qWait(300);
+    const auto from1 = logged().size();
+    QTest::qWait(2500);
+    right = logged().size() > from1;
+    for (qsizetype i = from1; i < logged().size(); i++)
+        right &= logged()[i].mid(4).toUInt() % 480 == 0;
+    CHECK(right);
+    w.grab().save(shots + "/logpoints.png");
+
+    // Neither Halt nor stepping is disturbed.
+    tree->topLevelItem(row1)->setText(Column::Condition, "");
+    WAIT(gdb.breakpoints()[1].condition.isEmpty());
+    for (int i = 0; i < 3; i++) {
+        gdb.interrupt();
+        WAIT(halted());
+        const auto n = logged().size();
+        QTest::qWait(200);
+        CHECK(gdb.state() == State::Halted && logged().size() == n);
+        gdb.stepOver();
+        WAIT(halted());
+        gdb.resume();
+        WAIT(gdb.state() == State::Running);
+    }
+
+    // One that cannot read its value, then a plain breakpoint again, which stops.
+    said.clear();
+    tree->topLevelItem(row1)->setText(Column::Message, "at nothing: {n} {*(int *)0xF0000000} {s_frame}");
+    WAIT(gdb.breakpoints()[1].log.startsWith("at nothing"));
+    QTest::qWait(500);
+    std::printf("      state %d, said \"%s\", last \"%s\"\n", int(gdb.state()), qPrintable(said), qPrintable(logged().last()));
+    CHECK(gdb.state() == State::Running && gdb.breakpoints()[1].hits > 3);
+    CHECK(QRegularExpression("^at nothing: .+ <Cannot access memory at address 0xf0000000> \\?$").match(logged().last()).hasMatch());
+    tree->topLevelItem(row1)->setText(Column::Message, "");
+    WAIT(gdb.breakpoints()[1].log.isEmpty());
+    WAIT(halted());
+    CHECK(gdb.stopBreakpoint() == gdb.breakpoints()[1].number);
+    tree->topLevelItem(row1)->setText(Column::Message, "kept {s_frame}");
+    WAIT(gdb.breakpoints()[1].log == "kept {s_frame}");
+    panel->remove({tree->topLevelItem(row1)});
+    WAIT(tree->topLevelItemCount() == 1);
+
     // Data: from the variable tree while running, then typed.
     gdb.resume();
     WAIT(gdb.state() == State::Running);
@@ -198,6 +308,8 @@ int main(int argc, char **argv)
     add("Fault_Handler", Kind::Code);
     WAIT(tree->topLevelItemCount() == 5);
     CHECK(gdb.state() == State::Running || gdb.state() == State::Halted);
+    w.debugger()->addBreakpoint("main.c:138", Kind::Code, "at {n}, a local");
+    WAIT(tree->topLevelItemCount() == 6 && gdb.breakpoints().back().log == "at {n}, a local");
 
     // Remembered, whatever their kind.
     w.stop();
@@ -210,7 +322,7 @@ int main(int argc, char **argv)
     WAIT(gdb2.breakpoints().size() == had.size());
     for (size_t i = 0; i < std::min(had.size(), gdb2.breakpoints().size()); i++) {
         const auto &a = had[i], &b = gdb2.breakpoints()[i];
-        CHECK(a.kind == b.kind && a.expression == b.expression && a.line == b.line && a.enabled == b.enabled);
+        CHECK(a.kind == b.kind && a.expression == b.expression && a.line == b.line && a.enabled == b.enabled && a.log == b.log);
         WAIT(had[i].condition == gdb2.breakpoints()[i].condition);
     }
     std::printf("%d failure(s)\n", failures);

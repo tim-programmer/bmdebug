@@ -38,8 +38,9 @@ public:
 
     void toggleBreakpoint(const QString &file, int line);
     // Code by function, FILE:LINE or *ADDRESS, and data by the variable's name.
-    void addBreakpoint(const QString &expression, GdbSession::Breakpoint::Kind kind);
+    void addBreakpoint(const QString &expression, GdbSession::Breakpoint::Kind kind, const QString &log = {});
     void toggleBreakpointAtCursor();
+    void askLog(const QString &file, int line); // what to log there, instead of stopping
     // Shows where something in the source is defined. Works without a connection.
     void goToDefinition(const QString &expression, int line);
     void goToDefinitionAtCursor();
@@ -55,6 +56,7 @@ public:
 signals:
     // The mouse rests on something in the source.
     void hovered(SourceEdit *edit, const QString &expression, const QPoint &globalPos);
+    void logWanted(); // a breakpoint that logs was added
     void breakpointAdded(); // the window may have to connect for it to take effect
     void message(const QString &text);
     void sourceWanted(); // something was opened in the source view

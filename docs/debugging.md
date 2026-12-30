@@ -80,6 +80,7 @@ one, set `gdb` in `~/.config/bmdebug/bmdebug.conf` to its path.
 | Set or remove a breakpoint | click left of the line number, or F9 |
 | All breakpoints | Ctrl+B, see below |
 | Condition, disable | right-click the breakpoint |
+| Log a message instead of stopping | right-click left of the line number |
 | Continue, halt | F8 |
 | Step over, into, out | F10, F11, Shift+F11 |
 | Step one instruction | Ctrl+F10 |
@@ -280,7 +281,11 @@ something to stop reading it, and the rest gets more. Its panel can stay open, a
   as `g_motor.phase`. Right-clicking a variable in the tree offers "Stop when it changes". The
   status bar then shows the old and new value. The core stops just after the access. Writing the
   same value again does not count as a change.
-- Double-click a condition to change it, and anything else in the row to go to the source.
+- **Log at** writes a message to the log (Alt+7) each time the program gets there, and lets it go on. Anything in
+  braces is replaced by its value: `speed is {g_motor.speed}`. Local variables, whole structures and expressions work too, and a
+  condition limits when. Write `{{` for a brace. In the source, right-click left of a line number. A diamond marks such a line.
+  The core halts briefly every time, so it slows down code that runs often. Values need GDB 13 or newer.
+- Double-click a condition or a message to change it, and anything else in the row to go to the source.
   Delete takes breakpoints off, and the box in front switches them off.
 - The line below shows how many of the chip's comparators are in use. If there are not enough,
   the ones that do not fit are switched off and the program goes on. A variable of 8 bytes is too

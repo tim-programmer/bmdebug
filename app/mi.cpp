@@ -34,7 +34,7 @@ struct Parser {
                     v = v * 8 + (s[i++] - '0');
                 out += char(v);
             } else {
-                out += c == 'n' ? '\n' : c == 't' ? '\t' : c == 'r' ? '\r' : c == 'e' ? '\033' : c;
+                out += c == 'n' ? '\n' : c == 't' ? '\t' : c == 'r' ? '\r' : c == 'a' ? '\a' : c == 'e' ? '\033' : c;
             }
         }
         take('"');

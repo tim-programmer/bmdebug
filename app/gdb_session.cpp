@@ -68,6 +68,9 @@ void GdbSession::start(const QString &gdb, const std::vector<ProgramFile> &progr
                                 "backtrace limit 64", "style enabled off", "remotetimeout 5",
                                 "tcp auto-retry off"})
         send(QStringLiteral("-gdb-set ") + QLatin1String(setting));
+    m_canLogValues = true;
+    send(QStringLiteral("-interpreter-exec console ") + miQuote(QStringLiteral("printf \"%V\\n\", 1")),
+         [this](const MiRecord &r) { m_canLogValues = r.name != QLatin1String("error"); });
     m_programs = programs;
     for (size_t i = 0; i < programs.size(); i++)
         addProgram(programs[i].elf, i == 0);
@@ -210,7 +213,7 @@ void GdbSession::quit()
     m_buffer.clear();
     m_replies.clear();
     m_whenHalted.clear();
-    m_pausing = false;
+    m_pausing = m_goingOn = false;
     m_frames.clear();
     m_locals.clear();
     m_handles.clear();
@@ -223,6 +226,8 @@ void GdbSession::quit()
     m_whenListed.clear();
     m_epoch++;
     m_task.clear();
+    m_line.clear();
+    m_logs.clear();
     m_stale = 0;
     m_state = State::Off;
 }
@@ -270,10 +275,19 @@ void GdbSession::handle(const MiRecord &r)
         }
         m_notes.clear();
         break;
-    case MiRecord::Kind::Log: m_notes += r.text; break;
+    case MiRecord::Kind::Log:
+        m_notes += r.text;
+        if (m_state == State::Running && m_line.startsWith(QLatin1Char('\a')))
+            logFailed(r.text.trimmed());
+        break;
+    case MiRecord::Kind::Console: readConsole(r.text); break;
     case MiRecord::Kind::Exec:
-        if (r.name == QLatin1String("running") && m_state == State::Halted)
+        if (r.name == QLatin1String("running") && m_state == State::Halted) {
             setState(State::Running);
+            m_goingOn = false;
+            if (!m_whenHalted.empty()) // wanted when it was too late
+                pause();
+        }
         else if (r.name == QLatin1String("stopped"))
             stopped(r.data);
         break;
@@ -357,7 +371,7 @@ void GdbSession::disconnected()
     if (m_state == State::Off || m_state == State::Offline)
         return;
     m_stale += m_state == State::Connecting;
-    m_pausing = false;
+    m_pausing = m_goingOn = false;
     m_whenHalted.clear();
     send(QStringLiteral("-target-disconnect"));
     setState(State::Offline);
@@ -376,6 +390,7 @@ void GdbSession::stopped(const QVariantMap &data)
     // Go on if this stop was our own doing, but not if the core ran into something meanwhile.
     const bool ours = m_pausing && (reason.isEmpty() || reason == QLatin1String("signal-received")) &&
                       data[QStringLiteral("signal-name")].toString() != QLatin1String("SIGSEGV");
+    m_goingOn = false;
     m_pausing = ours; // keeps the views as they are for that moment
     setState(State::Halted);
     for (const auto &f : std::exchange(m_whenHalted, {}))
@@ -709,7 +724,10 @@ void GdbSession::execute(const QString &command)
 // Lets the core go on after halting it for a moment.
 void GdbSession::resumeOurs()
 {
+    m_goingOn = true;
     send(QStringLiteral("-exec-continue"), [this](const MiRecord &r) {
+        if (r.name == QLatin1String("error"))
+            m_goingOn = false;
         if (r.name == QLatin1String("error") && dropRefused(r)) {
             resumeOurs();
             return;
@@ -718,9 +736,19 @@ void GdbSession::resumeOurs()
         if (r.name == QLatin1String("error")) {
             emit message(r.data[QStringLiteral("msg")].toString());
             setState(State::Halted);
+            for (const auto &f : std::exchange(m_whenHalted, {}))
+                f();
             refresh();
         }
     });
+}
+
+void GdbSession::pause()
+{
+    if (m_state != State::Running || m_pausing)
+        return;
+    m_pausing = true;
+    send(QStringLiteral("-exec-interrupt"));
 }
 
 bool GdbSession::dropRefused(const MiRecord &error)
@@ -790,15 +818,12 @@ void GdbSession::reset(bool halt)
 
 void GdbSession::whileHalted(std::function<void()> f)
 {
-    if (m_state != State::Running && m_state != State::Connecting) {
+    if (m_state != State::Running && m_state != State::Connecting && !m_goingOn) {
         f();
         return;
     }
     m_whenHalted.push_back(std::move(f));
-    if (m_state == State::Running && !m_pausing) {
-        m_pausing = true;
-        send(QStringLiteral("-exec-interrupt"));
-    }
+    pause();
 }
 
 void GdbSession::updateBreakpoint(const QVariantMap &b)
@@ -821,13 +846,86 @@ void GdbSession::addBreakpoint(const QString &file, int line)
     addBreakpoint(b);
 }
 
-void GdbSession::addBreakpoint(const Breakpoint &wanted)
+std::optional<GdbSession::LogFormat> GdbSession::logFormat(const QString &log)
+{
+    LogFormat f{{QString()}, {}};
+    for (qsizetype i = 0; i < log.size(); i++) {
+        const QChar c = log[i];
+        if ((c == QLatin1Char('{') || c == QLatin1Char('}')) && i + 1 < log.size() && log[i + 1] == c) {
+            f.texts.last() += c;
+            i++;
+        } else if (c == QLatin1Char('{')) {
+            const auto end = log.indexOf(QLatin1Char('}'), i);
+            const QString expression = end < 0 ? QString() : log.mid(i + 1, end - i - 1).trimmed();
+            if (expression.isEmpty() || expression.contains(QLatin1Char('{')))
+                return std::nullopt;
+            f.expressions << expression;
+            f.texts << QString();
+            i = end;
+        } else if (c == QLatin1Char('}')) {
+            return std::nullopt;
+        } else {
+            f.texts.last() += c;
+        }
+    }
+    return f;
+}
+
+// GDB only prints the values, with a bell before each, as its printf does not take all characters.
+void GdbSession::readConsole(const QString &text)
+{
+    m_line += text; // may come in pieces
+    for (qsizetype end; (end = m_line.indexOf(QLatin1Char('\n'))) >= 0; m_line.remove(0, end + 1)) {
+        const auto start = m_line.indexOf(QLatin1Char('\a'));
+        if (start < 0 || start > end)
+            continue;
+        const auto parts = m_line.mid(start + 1, end - start - 1).split(QLatin1Char('\a'));
+        const auto f = m_logs.constFind(parts[0].toInt());
+        if (f == m_logs.constEnd() || parts.size() != f->texts.size())
+            continue;
+        QString all = f->texts[0];
+        for (qsizetype i = 1; i < parts.size(); i++)
+            all += parts[i] + f->texts[i];
+        emit logged(all);
+    }
+}
+
+// GDB could not read a value halfway through a message. It then forgets to let the core go on.
+void GdbSession::logFailed(const QString &error)
+{
+    const auto f = m_logs.constFind(m_line.section(QLatin1Char('\a'), 1, 1).toInt());
+    const auto missing = f == m_logs.constEnd() ? 0 : f->texts.size() - 1 - m_line.count(QLatin1Char('\a')) + 1;
+    readConsole(QLatin1Char('<') + error + QLatin1Char('>') + QStringLiteral("\a?").repeated(std::max<qsizetype>(0, missing)) + QLatin1Char('\n'));
+    send(QStringLiteral("-exec-continue"));
+}
+
+void GdbSession::setLog(int number, const QString &log)
+{
+    for (const auto &b : std::vector(m_breakpoints))
+        if (b.number == number && b.log != log) {
+            Breakpoint wanted = b;
+            wanted.log = log;
+            insert(wanted, number);
+        }
+}
+
+void GdbSession::addBreakpoint(const Breakpoint &wanted) { insert(wanted, 0); }
+
+void GdbSession::insert(const Breakpoint &wanted, int replaced)
 {
     using Kind = Breakpoint::Kind;
     const auto same = [](const Breakpoint &a, const Breakpoint &b) {
         return a.kind == b.kind && a.file == b.file && a.line == b.line && (!a.file.isEmpty() || a.expression == b.expression);
     };
-    const auto keep = [this, same](const Breakpoint &added) {
+    const auto keep = [this, same, replaced](const Breakpoint &added) {
+        if (replaced) {
+            const auto old = std::find_if(m_breakpoints.begin(), m_breakpoints.end(), [&](const auto &x) { return x.number == replaced; });
+            const bool there = old != m_breakpoints.end(); // or removed meanwhile
+            if (there)
+                *old = added;
+            whileHalted([this, number = there ? replaced : added.number] { send(QStringLiteral("-break-delete %1").arg(number)); });
+            return there;
+        }
         if (std::any_of(m_breakpoints.begin(), m_breakpoints.end(), [&](const auto &x) { return same(x, added); })) {
             removeBreakpoint(added.number);
             return false;
@@ -835,6 +933,13 @@ void GdbSession::addBreakpoint(const Breakpoint &wanted)
         m_breakpoints.push_back(added);
         return true;
     };
+    const auto format = logFormat(wanted.log);
+    if (!format || (!wanted.log.isEmpty() && wanted.kind != Kind::Code)) {
+        emit message(!format ? tr("Each { in a message needs a } after an expression, such as {g_motor.speed}. Write {{ or }} for the character itself.")
+                             : tr("Only breakpoints in code can log a message."));
+        emit breakpointsChanged(); // back to the old one
+        return;
+    }
     whenListed([=, this] { whileHalted([=, this] {
         if (wanted.kind != Kind::Code) {
             const QString option = wanted.kind == Kind::Read ? QStringLiteral("-r ") : wanted.kind == Kind::Access ? QStringLiteral("-a ") : QString();
@@ -859,9 +964,21 @@ void GdbSession::addBreakpoint(const Breakpoint &wanted)
             });
             return;
         }
-        QString command = QStringLiteral("-break-insert ");
-        if (!wanted.condition.isEmpty())
-            command += QStringLiteral("-c %1 ").arg(miQuote(wanted.condition));
+        const bool logs = !wanted.log.isEmpty(), checked = logs && !format->expressions.isEmpty();
+        QString command = logs ? QStringLiteral("-dprintf-insert ") : QStringLiteral("-break-insert ");
+        QString condition = wanted.condition;
+        if (checked) {
+            // GDB would only find a mistake on getting there, but checks a condition at once. The real one follows.
+            condition = QLatin1Char('(') + format->expressions.join(QStringLiteral("),("));
+            condition += wanted.condition.isEmpty() ? QStringLiteral("),1") : QStringLiteral("),(%1)").arg(wanted.condition);
+            if (!m_canLogValues) {
+                emit message(tr("Values in messages need GDB 13 or newer."));
+                emit breakpointsChanged();
+                return;
+            }
+        }
+        if (!condition.isEmpty())
+            command += QStringLiteral("-c %1 ").arg(miQuote(condition));
         if (!wanted.enabled)
             command += QStringLiteral("-d ");
         QString file = nameInElf(wanted.file);
@@ -879,9 +996,18 @@ void GdbSession::addBreakpoint(const Breakpoint &wanted)
         }
         const QString place = file.isEmpty() ? miQuote(wanted.expression)
                                              : QStringLiteral("--source %1 --line %2").arg(miQuote(file)).arg(line);
-        send(command + place, [=, this](const MiRecord &r) {
+        if (logs) {
+            m_logs[++m_lastLog] = *format;
+            command += place + QLatin1Char(' ') + QStringLiteral("\"\\a%1%2\\n\"").arg(m_lastLog).arg(QStringLiteral("\\a%V").repeated(format->expressions.size()));
+            for (const QString &e : format->expressions)
+                command += QLatin1Char(' ') + miQuote(e);
+        } else {
+            command += place;
+        }
+        send(command, [=, this](const MiRecord &r) {
             if (r.name == QLatin1String("error")) {
                 emit message(r.data[QStringLiteral("msg")].toString());
+                emit breakpointsChanged(); // a typed change was refused
                 return;
             }
             const QVariantMap b = r.data[QStringLiteral("bkpt")].toMap();
@@ -889,6 +1015,8 @@ void GdbSession::addBreakpoint(const Breakpoint &wanted)
                                  : b[QStringLiteral("locations")].toList().value(0).toMap();
             Breakpoint added = wanted;
             added.number = b[QStringLiteral("number")].toInt();
+            if (checked)
+                whileHalted([this, number = added.number, wanted] { send(QStringLiteral("-break-condition %1 %2").arg(number).arg(wanted.condition)); });
             added.hits = 0;
             added.function = at[QStringLiteral("func")].toString();
             added.addresses.clear();

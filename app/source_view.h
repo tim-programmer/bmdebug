@@ -18,7 +18,7 @@ class SourceEdit : public QPlainTextEdit {
 public:
     explicit SourceEdit(const QString &path, QWidget *parent = nullptr);
 
-    enum class Mark { On, Off, Conditional };
+    enum class Mark { On, Off, Conditional, Log };
     const QString &path() const { return m_path; }
     void setCodeLines(const QSet<int> &lines);
     void setMarks(const QHash<int, Mark> &marks);

@@ -184,7 +184,10 @@ void SourceEdit::paintMargin(QPaintEvent *event)
         if (const auto mark = m_marks.constFind(line); mark != m_marks.constEnd()) {
             p.setPen(QPen(red, 1.5));
             p.setBrush(*mark == Mark::Off ? QBrush(Qt::NoBrush) : QBrush(red));
-            p.drawEllipse(c, radius, radius);
+            if (*mark == Mark::Log) // does not stop, so it looks unlike one that does
+                p.drawPolygon(QPolygonF{{c.x() - radius * 1.2, c.y()}, {c.x(), c.y() - radius * 1.2}, {c.x() + radius * 1.2, c.y()}, {c.x(), c.y() + radius * 1.2}});
+            else
+                p.drawEllipse(c, radius, radius);
             if (*mark == Mark::Conditional) {
                 p.setPen(Qt::white);
                 p.drawText(QRectF(c.x() - radius, r.top(), 2 * radius, r.height()), Qt::AlignCenter, QStringLiteral("?"));

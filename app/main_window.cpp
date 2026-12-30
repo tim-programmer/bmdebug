@@ -313,6 +313,11 @@ MainWindow::MainWindow()
     connect(m_traffic, &TrafficPanel::switched, this, &MainWindow::trafficSwitched);
     m_log = new LogPanel;
     m_logDock = addPanel(tr("Log"), "log", m_log, Qt::BottomDockWidgetArea);
+    connect(m_debugger, &Debugger::logWanted, this, [this] {
+        m_logDock->show();
+        m_logDock->raise();
+    });
+    connect(&m_debugger->gdb(), &GdbSession::logged, m_log, [this](const QString &text) { m_log->add(QStringLiteral("» ") + text); });
     connect(statusBar(), &QStatusBar::messageChanged, m_log, [this](const QString &text) {
         if (!text.isEmpty())
             m_log->add(text);
@@ -2876,7 +2881,9 @@ void MainWindow::showStatus(const probe::LiveSampler::Status &status)
         if (!halted) {
             m_loggedHalt.clear();
         } else if (status.haltReason != probe::RunControl::Reason::Step && status.haltReason != probe::RunControl::Reason::Request) {
-            if (const QString text = haltText(status); text != m_loggedHalt)
+            // While GDB has it running, it stops only for a moment, to check a condition or log a message.
+            const bool passing = m_debugger->gdb().state() == GdbSession::State::Running;
+            if (const QString text = haltText(status); !passing && text != m_loggedHalt)
                 m_log->add(m_loggedHalt = text);
         }
         if (gdb)
