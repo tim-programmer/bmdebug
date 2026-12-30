@@ -1208,6 +1208,8 @@ void MainWindow::showTask(const probe::RtosTask &task)
     }
     if (task.state == probe::RtosTask::State::Running)
         gdb.showCore();
+    else if (!task.savedStack)
+        statusBar()->showMessage(tr("The kernel has no task for this, and so no call stack."), 8000);
     else
         gdb.showTask(QString::fromUtf8(task.name), task.savedStack);
 }
@@ -1352,7 +1354,7 @@ void MainWindow::updateLoad()
     }
     const auto rank = [&](const PlotWidget::TaskRow &r) {
         const auto it = m_seen.find(r.id);
-        return std::pair(r.idle, isInterrupt(r.id) ? std::numeric_limits<int>::min() : it != m_seen.end() ? -int(it->second.basePriority) : 0);
+        return std::pair(r.idle, isInterrupt(r.id) ? std::numeric_limits<int>::min() : it != m_seen.end() ? (m_rtos->lowIsUrgent() ? 1 : -1) * int(it->second.basePriority) : 0);
     };
     std::stable_sort(rows.begin(), rows.end(), [&](const auto &a, const auto &b) { return rank(a) < rank(b); });
     m_plot->setTasks(std::move(rows));

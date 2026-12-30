@@ -20,6 +20,7 @@
 #include <QTreeView>
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <map>
 #include <thread>
@@ -351,6 +352,133 @@ static void testWrap(const QString &elf)
     CHECK(wraps == 1 && most > 62'000 && most < 65'536 && fewer == 0 && rows > 8);
 }
 
+// ThreadX, which has no task for when there is nothing to do.
+static void testThreadX(const QString &elf, const QString &shots)
+{
+    using Session = GdbSession::State;
+    MainWindow w;
+    w.resize(1500, 950);
+    w.show();
+    CHECK(w.openElf(elf));
+    w.start();
+    const auto summary = [&] { return w.tasks()->summary()->text(); };
+    const auto text = [&](const char *task, int column) { return cell(w, task, column).data().toString(); };
+    WAIT(summary().startsWith("ThreadX, ") && summary().contains(" tasks, tick "));
+    std::printf("      %s\n", qPrintable(summary()));
+    // One comes and goes all the time. The table should not look unfinished because of that.
+    int sure = 0;
+    for (int i = 0; i < 100; i++, QTest::qWait(30))
+        sure += !summary().contains(" so far");
+    std::printf("      complete in %d of 100\n", sure);
+    CHECK(sure > 75);
+    WAIT(text("receiver", TaskModel::WaitingFor) == "data in queue commands");
+    CHECK(text("sender", TaskModel::WaitingFor) == "space in queue full");
+    CHECK(text("signalled", TaskModel::WaitingFor) == "semaphore signal");
+    CHECK(text("events", TaskModel::WaitingFor) == "event flags events (0x5)");
+    CHECK(text("hungry", TaskModel::WaitingFor) == "memory of heap");
+    CHECK(text("blocked", TaskModel::WaitingFor) == "a block of blocks");
+    CHECK(text("wanter", TaskModel::WaitingFor) == "mutex lock, held by holder");
+    CHECK(text("holder", TaskModel::Priority) == "3 (own 12)");
+    CHECK(text("stopped", TaskModel::State) == "suspended" && text("finished", TaskModel::State) == "deleted");
+    CHECK(w.tasks()->hints()->isHidden());
+    CHECK(text("(idle)", TaskModel::Priority).isEmpty() && text("(idle)", TaskModel::StackNow).isEmpty());
+    // The most urgent at the top, and that is the lowest number.
+    const auto *rows = w.tasks()->table()->model();
+    CHECK(rows->index(0, 0).data().toString() == "System Timer Thread" && rows->index(rows->rowCount() - 1, 0).data().toString() == "(idle)");
+    CHECK(text("worker", TaskModel::TicksLeft).remove(',').toInt() <= 10);
+    // Once the thread has gone as deep as it goes, it counts the rest itself.
+    const Program program = readProgram(elf.toStdString());
+    CHECK(w.setPlotted("g_deep_free", true));
+    WAIT(w.history().end() > w.history().begin() && std::isfinite(w.history().value(0, w.history().end() - 1)) && !text("deep", TaskModel::StackPeak).isEmpty());
+    const int unused = int(w.history().value(0, w.history().end() - 1));
+    std::printf("      deep: %s, %d never used\n", qPrintable(text("deep", TaskModel::StackPeak)), unused);
+    WAIT(text("deep", TaskModel::StackPeak) == QString("%1 of 1,024").arg(1024 - unused));
+    CHECK(w.setPlotted("g_deep_free", false));
+
+    // The timeline. The worker runs 9,000 rounds of a loop every 10 ms, so it has a good part of the time.
+    auto *plot = w.findChild<PlotWidget *>();
+    const auto names = [&] {
+        QStringList n;
+        for (const auto &r : plot->tasks())
+            n << r.name;
+        return n;
+    };
+    WAIT(names().contains("worker") && names().contains("quick") && names().contains("(idle)"));
+    std::printf("      rows: %s\n", qPrintable(names().join(", ")));
+    // The most urgent one first.
+    CHECK(names().indexOf("quick") < names().indexOf("worker") && names().indexOf("worker") < names().indexOf("(idle)"));
+    QTest::qWait(3000);
+    const double end = w.taskHistory().time(w.taskHistory().end() - 1);
+    std::map<QString, double> load;
+    double sum = 0;
+    for (const auto &[id, share] : taskLoad(w.taskHistory(), end - 2, end)) {
+        sum += share;
+        for (const auto &r : plot->tasks())
+            if (r.id == id)
+                load[r.name] = share;
+    }
+    for (const auto &[name, share] : load)
+        std::printf("      %s %.1f%%\n", qPrintable(name), 100 * share);
+    CHECK(std::abs(sum - 1) < 1e-9 && load["worker"] > 0.1 && load["(idle)"] > 0.2 && load["(idle)"] < 0.9);
+    WAIT(summary().contains("% busy") && text("(idle)", TaskModel::Load).endsWith("%"));
+    std::printf("      %s\n", qPrintable(summary()));
+    // With interrupts. Waiting inside PendSV is not one.
+    w.tasks()->setInterrupts(true);
+    QTest::qWait(2500);
+    const auto percent = [&](const char *row) { return 100 * cell(w, row, TaskModel::Load).data(TaskModel::SortRole).toDouble(); };
+    std::printf("      idle %.1f%%, interrupts %.1f%%\n", percent("(idle)"), percent("(interrupts)"));
+    CHECK(percent("(idle)") > 20 && percent("(interrupts)") > 0.1 && percent("(interrupts)") < 20);
+    int ids = 0;
+    for (int i = 0; i < rows->rowCount(); i++)
+        ids += rows->index(i, 0).data().toString() == "(idle)";
+    CHECK(ids == 1 && rows->index(0, 0).data().toString() == "(interrupts)");
+    w.grab().save(shots + "/threadx.png");
+    w.tasks()->setInterrupts(false);
+
+    // Where they wait.
+    auto &gdb = w.debugger()->gdb();
+    const auto place = [&] {
+        const auto &f = gdb.frames();
+        return size_t(gdb.currentFrame()) < f.size() ? f[size_t(gdb.currentFrame())] : GdbSession::Frame{};
+    };
+    w.toggleHalt();
+    WAIT(w.status().core == RunControl::State::Halted);
+    QTest::qWait(1000);
+    for (const auto &[task, function] : std::initializer_list<std::pair<const char *, const char *>>{
+             {"receiver", "receiver"}, {"sender", "sender"}, {"signalled", "signalled"}, {"events", "events"}, {"hungry", "hungry"},
+             {"blocked", "blocked"}, {"stopped", "stopped"}, {"holder", "holder"}, {"wanter", "wanter"}, {"sleeper", "sleeper"}, {"filter", "settle"}}) {
+        emit w.tasks()->table()->activated(cell(w, task, 0));
+        CHECK(QTest::qWaitFor([&] { return gdb.shownTask() == task && place().line > 0 && std::any_of(gdb.frames().begin(), gdb.frames().end(), [&](const auto &f) { return f.function == function; }); }, 5000));
+        QStringList calls;
+        for (const auto &f : gdb.frames())
+            calls << f.function;
+        std::printf("      %s: %s\n", task, qPrintable(calls.join(" < ")));
+        CHECK(!calls.contains("??") && calls.size() < 12);
+    }
+    const auto held = [&] {
+        for (const auto &v : gdb.locals())
+            if (v.name == "held")
+                return v.value;
+        return QString();
+    };
+    // It is in the kernel. Two calls up is what called it.
+    for (int i = 0; i < int(gdb.frames().size()); i++)
+        if (gdb.frames()[size_t(i)].function == "settle")
+            gdb.selectFrame(i);
+    WAIT(held() == "7.5");
+    w.grab().save(shots + "/threadx-stack.png");
+    gdb.showCore();
+    WAIT(gdb.shownTask().isEmpty());
+    // The idle one has no stack to show.
+    emit w.tasks()->table()->activated(cell(w, "(idle)", 0));
+    QTest::qWait(500);
+    CHECK(gdb.shownTask().isEmpty() && gdb.state() == Session::Halted);
+    gdb.resume();
+    WAIT(gdb.state() == Session::Running);
+    w.stop();
+    QTest::qWait(300);
+}
+
 // Another program runs than that of the ELF.
 static void testOther(const QString &elf, const QString &shots)
 {
@@ -377,9 +505,9 @@ try {
     QApplication::setApplicationName("rtos-test");
     QSettings().clear();
     if (argc < 3)
-        return std::puts("usage: rtos_test RTOS_ELF SCREENSHOT_DIR [minimal|wrap|other]"), 2;
+        return std::puts("usage: rtos_test RTOS_ELF SCREENSHOT_DIR [minimal|wrap|other|threadx]"), 2;
     if (argc > 3 && argv[3] != std::string("minimal")) {
-        argv[3] == std::string("wrap") ? testWrap(argv[1]) : testOther(argv[1], argv[2]);
+        argv[3] == std::string("wrap") ? testWrap(argv[1]) : argv[3] == std::string("threadx") ? testThreadX(argv[1], argv[2]) : testOther(argv[1], argv[2]);
         std::printf("%d failures\n", failures);
         return failures != 0;
     }

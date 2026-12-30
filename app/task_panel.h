@@ -21,6 +21,7 @@ public:
     void setTasks(const std::vector<probe::RtosTask> &tasks); // in order of `id`
     void setLoad(std::map<uint32_t, double> load); // shares of the core's time by task
     void setLive(bool live);
+    void setLowIsUrgent(bool low) { m_lowIsUrgent = low; } // before setTasks()
     bool isLive() const { return m_live; }
     const probe::RtosTask &task(int row) const { return m_tasks[size_t(row)]; }
 
@@ -32,7 +33,7 @@ public:
 private:
     std::vector<probe::RtosTask> m_tasks;
     std::map<uint32_t, double> m_load;
-    bool m_live = false;
+    bool m_live = false, m_lowIsUrgent = false;
 };
 
 class TaskPanel : public QWidget {

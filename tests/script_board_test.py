@@ -18,6 +18,7 @@ import bmdebug  # noqa: E402
 POC = ROOT / "poc/firmware/build/poc.elf"
 FLASH = ROOT / "poc/firmware/build/poc-flash.elf"
 RTOS = ROOT / "poc/rtos/build/rtos.elf"
+THREADX = ROOT / "poc/threadx/build/threadx.elf"
 FAULTS = ROOT / "poc/faults/build/faults.elf"
 WINDOW = os.environ.get("SCRIPT_WINDOW")
 connect = bmdebug.window if WINDOW else bmdebug.connect
@@ -249,6 +250,21 @@ def test_tasks(board):
         assert load.interrupts and all(1 < n < 200 for n in load.interrupts)
         print(load, load.interrupts)
         assert r.profile(0.5)["busy"] > 0.02
+
+
+def test_threadx(board):
+    board.close()
+    with connect(THREADX) as r:
+        r.program()
+        time.sleep(0.5)  # before, RAM can still hold what an earlier run left
+        r.wait_until("_tx_timer_system_clock > 500")
+        tasks = {x["name"]: x for x in r.tasks()}
+        assert tasks["(idle)"]["idle"] and tasks["(idle)"]["priority"] is None and tasks["wanter"]["priority"] == 3
+        assert tasks["wanter"]["waiting_for"] == "mutex lock, held by holder" and tasks["worker"]["stack_size"] == 640
+        load = r.load(1)
+        assert math.isclose(sum(load.tasks.values()) + sum(load.interrupts.values()), 1)
+        assert 0.2 < load.idle == load["(idle)"] < 0.9 and load["worker"] > 0.1 and 0 < sum(load.interrupts.values()) < 0.2
+        print(load, load.interrupts)
 
 
 def test_faults(board, tmp_path):

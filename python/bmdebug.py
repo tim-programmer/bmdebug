@@ -614,13 +614,13 @@ class Target:
         return _Running(self, Load())
 
     def load(self, seconds=1):
-        """How much of the time each FreeRTOS task, and the interrupts, have the core."""
+        """How much of the time each task of FreeRTOS or ThreadX, and the interrupts, have the core."""
         with self.measuring_load() as load:
             time.sleep(seconds)
         return load
 
     def tasks(self):
-        """The FreeRTOS tasks: dictionaries with name, state, priority, idle, waiting_for, stack_size and
+        """The tasks of FreeRTOS or ThreadX: dictionaries with name, state, priority, idle, waiting_for, stack_size and
         stack_peak, the most it ever used. These two are in bytes, or None if the program does not tell."""
         return self._ask("tasks")
 

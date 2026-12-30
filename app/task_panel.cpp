@@ -13,6 +13,7 @@
 #include <QSortFilterProxyModel>
 #include <QTreeView>
 #include <QVBoxLayout>
+#include <algorithm>
 #include <utility>
 
 namespace {
@@ -89,7 +90,7 @@ QVariant TaskModel::headerData(int section, Qt::Orientation orientation, int rol
     if (role == Qt::ToolTipRole && section == Load)
         return tr("Share of the core's time over the last second, or over the visible part of a frozen plot.\n"
                   "Interrupts count for the task that they interrupt, unless they have a row of their own.\n"
-                  "Without the timeline it comes from FreeRTOS's own run-time counters, if it has them.");
+                  "Without the timeline it comes from the kernel's own run-time counters, if it has them.");
     if (role == Qt::ToolTipRole && section == Number)
         return tr("Counts up with every task that is created, so it tells apart two of the same name");
     if (role == Qt::ToolTipRole && section == StackNow)
@@ -122,7 +123,7 @@ QVariant TaskModel::data(const QModelIndex &index, int role) const
         case Name: return QString::fromUtf8(t.name);
         case State: return stateText(t.state);
         case Priority:
-            return t.priority == t.basePriority ? locale.toString(t.priority) : tr("%1 (own %2)").arg(t.priority).arg(t.basePriority);
+            return !t.id ? QString() : t.priority == t.basePriority ? locale.toString(t.priority) : tr("%1 (own %2)").arg(t.priority).arg(t.basePriority);
         case Load:
             return m_load.empty() ? QString() : load == m_load.end() ? QStringLiteral("–")
                    : load->second < 0.001 ? tr("< 0.1%") : tr("%L1%").arg(100 * load->second, 0, 'f', 1);
@@ -136,7 +137,7 @@ QVariant TaskModel::data(const QModelIndex &index, int role) const
         switch (index.column()) {
         case Name: return QString::fromUtf8(t.name).toLower();
         case State: return int(t.state);
-        case Priority: return t.priority;
+        case Priority: return m_lowIsUrgent && !isInterrupt(t.id) ? -double(t.priority) : double(t.priority); // the most urgent is the highest
         case Load: return load == m_load.end() ? 0.0 : load->second;
         case WaitingFor: return QString::fromStdString(t.waitingFor);
         case TicksLeft: return t.ticksLeft ? double(*t.ticksLeft) : 1e12;
@@ -154,6 +155,8 @@ QVariant TaskModel::data(const QModelIndex &index, int role) const
             return tr("Less than a tenth of this stack was left");
         if (index.column() == Priority && t.priority != t.basePriority)
             return tr("Raised because a more urgent task waits for a mutex that this one holds");
+        if (!t.id)
+            return index.column() == Name ? tr("When no task has anything to do. The kernel has no task for that.") : QVariant();
         if (index.column() == Name)
             return tr("Double-click for the call stack\nControl block at 0x%1").arg(t.id, 8, 16, QLatin1Char('0'));
         return index.column() == WaitingFor ? data(index, Qt::DisplayRole) : QVariant();
@@ -251,6 +254,7 @@ TaskPanel::TaskPanel(QWidget *parent) : QWidget(parent)
 
 void TaskPanel::show(const probe::Rtos &rtos)
 {
+    m_model->setLowIsUrgent(rtos.lowIsUrgent());
     m_tasks = rtos.tasks();
     showTasks();
     if (!rtos.tasks().empty())
@@ -265,7 +269,7 @@ void TaskPanel::show(const probe::Rtos &rtos)
     QStringList lines;
     for (const auto &h : rtos.hints())
         lines << QString::fromStdString(h);
-    m_hints->setText(lines.isEmpty() ? QString() : tr("To see more, set in FreeRTOSConfig.h:") + QLatin1Char('\n') + lines.join(QLatin1Char('\n')));
+    m_hints->setText(lines.isEmpty() ? QString() : tr("To see more, set in %1:").arg(QString::fromStdString(rtos.settings())) + QLatin1Char('\n') + lines.join(QLatin1Char('\n')));
     if (!rtos.doubt().empty())
         m_hints->setText(tr("Perhaps the target runs another program than this ELF, or another build of it. Or something has written over the kernel's variables."));
     m_hints->setVisible(!m_hints->text().isEmpty());
@@ -327,6 +331,7 @@ void TaskPanel::showTasks()
             first.push_back(all);
         }
         rows.insert(rows.begin(), first.begin(), first.end());
+        std::stable_sort(rows.begin(), rows.end(), [](const auto &a, const auto &b) { return a.id < b.id; });
     }
     m_model->setTasks(rows);
 }

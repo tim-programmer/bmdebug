@@ -611,6 +611,125 @@ private slots:
         QCOMPARE(rtos->tasks()[1].ticksLeft.value_or(0), 20u);
     }
 
+    void threads()
+    {
+        using State = probe::RtosTask::State;
+        const auto p = probe::readProgram(TEST_DATA "/threadx.elf");
+        const auto rtos = probe::findRtos(p);
+        QVERIFY(rtos != nullptr);
+        QCOMPARE(rtos->name(), "ThreadX");
+        QCOMPARE(probe::rtosInSymbols(TEST_DATA "/threadx.elf"), "ThreadX");
+        QVERIFY(rtos->lowIsUrgent());
+        Target t{p, {}};
+        const auto call = [&](const std::string &pointer, int slot, const char *name) {
+            const uint32_t at = t.at("names[" + std::to_string(slot) + "]");
+            uint32_t words[2] = {};
+            std::memcpy(words, name, strlen(name));
+            t.memory[at] = words[0];
+            t.memory[at + 4] = words[1];
+            t.set(pointer, at);
+        };
+        const char *const names[] = {"one", "two", "three", "four"};
+        for (int i = 0; i < 4; i++) {
+            const std::string at = "threads[" + std::to_string(i) + "]";
+            const uint32_t stack = t.at("stack[" + std::to_string(i) + "]");
+            call(at + ".tx_thread_name", i, names[i]);
+            t.set(at + ".tx_thread_id", 0x54485244);
+            t.set(at + ".tx_thread_stack_start", stack);
+            t.set(at + ".tx_thread_stack_size", 256);
+            t.set(at + ".tx_thread_stack_ptr", stack + 256 - 40);
+            for (uint32_t a = 0; a < 256; a += 4)
+                t.memory[stack + a] = a < 256 - 80 ? 0xEFEFEFEF : a;
+            t.set(at + ".tx_thread_priority", 5);
+            t.set(at + ".tx_thread_user_priority", 9);
+            t.set(at + ".tx_thread_created_next", t.at("threads[" + std::to_string((i + 1) % 4) + "]"));
+        }
+        call("queue.tx_queue_name", 4, "orders");
+        call("mutex.tx_mutex_name", 5, "lock");
+        t.set("mutex.tx_mutex_owner", t.at("threads[0]"));
+        const uint32_t wheel = t.at("_tx_timer_list");
+        t.set("_tx_timer_current_ptr", wheel + 4 * 30);
+        t.set("threads[1].tx_thread_state", 4); // asleep, and its list comes after the end of the ring
+        t.set("threads[1].tx_thread_timer.tx_timer_internal_list_head", wheel + 4 * 2);
+        t.set("threads[1].tx_thread_timer.tx_timer_internal_remaining_ticks", 100);
+        t.set("threads[2].tx_thread_state", 5);
+        t.set("threads[2].tx_thread_suspend_control_block", t.at("queue"));
+        t.set("threads[3].tx_thread_state", 13);
+        t.set("threads[3].tx_thread_suspend_control_block", t.at("mutex"));
+        t.set("_tx_thread_created_ptr", t.at("threads[0]"));
+        t.set("_tx_thread_created_count", 4);
+        t.set("_tx_timer_system_clock", 1234);
+        t.set("_tx_thread_system_state", 0xF0F0F0F0);
+        const auto rounds = [&](int n) {
+            for (int i = 0; i < n; i++)
+                t.round(*rtos);
+        };
+        rounds(3);
+        QVERIFY(!rtos->started() && rtos->tasks().empty());
+        t.set("_tx_thread_system_state", 0);
+        rounds(20);
+        QVERIFY(rtos->started() && rtos->complete() && rtos->doubt().empty() && rtos->hints().empty());
+        QCOMPARE(rtos->ticks(), 1234u);
+        QCOMPARE(rtos->tasks().size(), size_t(5));
+        QCOMPARE(rtos->count(), 5u);
+        // Nothing runs: that has a row of its own, as the kernel has no thread for it.
+        const auto task = [&](size_t i) { return rtos->tasks()[i]; };
+        QVERIFY(task(0).id == 0 && task(0).idle && task(0).state == State::Running && !task(0).stackSize);
+        QVERIFY(task(1).name == "one" && task(1).state == State::Ready && task(1).priority == 5 && task(1).basePriority == 9);
+        QVERIFY(task(1).stackSize == 256u && task(1).stackUsed == 40u && task(1).stackPeak == 80u);
+        QVERIFY(task(2).name == "two" && task(2).state == State::Blocked && task(2).waitingFor == "delay");
+        QCOMPARE(task(2).ticksLeft.value_or(0), 4u + 1 + 100 - 32);
+        QCOMPARE(task(3).waitingFor, "data in queue orders");
+        t.set("threads[1].tx_thread_timer.tx_timer_internal_remaining_ticks", 6);
+        rounds(1);
+        QCOMPARE(task(2).ticksLeft.value_or(9), 5u);
+        t.set("_tx_timer_current_ptr", wheel + 4 * 3); // read a moment later: past it
+        rounds(1);
+        QCOMPARE(task(2).ticksLeft.value_or(9), 0u);
+        t.set("_tx_timer_current_ptr", wheel + 4 * 30);
+        QVERIFY(!task(3).ticksLeft);
+        QCOMPARE(task(4).waitingFor, "mutex lock, held by one");
+
+        t.set("_tx_thread_current_ptr", t.at("threads[0]"));
+        t.set("queue.tx_queue_enqueued", 1);
+        t.set("threads[3].tx_thread_state", 3);
+        t.memory[t.at("stack[2]") + 100] = 1; // more was used
+        rounds(12);
+        QVERIFY(task(0).state == State::Ready && task(1).state == State::Running && !task(1).stackUsed);
+        QCOMPARE(task(3).waitingFor, "space in queue orders");
+        QCOMPARE(task(3).stackPeak.value_or(0), 256u - 100);
+        QVERIFY(task(4).state == State::Suspended && task(4).waitingFor.empty());
+
+        // One is deleted, and what takes its place starts with a stack that was not used yet.
+        t.set("threads[1].tx_thread_created_next", t.at("threads[3]"));
+        t.set("_tx_thread_created_count", 3);
+        rounds(2);
+        QVERIFY(rtos->complete() && rtos->tasks().size() == 4 && task(3).name == "four");
+        t.set("threads[1].tx_thread_created_next", t.at("threads[2]"));
+        // It is in the ring, but was read before it was made.
+        t.set("threads[2].tx_thread_id", 0);
+        rounds(1);
+        QVERIFY(rtos->complete() && rtos->tasks().size() == 4);
+        t.set("threads[2].tx_thread_id", 0x54485244);
+        t.memory[t.at("stack[2]") + 100] = 0xEFEFEFEF;
+        rounds(12);
+        QVERIFY(rtos->complete() && rtos->tasks().size() == 5);
+        QCOMPARE(task(3).stackPeak.value_or(0), 80u);
+
+        // Another program than this one, for more than a moment.
+        t.set("threads[0].tx_thread_id", 1);
+        rounds(2);
+        QVERIFY(rtos->doubt().empty());
+        rounds(4);
+        QVERIFY(!rtos->doubt().empty() && rtos->tasks().empty() && !rtos->complete());
+        t.set("threads[0].tx_thread_id", 0x54485244);
+        rounds(20);
+        QVERIFY(rtos->doubt().empty() && rtos->complete());
+        t.set("_tx_thread_created_count", 50000);
+        rounds(4);
+        QVERIFY(!rtos->doubt().empty());
+    }
+
     // What a kernel built with configUSE_TRACE_FACILITY and run-time counters tells as well.
     void tracedTasks()
     {
@@ -1682,13 +1801,14 @@ private slots:
 
     void savedRegisters_data()
     {
-        QTest::addColumn<QList<int>>("head"); // -1: PSPLIM and such, -2: EXC_RETURN, else the register
+        QTest::addColumn<QList<int>>("head"); // -1: PSPLIM and such, -2: EXC_RETURN, -3: S16-S31, else the register
         QTest::addColumn<uint>("ret");
         const QList<int> r = {4, 5, 6, 7, 8, 9, 10, 11};
         QTest::newRow("M3") << r << 0u;
         QTest::newRow("M4F") << r + QList<int>{-2} << 0xFFFFFFFDu;
         QTest::newRow("M4F with FPU") << r + QList<int>{-2} << 0xFFFFFFEDu;
         QTest::newRow("M0 since V11") << QList<int>{-2} + r << 0xFFFFFFFDu;
+        QTest::newRow("ThreadX with FPU") << QList<int>{-2, -3} + r << 0xFFFFFFEDu;
         QTest::newRow("M33") << QList<int>{-1, -2} + r << 0xFFFFFFBCu;
         QTest::newRow("M33 with FPU") << QList<int>{-1, -2} + r << 0xFFFFFFACu;
         QTest::newRow("M33 with TrustZone") << QList<int>{-1, -1, -2} + r << 0xFFFFFFBCu;
@@ -1716,11 +1836,18 @@ private slots:
         };
         for (const bool aligned : {false, true}) {
             Ram ram;
+            const auto high = [&] {
+                for (uint32_t i = 16; i < 32; i++)
+                    ram.words.push_back(0x200 + i);
+            };
             for (const int h : head)
-                ram.words.push_back(h == -1 ? 0x20000100u : h == -2 ? ret : 0x100u + uint32_t(h));
+                if (h == -3)
+                    high();
+                else
+                    ram.words.push_back(h == -1 ? 0x20000100u : h == -2 ? ret : 0x100u + uint32_t(h));
             const bool fpu = ret && !(ret & 0x10);
-            for (uint32_t i = 16; fpu && i < 32; i++)
-                ram.words.push_back(0x200 + i);
+            if (fpu && !head.contains(-3))
+                high();
             for (const uint32_t i : {0, 1, 2, 3, 12})
                 ram.words.push_back(0x100 + i);
             ram.words.insert(ram.words.end(), {0x08000101, 0x08000200, 0x61000000u | uint32_t(aligned) << 9 | uint32_t(fpu) << 20});

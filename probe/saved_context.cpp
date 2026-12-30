@@ -28,7 +28,7 @@ constexpr Layout kLayouts[] = {
     {5, 6, 14},  // both of these with four words for pointer authentication
     {6, 7, 15},
     {8, 0, 9},   // Cortex-M4F and M7: R4-R11, LR
-    {0, 1, 9},   // Cortex-M0 since V11: LR, R4-R11
+    {0, 1, 9},   // Cortex-M0 since V11, and ThreadX: LR, R4-R11
     {-1, 0, 8},  // Cortex-M3, and M0 before: R4-R11
 };
 
@@ -43,10 +43,13 @@ std::optional<std::map<uint8_t, uint32_t>> readSavedRegisters(Memory &memory, ui
         if (l.exceptionReturn >= 0 && !isExceptionReturn(saved[size_t(l.exceptionReturn)]))
             continue;
         const bool fpu = l.exceptionReturn >= 0 && !(saved[size_t(l.exceptionReturn)] & 0x10);
-        const uint32_t high = sp + 4 * uint32_t(l.frame), frame = high + (fpu ? 64 : 0);
-        std::vector<uint32_t> f;
+        const bool threadX = fpu && l.exceptionReturn == 0; // LR, S16-S31, R4-R11
+        const uint32_t high = threadX ? sp + 4 : sp + 4 * uint32_t(l.frame), frame = sp + 4 * uint32_t(l.frame) + (fpu ? 64 : 0);
+        std::vector<uint32_t> f, low(saved.begin() + l.r4, saved.begin() + l.r4 + 8);
         try {
             f = readWords(memory, frame, fpu ? 26 : 8);
+            if (threadX)
+                low = readWords(memory, high + 64, 8);
         } catch (const std::exception &) { // beyond the end of the memory
             memory.clearErrors();
             continue;
@@ -60,7 +63,7 @@ std::optional<std::map<uint8_t, uint32_t>> readSavedRegisters(Memory &memory, ui
         for (uint8_t i = 0; i < 4; i++)
             r[i] = f[i];
         for (uint8_t i = 0; i < 8; i++)
-            r[uint8_t(4 + i)] = saved[size_t(l.r4 + i)];
+            r[uint8_t(4 + i)] = low[i];
         r[12] = f[4];
         r[14] = f[5];
         r[15] = pc;

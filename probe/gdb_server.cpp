@@ -223,6 +223,7 @@ private:
     const std::shared_ptr<const GdbServer::Target> m_target;
     std::unique_ptr<Rtos> m_rtos; // null without one
     std::optional<uint32_t> m_interruptedStack; // the stack pointer of the task under an interrupt
+    bool m_idle = false;          // there are threads, but none has the core
     bool m_listed = false;        // m_rtos is as of this halt
     std::string m_threads;        // the document that GDB is reading
     uint32_t m_current = 1;       // the thread that has the core: a task's id, or 1 if there are none
@@ -300,7 +301,7 @@ void Session::findCurrent(Memory &m, RunControl &c)
 {
     // GDB takes the one it is told about for the selected one, too.
     m_selected = 0;
-    m_listed = false;
+    m_listed = m_idle = false;
     const uint32_t before = std::exchange(m_current, 1);
     const auto stack = std::exchange(m_interruptedStack, {});
     if (!m_rtos)
@@ -326,8 +327,10 @@ void Session::findCurrent(Memory &m, RunControl &c)
     if (!m_rtos->started() || !m_rtos->doubt().empty())
         return;
     try {
-        if (const uint32_t id = m.read32(m_rtos->current()->address); id > 1 && id < 0x80000000)
+        const uint32_t id = m.read32(m_rtos->current()->address);
+        if (id > 1 && id < 0x80000000)
             m_current = id;
+        m_idle = id == 0;
     } catch (const std::exception &) {
         m.clearErrors();
     }
@@ -630,7 +633,7 @@ std::string Session::threadList()
     core([&](Memory &m, RunControl &) { findTasks(m); });
     std::string xml = "<?xml version=\"1.0\"?><threads>";
     bool current = false;
-    if (m_current != 1) // or there are none now
+    if (m_current != 1 || m_idle) // or there are none now
         for (const auto &t : m_rtos->tasks()) {
             if (t.id <= 1 || t.id >= 0x80000000) // GDB on Windows has 32 bits, with a sign
                 continue;
@@ -647,7 +650,7 @@ std::string Session::threadList()
                    (t.waitingFor.empty() ? "" : ", waits for " + escaped(t.waitingFor)) + "</thread>";
         }
     if (!current) // GDB was told that it is there
-        xml += "<thread id=\"" + hexNumber(m_current) + "\"/>";
+        xml += "<thread id=\"" + hexNumber(m_current) + (m_idle ? "\" name=\"(idle)\">running</thread>" : "\"/>");
     return xml + "</threads>";
 }
 

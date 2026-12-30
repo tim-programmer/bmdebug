@@ -2,6 +2,7 @@
 // control block says which list it is in and what it waits for, so that a task needs just its
 // own block to be described. Its neighbours in the lists lead to the other tasks.
 #include "probe/rtos.h"
+#include "probe/stack_use.h"
 
 #include <algorithm>
 #include <cstring>
@@ -16,7 +17,6 @@ using State = RtosTask::State;
 constexpr uint32_t kFill = 0xA5A5A5A5;
 constexpr size_t kMaxTasks = 256, kMaxHandles = 512;
 constexpr uint32_t kStackWords = 96;    // read per round to check how much was ever used
-constexpr uint32_t kProbes = 7;         // words tried at once in searching for that
 constexpr uint32_t kMostTasks = 1000;
 constexpr unsigned kSure = 3, kEmpty = 10; // rounds that make no sense, until that is said
 constexpr unsigned kMissing = 2;        // rounds until a task that makes no sense is no longer shown
@@ -302,19 +302,10 @@ public:
 
 private:
     enum class Kind { Ready, Delayed, Pending, Suspended, Deleted };
-    struct Task {
+    struct Task : StackUse {
         RtosTask info;
         bool shown = false, expected = false;
         unsigned missing = 0;
-        uint32_t stack = 0;
-        // Unused stack still holds the pattern it was filled with. A search finds where that
-        // ends, but it may take a gap in the used part for the end. So a slower pass from the
-        // far end checks every word.
-        uint32_t used = 0;   // the lowest address known to have been used
-        uint32_t unused = 0; // the search goes on between here and there
-        uint32_t next = 0;   // where the slow pass is
-        bool settled() const { return used <= unused + 4; }
-        std::vector<std::pair<uint32_t, uint32_t>> scan; // address and words, asked for this round
     };
     struct Object { // what a list of waiting tasks belongs to
         std::string text, held;
@@ -475,9 +466,7 @@ private:
         }
 
         if (task.stack != *stack) {
-            task.stack = *stack;
-            task.used = top;
-            task.unused = task.next = *stack;
+            task.begin(*stack, top);
             t.stackSize = declaredSize(*stack);
         }
         if (m_stackEnd && !t.stackSize) // points to the last word, or the one before it if that is better aligned
@@ -524,25 +513,7 @@ private:
 
     void scanStack(const Snapshot &s, Task &task)
     {
-        for (const auto &[from, count] : task.scan)
-            for (uint32_t i = 0; i < count; i++) {
-                const uint32_t a = from + 4 * i;
-                const auto v = word(s, a);
-                if (!v || a >= task.used)
-                    break;
-                if (*v != kFill) {
-                    task.used = a;
-                    task.unused = std::min(task.unused, task.stack); // there may be more before it
-                    break;
-                }
-                m_filled |= a == task.stack;
-                task.unused = std::max(task.unused, a);
-                if (a == task.next)
-                    task.next = a + 4;
-            }
-        task.scan.clear();
-        if (task.next >= task.used)
-            task.next = task.stack;
+        m_filled |= task.look(s, kFill);
         task.info.stackPeak.reset();
         if (m_filled && task.settled() && task.info.stackSize)
             task.info.stackPeak = task.stack + *task.info.stackSize - task.used;
@@ -555,14 +526,7 @@ private:
         for (auto &[tcb, task] : m_known) {
             if (!task.shown || task.used <= task.stack)
                 continue;
-            task.scan.push_back({task.next, std::min(each, (task.used - task.next) / 4)});
-            const uint32_t left = (task.used - task.unused) / 4;
-            if (!task.settled())
-                for (uint32_t i = 1; i <= std::min(kProbes, left - 1); i++)
-                    task.scan.push_back({task.unused + 4 * uint32_t(uint64_t(left) * i / (std::min(kProbes, left - 1) + 1)), 1});
-            // Where it would grow next.
-            const uint32_t below = std::min(4u, (task.used - task.stack) / 4);
-            task.scan.push_back({task.used - 4 * below, below});
+            task.plan(each);
         }
     }
 

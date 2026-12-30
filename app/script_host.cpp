@@ -982,7 +982,7 @@ std::unique_ptr<Rtos> ScriptHost::readTasks(bool stacks)
 {
     auto rtos = findRtos(elf());
     if (!rtos)
-        fail(QStringLiteral("the program has no FreeRTOS, or was built without debug information for it"));
+        fail(QStringLiteral("the program has no FreeRTOS or ThreadX, or was built without debug information for it"));
     Watcher reader;
     for (int i = 0; i < 60; i++) { // each round finds what the next one has to look at
         std::vector<uint32_t> words;
@@ -1017,7 +1017,7 @@ QJsonValue ScriptHost::tasks()
         case RtosTask::State::Deleted: state = "deleted"; break;
         }
         const auto known = [](const std::optional<uint32_t> &v) { return v ? QJsonValue(qint64(*v)) : QJsonValue(); };
-        all.append(QJsonObject{{"name", QString::fromStdString(t.name)}, {"state", state}, {"idle", t.idle}, {"priority", qint64(t.priority)},
+        all.append(QJsonObject{{"name", QString::fromStdString(t.name)}, {"state", state}, {"idle", t.idle}, {"priority", t.id ? QJsonValue(qint64(t.priority)) : QJsonValue()},
                                {"waiting_for", QString::fromStdString(t.waitingFor)}, {"stack_size", known(t.stackSize)}, {"stack_peak", known(t.stackPeak)}});
     }
     return all;

@@ -208,7 +208,7 @@ tasks and call stacks without the board. It holds all of the RAM, which can incl
 
 ### Tasks
 
-If the program contains FreeRTOS, a **Tasks** panel appears: every task with its state,
+If the program contains FreeRTOS or ThreadX, a **Tasks** panel appears: every task with its state,
 priority, what it waits for and for how much longer, and its stack. It updates about twice a
 second while the core runs, and cost about 1% of the sampling speed with 17 tasks.
 
@@ -227,9 +227,21 @@ much speed as one more plotted variable.
 **Where a task waits:** halt the core, then double-click the task. The source view shows the line,
 with the task's call stack and local variables. See `docs/debugging.md`.
 
+- **"This makes no sense"** above the table means that the kernel's variables hold something impossible, such as two billion tasks. Usually
+  the target runs another program than the ELF, or another build of it.
+- The kernel's data changes while it is read, so a task that is just being created or deleted
+  can show up a moment late, and **Ticks left** can be some tens of ticks too high.
+- **Stack now** is from when the task last stopped running. **Stack peak** is the most it ever used.
+- The timeline costs as much as one more plotted variable: with two of them, sampling went from
+  13,900 to 9,700 samples/s. Switch it off in the panel, or close the panel, for the full speed.
+- The firmware needs no changes for the load. In a test it was within 0.1 percentage points of
+  FreeRTOS's own run-time counters. It is sampled, so the timeline can miss a task that runs for
+  less than the time between two samples.
+
+For FreeRTOS:
+
 - `tasks.c` has to be compiled with `-g`. For names of queues and semaphores, `queue.c` too.
-- **Stack now** is from when the task last stopped running. **Stack peak** is the most it ever
-  used. It needs `configCHECK_FOR_STACK_OVERFLOW 2` (or anything else that makes FreeRTOS fill
+- **Stack peak** needs `configCHECK_FOR_STACK_OVERFLOW 2` (or anything else that makes FreeRTOS fill
   new stacks), and the size of a stack that is not a static array needs
   `configRECORD_STACK_HIGH_ADDRESS 1`. The panel says so if they are missing.
 - With `configUSE_TRACE_FACILITY 1` there is also a column with each task's number, which tells apart
@@ -239,15 +251,15 @@ with the task's call stack and local variables. See `docs/debugging.md`.
   counters. That does not slow the plots, and misses no task however short it runs.
 - A queue, semaphore, mutex or event group is called by the global variable that holds its
   handle, and shown as an address if there is none.
-- The kernel's data changes while it is read, so a task that is just being created or deleted
-  can show up a moment late, and **Ticks left** can be some tens of ticks too high.
-- The timeline costs as much as one more plotted variable: with two of them, sampling went from
-  13,900 to 9,700 samples/s. Switch it off in the panel, or close the panel, for the full speed.
-- The firmware needs no changes for the load. In a test it was within 0.1 percentage points of
-  FreeRTOS's own run-time counters. It is sampled, so the timeline can miss a task that runs for
-  less than the time between two samples. Interrupts count for the task that they interrupt.
-- **"This makes no sense"** above the table means that the kernel's variables hold something impossible, such as two billion tasks. Usually
-  the target runs another program than the ELF, or another build of it.
+
+For ThreadX (Azure RTOS):
+
+- The kernel has to be compiled with `-g`. Its objects are called by the names they were created with.
+- It has no idle thread: with nothing to do, it waits inside its PendSV handler. The table has a row **(idle)** for that, without a stack.
+- Low numbers are urgent, so the table and the timeline have those at the top.
+- **Stack peak** is missing if the kernel was built with `TX_DISABLE_STACK_FILLING`.
+- The CPU load is only there with the timeline on. The kernel's optional execution profile is not used.
+- Tested on the Cortex-M33 with ThreadX 6.5.2, one core and no modules.
 - Ticks of 16 or 32 bits both work.
 - Tested with V11.3.3 on one core. The timeline needs a kernel for one core. Other kernels are
   not supported yet.
@@ -333,6 +345,7 @@ programs in the board's RAM. The first loads its own, and load the PoC program a
     make -C poc/rtos FREERTOS_DIR=...     # and once more with MINIMAL=1, for build/minimal.elf, and TICK16=1 for ticks16.elf
     poc/.venv/bin/python poc/host/load.py poc/rtos/build/rtos.elf
     QT_QPA_PLATFORM=offscreen build/rtos_test poc/rtos/build/rtos.elf /tmp    # add "minimal" for that one, "wrap" for ticks16.elf, and "other" while another program runs
+    make -C poc/threadx THREADX_DIR=...    # and "threadx" for its build/threadx.elf
 
 `flash_test` programs the board from the window. **It overwrites the start of the board's flash.**
 A program of over 250 KB as a fourth argument also tests cancelling:

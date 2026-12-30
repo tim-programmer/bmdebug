@@ -134,7 +134,7 @@ For a bootloader or two and the application they start (`README.md` says how to 
   is set in each, and takes that many of the chip's comparators.
 - **Linked for the same place,** as with two update slots: open both ELFs, and the app compares them with the
   target to see which one is there. They have to be linked for the address they run at.
-- The first ELF is the one that plots, streams and FreeRTOS tasks come from.
+- The first ELF is the one that plots, streams and tasks come from.
 - **Resets** that the program or a watchdog causes are noticed and do not end the connection. The plot has a gap
   of about 0.2 s then. Breakpoints are set again if the chip lost them.
 - **Reset and halt** stops in the program at the lowest flash address, which is taken to be the first bootloader.
@@ -295,19 +295,19 @@ something to stop reading it, and the rest gets more. Its panel can stay open, a
 
 ## Call stacks of waiting tasks
 
-While the core is halted, double-click a task of FreeRTOS in the Tasks panel. The call stack is
+While the core is halted, double-click a task of FreeRTOS or ThreadX in the Tasks panel. The call stack is
 then that of the task, and the source shows the line in your own code where it waits, rather than
 the inside of the kernel. The other frames, local variables and hovering work as usual.
 **Back to the core** returns, and so does anything that moves the core: steps and Continue are
 always about the running code, not about the task that is shown.
 
-- It reads the registers from where FreeRTOS saved them on the task's stack. The order depends on
+- It reads the registers from where the kernel saved them on the task's stack. The order depends on
   the port. It knows those for GCC and clang on all Cortex-M, without the MPU wrappers. On hardware
   only the one for the Cortex-M33 without TrustZone was tested, with and without the FPU in use. The
-  others are tested with made-up stacks.
+  others are tested with made-up stacks. The same goes for ThreadX, which has an order of its own when the FPU is in use.
 - What a task was doing in secure code is not shown.
 - To use it from your own GDB: `monitor registers at ADDRESS`, where the address is that of the task's
-  `pxTopOfStack`, then `maintenance flush register-cache`. `monitor registers live` and the
+  `pxTopOfStack` (ThreadX: `tx_thread_stack_ptr`), then `maintenance flush register-cache`. `monitor registers live` and the
   same flush go back.
 
 ## Faults
@@ -395,7 +395,7 @@ Front ends that can use a remote target, such as Seer, should work but were not 
 - **Flash:** `load` programs it, once a chip was chosen for the program in the menu of **Program**. It compares first and writes only sectors
   that changed, keeps what else is in them, and checks it all. The core is then halted at its first instruction. The window's log says
   what was done, or why it failed. `flash-erase` does not work. Choose the chip before GDB connects.
-- **FreeRTOS tasks are threads,** with their names, states and what they wait for: `info threads`, `thread apply all bt`,
+- **Tasks of FreeRTOS and ThreadX are threads,** with their names, states and what they wait for: `info threads`, `thread apply all bt`,
   `break file.c:42 thread 5`. They come from the program that is open in the window. Registers of a waiting task cannot be changed, and
   only the running one can `step`. In another one, use `finish`, or a breakpoint for that thread.
 - Only one core.

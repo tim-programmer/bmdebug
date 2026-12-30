@@ -18,6 +18,9 @@ double longestStep(const History &h, uint64_t begin, uint64_t end)
     return 10 * *middle;
 }
 
+// A kernel without an idle task waits in here, with no task to run.
+constexpr uint32_t kPendSv = 14;
+
 void markInterrupts(const std::vector<probe::Variable> &variables, std::vector<double> &rows, const probe::Variable &current, const probe::Variable &icsr)
 {
     const auto task = std::find(variables.begin(), variables.end(), current), active = std::find(variables.begin(), variables.end(), icsr);
@@ -26,7 +29,7 @@ void markInterrupts(const std::vector<probe::Variable> &variables, std::vector<d
     const size_t width = variables.size() + 1, to = size_t(task - variables.begin()) + 1, from = size_t(active - variables.begin()) + 1;
     for (size_t r = 0; r + width <= rows.size(); r += width)
         if (std::isfinite(rows[r + from]) && std::isfinite(rows[r + to]))
-            if (const uint32_t number = uint32_t(rows[r + from]) & 0x1FF) // VECTACTIVE
+            if (const uint32_t number = uint32_t(rows[r + from]) & 0x1FF; number && !(number == kPendSv && rows[r + to] == 0)) // VECTACTIVE
                 rows[r + to] = number;
 }
 

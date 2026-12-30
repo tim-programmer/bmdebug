@@ -13,7 +13,7 @@ namespace probe {
 
 struct RtosTask {
     enum class State { Running, Ready, Blocked, Suspended, Deleted };
-    uint32_t id = 0; // address of its control block
+    uint32_t id = 0; // address of its control block, or 0 for a kernel that idles without a task
     uint32_t savedStack = 0; // address of its stack pointer while it does not run
     std::string name;
     std::optional<uint32_t> number; // counts up with every task created
@@ -34,6 +34,8 @@ class Rtos {
 public:
     virtual ~Rtos() = default;
     virtual std::string name() const = 0;
+    virtual std::string settings() const { return "FreeRTOSConfig.h"; } // where hints() are to be followed
+    virtual bool lowIsUrgent() const { return false; } // whether priority 0 goes before 1
     virtual void addWords(std::vector<uint32_t> &words) const = 0;
     virtual void update(const Snapshot &snapshot) = 0;
     // Forgets what it has found, for instance because the target was reset.
@@ -42,7 +44,7 @@ public:
     // of them from one list to another just then, and nothing leads to it. For after clear().
     virtual void expect(const std::vector<uint32_t> &ids) = 0;
 
-    // Holds the running task's `id`. Nothing if there are several cores, with one each.
+    // Holds the running task's `id`, or 0 if none runs. Nothing if there are several cores, with one each.
     virtual std::optional<Variable> current() const = 0;
 
     const std::vector<RtosTask> &tasks() const { return m_tasks; }
@@ -69,5 +71,6 @@ std::unique_ptr<Rtos> findRtos(const Program &program);
 // kernel's debug information, findRtos() cannot make sense of its tasks.
 std::string rtosInSymbols(const std::string &elfPath);
 std::unique_ptr<Rtos> findFreeRtos(const Program &program);
+std::unique_ptr<Rtos> findThreadX(const Program &program);
 
 } // namespace probe
