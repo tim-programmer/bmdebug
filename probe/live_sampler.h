@@ -104,6 +104,8 @@ public:
 
     // The target now holds this program, so Status::programMismatch no longer applies.
     void programLoaded(bool others = false); // and all the others
+    // Finds out again whether the target holds the program of Config::code. Only from within call().
+    void compareProgram(Memory &memory);
 
     // Reads words for display in between samples. They are only read while connected.
     Watcher &watcher() { return m_watcher; }
@@ -145,6 +147,8 @@ private:
     ErrandQueue m_errands{{&m_watcher, &m_refreshers[0], &m_refreshers[1], &m_refreshers[2], &m_refreshers[3]}}; // for the thread
     mutable std::mutex m_mutex;
     std::condition_variable m_wake;
+    uint32_t m_codeAddress = 0; // these two change only while the thread does not run
+    std::vector<uint32_t> m_code;
     std::thread m_thread;
     // Guarded by m_mutex.
     VariableList m_variables = std::make_shared<std::vector<Variable>>();

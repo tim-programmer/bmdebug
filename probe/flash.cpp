@@ -624,7 +624,8 @@ ProgramResult programTarget(Memory &memory, RunControl &core, std::span<const Fl
             progress.done += uint32_t(n);
         }
 
-    core.catchFaults(false);
+    if (after != AfterProgram::Halt)
+        core.catchFaults(false);
     if (ram.size() == image.segments.size() || !fresh) { // nothing would start it after a reset, or there was none
         clearInterrupts(memory);
         memory.write32(VTOR, vectors);
@@ -633,6 +634,8 @@ ProgramResult programTarget(Memory &memory, RunControl &core, std::span<const Fl
         core.writeRegister(16, 0x01000000);
         core.writeRegister(15, image.entry);
     }
+    if (after == AfterProgram::Halt)
+        return result;
     const uint32_t stop = image.main ? image.main : image.entry;
     if (after == AfterProgram::Run) {
         core.resume();

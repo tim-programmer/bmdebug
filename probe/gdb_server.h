@@ -1,11 +1,14 @@
 // GDB remote protocol server on localhost. It shares the sampler's probe connection, so
 // plots keep running while GDB debugs.
 #pragma once
+#include "probe/flash.h"
 #include "probe/live_sampler.h"
 #include "probe/tcp_socket.h"
 
 #include <atomic>
 #include <cstdint>
+#include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 
@@ -18,6 +21,13 @@ public:
     ~GdbServer();
     GdbServer(const GdbServer &) = delete;
     GdbServer &operator=(const GdbServer &) = delete;
+
+    // What GDB can be told beyond the core itself. Without it there is one thread and no flash.
+    struct Target {
+        Program program;                   // its RTOS tasks are GDB's threads
+        std::vector<FlashAlgorithm> flash; // GDB's "load" can program this
+    };
+    void setTarget(std::shared_ptr<const Target> target); // counts from the next connection on
 
     // When this ends, a halted core stays halted instead of running on.
     void leaveHalted() { m_leaveHalted = true; }
@@ -32,6 +42,8 @@ private:
     TcpSocket m_listener;
     uint16_t m_port = 0;
     std::atomic<bool> m_stop = false, m_connected = false, m_leaveHalted = false;
+    std::mutex m_mutex;
+    std::shared_ptr<const Target> m_target;
     std::thread m_thread;
 };
 

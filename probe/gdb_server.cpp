@@ -1,8 +1,12 @@
 #include "probe/gdb_server.h"
+#include "probe/log.h"
 #include "probe/rsp.h"
+#include "probe/rtos.h"
 #include "probe/saved_context.h"
+#include "probe/watcher.h"
 
 #include <algorithm>
+#include <array>
 #include <charconv>
 #include <chrono>
 #include <cstdio>
@@ -70,6 +74,69 @@ std::string targetXml(const std::vector<Reg> &regs)
     return xml + "</feature></target>";
 }
 
+std::string escaped(const std::string &text)
+{
+    std::string out;
+    for (const char c : text)
+        switch (c) {
+        case '<': out += "&lt;"; break;
+        case '>': out += "&gt;"; break;
+        case '&': out += "&amp;"; break;
+        case '"': out += "&quot;"; break;
+        default: out += uint8_t(c) < 0x20 || uint8_t(c) > 0x7E ? '?' : c;
+        }
+    return out;
+}
+
+std::string hexNumber(uint64_t v)
+{
+    char text[20];
+    std::snprintf(text, sizeof text, "%llx", static_cast<unsigned long long>(v));
+    return text;
+}
+
+struct FlashPart {
+    uint64_t start, end;
+    uint32_t sector;
+};
+
+// In ascending order, without overlaps, and each with sectors of one size.
+std::vector<FlashPart> flashParts(const std::vector<FlashAlgorithm> &all)
+{
+    std::vector<FlashPart> parts, result;
+    for (const auto &a : all)
+        for (size_t i = 0; i < a.sectors.size(); i++) {
+            const uint64_t end = i + 1 < a.sectors.size() ? std::min(a.sectors[i + 1].offset, a.size) : a.size;
+            if (a.sectors[i].size && a.sectors[i].offset < end)
+                parts.push_back({uint64_t(a.start) + a.sectors[i].offset, a.start + end, a.sectors[i].size});
+        }
+    std::stable_sort(parts.begin(), parts.end(), [](const auto &a, const auto &b) { return a.start < b.start; });
+    for (const auto &p : parts)
+        if (p.end <= uint64_t(1) << 32 && (result.empty() || p.start >= result.back().end))
+            result.push_back(p);
+    return result;
+}
+
+// GDB takes what is not in here for out of bounds, so the rest is all "ram".
+std::string memoryMap(const std::vector<FlashPart> &parts)
+{
+    std::string xml = "<?xml version=\"1.0\"?><!DOCTYPE memory-map PUBLIC \"+//IDN gnu.org//DTD GDB Memory Map V1.0//EN\" "
+                      "\"http://sourceware.org/gdb/gdb-memory-map.dtd\"><memory-map>";
+    uint64_t at = 0;
+    const auto ram = [&](uint64_t end) {
+        if (at < end)
+            xml += "<memory type=\"ram\" start=\"0x" + hexNumber(at) + "\" length=\"0x" + hexNumber(end - at) + "\"/>";
+    };
+    for (const auto &p : parts) {
+        ram(p.start);
+        xml += "<memory type=\"flash\" start=\"0x" + hexNumber(p.start) + "\" length=\"0x" + hexNumber(p.end - p.start) +
+               "\"><property name=\"blocksize\">0x" + hexNumber(p.sector) + "</property></memory>";
+        at = p.end;
+    }
+    ram(uint64_t(1) << 32);
+    return xml + "</memory-map>";
+}
+
 // Takes a hex number off the front of `s`, along with the separator after it.
 uint32_t number(std::string_view &s)
 {
@@ -89,7 +156,16 @@ void needHalt(RunControl &c)
 
 class Session {
 public:
-    Session(LiveSampler &sampler, TcpSocket &socket) : m_sampler(sampler), m_socket(socket) { }
+    Session(LiveSampler &sampler, TcpSocket &socket, std::shared_ptr<const GdbServer::Target> target)
+        : m_sampler(sampler), m_socket(socket), m_target(std::move(target))
+    {
+        if (!m_target)
+            return;
+        m_flash = flashParts(m_target->flash);
+        m_rtos = findRtos(m_target->program);
+        if (m_rtos && !m_rtos->current()) // one that uses several cores
+            m_rtos.reset();
+    }
 
     void run(const std::atomic<bool> &stop, const std::atomic<bool> &leaveHalted);
 
@@ -109,6 +185,16 @@ private:
     std::string monitor(const std::string &command);
     void go(bool step);
 
+    // Tasks. These are for within core().
+    void findTasks(Memory &m);
+    void findCurrent(Memory &m, RunControl &c);
+    std::optional<std::map<uint8_t, uint32_t>> registersOf(Memory &m, uint32_t task);
+
+    void writeFlash(uint32_t address, std::string_view data);
+    std::string programFlash();
+    std::string threadList();
+    std::string part(const std::string &document, std::string_view request);
+
     LiveSampler &m_sampler;
     TcpSocket &m_socket;
     std::string m_buffer;
@@ -117,6 +203,18 @@ private:
     std::vector<Reg> m_regs;
     // Shown in place of the core's own, until it runs.
     std::optional<std::map<uint8_t, uint32_t>> m_saved;
+
+    const std::shared_ptr<const GdbServer::Target> m_target;
+    std::unique_ptr<Rtos> m_rtos; // null without one
+    std::optional<uint32_t> m_interruptedStack; // the stack pointer of the task under an interrupt
+    bool m_listed = false;        // m_rtos is as of this halt
+    std::string m_threads;        // the document that GDB is reading
+    uint32_t m_current = 1;       // the thread that has the core: a task's id, or 1 if there are none
+    uint32_t m_selected = 0;      // whose registers GDB wants, 0 for the one that has the core
+
+    std::vector<FlashPart> m_flash;
+    bool m_erased = false;
+    std::map<uint32_t, Bytes> m_toFlash; // by address, until GDB says that this is all
 };
 
 void Session::send(const std::string &payload)
@@ -157,21 +255,90 @@ Session::Input Session::receive(std::string &packet, int timeoutMs)
     }
 }
 
+void Session::findTasks(Memory &m)
+{
+    if (!m_rtos || std::exchange(m_listed, true))
+        return;
+    std::vector<uint32_t> before;
+    for (const auto &t : m_rtos->tasks())
+        before.push_back(t.id);
+    m_rtos->clear();
+    m_rtos->expect(before);
+    Watcher reader;
+    for (int i = 0; i < 40; i++) { // each round finds what the next one has to look at
+        std::vector<uint32_t> words;
+        m_rtos->addWords(words);
+        reader.request(std::move(words));
+        reader.finish(m);
+        if (const auto s = reader.take())
+            m_rtos->update(*s);
+        if (!m_rtos->doubt().empty() || (i > 3 && (m_rtos->complete() || !m_rtos->started())))
+            break;
+    }
+}
+
+void Session::findCurrent(Memory &m, RunControl &c)
+{
+    // GDB takes the one it is told about for the selected one, too.
+    m_selected = 0;
+    m_listed = false;
+    const uint32_t before = std::exchange(m_current, 1);
+    const auto stack = std::exchange(m_interruptedStack, {});
+    if (!m_rtos)
+        return;
+    // Outside of interrupts, tasks have the process stack, and what runs before them the main one.
+    // The kernel's variables can still be those from before a reset then.
+    const auto state = c.readRegisters(std::array<uint8_t, 3>{16, 20, 18});
+    if (!(state[0] & 0x1FF) && !(state[1] >> 24 & 2))
+        return;
+    // The kernel switches tasks in an interrupt, and names the next one some time before it leaves the
+    // stack of the old one. Until then GDB has to see the old one, or its steps would never end.
+    if (state[0] & 0x1FF) {
+        m_interruptedStack = state[2];
+        if (stack == state[2]) {
+            m_current = before;
+            return;
+        }
+    }
+    // While GDB checks a breakpoint's condition this has to be quick, so the tasks are only looked
+    // for if there were none before, and otherwise when GDB asks for them.
+    if (!m_rtos->started() || !m_rtos->doubt().empty())
+        findTasks(m);
+    if (!m_rtos->started() || !m_rtos->doubt().empty())
+        return;
+    try {
+        if (const uint32_t id = m.read32(m_rtos->current()->address); id > 1 && id < 0x80000000)
+            m_current = id;
+    } catch (const std::exception &) {
+        m.clearErrors();
+    }
+}
+
+std::optional<std::map<uint8_t, uint32_t>> Session::registersOf(Memory &m, uint32_t task)
+{
+    findTasks(m);
+    for (const auto &t : m_rtos->tasks())
+        if (t.id == task)
+            try {
+                return readSavedRegisters(m, m.read32(t.savedStack));
+            } catch (const std::exception &) {
+                m.clearErrors();
+            }
+    return std::nullopt;
+}
+
 std::string Session::stopReply()
 {
     std::string reply;
-    core([&](Memory &, RunControl &c) {
+    core([&](Memory &m, RunControl &c) {
+        findCurrent(m, c);
+        const std::string thread = "thread:" + hexNumber(m_current) + ";";
         uint32_t address = 0;
         switch (c.reason(&address)) {
-        case Reason::Request: reply = "T02thread:1;"; break; // SIGINT
-        case Reason::Fault: reply = "T0bthread:1;"; break;   // SIGSEGV
-        case Reason::Watchpoint: {
-            char text[40];
-            std::snprintf(text, sizeof text, "T05watch:%x;thread:1;", address);
-            reply = text;
-            break;
-        }
-        default: reply = "T05thread:1;"; break;              // SIGTRAP
+        case Reason::Request: reply = "T02" + thread; break; // SIGINT
+        case Reason::Fault: reply = "T0b" + thread; break;   // SIGSEGV
+        case Reason::Watchpoint: reply = "T05watch:" + hexNumber(address) + ";" + thread; break;
+        default: reply = "T05" + thread; break;        // SIGTRAP
         }
     });
     return reply;
@@ -180,8 +347,15 @@ std::string Session::stopReply()
 std::string Session::readRegisters(size_t first, size_t count)
 {
     std::string out;
-    core([&](Memory &, RunControl &c) {
+    core([&](Memory &m, RunControl &c) {
         needHalt(c);
+        const bool other = m_selected && m_selected != m_current;
+        const auto saved = other ? registersOf(m, m_selected) : m_saved;
+        if (other && !saved) { // GDB shows them as unavailable
+            for (size_t i = first; i < first + count; i++)
+                out.append(m_regs.at(i).bits / 4, 'x');
+            return;
+        }
         std::vector<uint8_t> numbers;
         for (size_t i = first; i < first + count; i++) {
             const Reg &r = m_regs.at(i);
@@ -190,9 +364,9 @@ std::string Session::readRegisters(size_t first, size_t count)
                 numbers.push_back(uint8_t(r.number + 1));
         }
         std::vector<uint32_t> values;
-        if (m_saved)
-            for (const uint8_t n : numbers)
-                values.push_back((*m_saved)[n]); // 0 for those that were not saved
+        if (saved)
+            for (const uint8_t n : numbers) // 0 for those that were not saved
+                values.push_back(saved->contains(n) ? saved->at(n) : 0);
         else
             values = c.readRegisters(numbers);
         const uint32_t *value = values.data();
@@ -211,7 +385,7 @@ void Session::writeRegisters(size_t first, const std::vector<uint8_t> &data)
 {
     core([&](Memory &, RunControl &c) {
         needHalt(c);
-        if (m_saved)
+        if (m_saved || (m_selected && m_selected != m_current))
             throw std::runtime_error("these are not the core's registers");
         size_t at = 0;
         for (size_t i = first; at < data.size(); i++) {
@@ -269,7 +443,12 @@ std::string Session::monitor(const std::string &command)
     } else if (command == "reset" || command == "reset halt") {
         // GDB takes the target to be halted after any monitor command.
         m_saved.reset();
-        core([](Memory &, RunControl &c) { c.reset(true); });
+        core([&](Memory &m, RunControl &c) {
+            c.reset(true);
+            if (m_rtos)
+                m_rtos->clear();
+            findCurrent(m, c);
+        });
         text = "Reset, and halted at the first instruction.\n";
     } else {
         text = "Commands: halt, reset, registers at ADDRESS (of a saved stack pointer), registers live\n";
@@ -283,12 +462,107 @@ void Session::go(bool step)
     // An interrupt that came in between the two counts for the next run.
     const auto asked = std::exchange(m_interrupted, {});
     if (std::chrono::steady_clock::now() - asked < std::chrono::milliseconds(500)) {
-        send("T02thread:1;");
+        send("T02thread:" + hexNumber(m_current) + ";");
         return;
     }
     m_saved.reset();
     core([&](Memory &, RunControl &c) { step ? c.step() : c.resume(); });
     m_running = m_fresh = true; // a step has already ended, and is reported like any other halt
+}
+
+void Session::writeFlash(uint32_t address, std::string_view data)
+{
+    if (data.empty())
+        return;
+    const uint64_t end = uint64_t(address) + data.size();
+    if (std::none_of(m_flash.begin(), m_flash.end(), [&](const auto &p) { return address >= p.start && address < p.end; }) || end > uint64_t(1) << 32)
+        throw std::runtime_error("no flash there");
+    // It comes in pieces that follow on from each other.
+    if (auto it = m_toFlash.upper_bound(address); it != m_toFlash.begin())
+        if (auto &[start, bytes] = *std::prev(it); uint64_t(start) + bytes.size() == address) {
+            bytes.insert(bytes.end(), data.begin(), data.end());
+            return;
+        }
+    m_toFlash[address].assign(data.begin(), data.end());
+}
+
+std::string Session::programFlash()
+{
+    ProgramImage image;
+    for (auto &[address, bytes] : std::exchange(m_toFlash, {}))
+        image.segments.push_back({address, std::move(bytes)});
+    const bool erased = std::exchange(m_erased, false);
+    std::string text;
+    try {
+        if (image.segments.empty()) {
+            if (erased)
+                throw std::runtime_error("bmdebug does not erase flash without writing to it");
+            return "OK";
+        }
+        ProgramResult result;
+        ProgramProgress progress;
+        log("GDB programs the flash");
+        core([&](Memory &m, RunControl &c) {
+            m_saved.reset();
+            const auto &first = image.segments.front();
+            if (first.data.size() >= 8) { // a vector table, if that is one
+                uint32_t entry = 0;
+                std::memcpy(&entry, &first.data[4], 4);
+                if ((entry & 1) && entry - first.address < first.data.size())
+                    image.entry = entry & ~1u;
+            }
+            result = programTarget(m, c, m_target->flash, image, AfterProgram::Halt, progress);
+            m_sampler.compareProgram(m);
+            if (m_rtos)
+                m_rtos->clear();
+            findCurrent(m, c);
+        });
+        text = result.written ? "Programmed and checked " + std::to_string(result.bytes) + " bytes. " + std::to_string(result.written) + " of " +
+                                    std::to_string(result.sectors) + " sectors had changed"
+                              : "The flash already holds this program, so nothing was written";
+        log(text); // GDB has no place for it here
+        return "OK";
+    } catch (const std::exception &e) {
+        text = std::string("Programming failed: ") + e.what();
+    }
+    logProblem(text);
+    return "E." + text;
+}
+
+std::string Session::threadList()
+{
+    core([&](Memory &m, RunControl &) { findTasks(m); });
+    std::string xml = "<?xml version=\"1.0\"?><threads>";
+    bool current = false;
+    if (m_current != 1) // or there are none now
+        for (const auto &t : m_rtos->tasks()) {
+            if (t.id <= 1 || t.id >= 0x80000000) // GDB on Windows has 32 bits, with a sign
+                continue;
+            current |= t.id == m_current;
+            const char *state = "";
+            switch (t.state) {
+            case RtosTask::State::Running: state = "running"; break;
+            case RtosTask::State::Ready: state = "ready"; break;
+            case RtosTask::State::Blocked: state = "blocked"; break;
+            case RtosTask::State::Suspended: state = "suspended"; break;
+            case RtosTask::State::Deleted: state = "deleted"; break;
+            }
+            xml += "<thread id=\"" + hexNumber(t.id) + "\" name=\"" + escaped(t.name) + "\">" + state + ", priority " + std::to_string(t.priority) +
+                   (t.waitingFor.empty() ? "" : ", waits for " + escaped(t.waitingFor)) + "</thread>";
+        }
+    if (!current) // GDB was told that it is there
+        xml += "<thread id=\"" + hexNumber(m_current) + "\"/>";
+    return xml + "</threads>";
+}
+
+// The piece of a document that a request such as "...:0,ffb" is for.
+std::string Session::part(const std::string &document, std::string_view request)
+{
+    request.remove_prefix(request.rfind(':') + 1);
+    const uint32_t offset = number(request), length = number(request);
+    if (offset >= document.size())
+        return "l";
+    return (document.size() - offset <= length ? "l" : "m") + document.substr(offset, length);
 }
 
 std::string Session::handle(std::string_view p)
@@ -297,20 +571,37 @@ std::string Session::handle(std::string_view p)
     if (p.empty())
         return "";
     if (is("qSupported"))
-        return "PacketSize=1000;qXfer:features:read+;QStartNoAckMode+;vContSupported+";
+        return std::string("PacketSize=1000;qXfer:features:read+;QStartNoAckMode+;vContSupported+") + (m_rtos ? ";qXfer:threads:read+" : "") +
+               (m_flash.empty() ? "" : ";qXfer:memory-map:read+");
     if (p == "QStartNoAckMode") {
         send("OK");
         m_ack = false;
         return kNoReply; // answered already
     }
-    if (is("qXfer:features:read:target.xml:")) {
-        p.remove_prefix(p.rfind(':') + 1);
-        const uint32_t offset = number(p), length = number(p);
-        const std::string xml = targetXml(m_regs);
-        if (offset >= xml.size())
-            return "l";
-        return (offset + length >= xml.size() ? "l" : "m") + xml.substr(offset, length);
+    if (is("qXfer:features:read:target.xml:"))
+        return part(targetXml(m_regs), p);
+    if (is("qXfer:memory-map:read:") && !m_flash.empty())
+        return part(memoryMap(m_flash), p);
+    if (is("qXfer:threads:read:") && m_rtos) {
+        if (is("qXfer:threads:read::0,") || m_threads.empty())
+            m_threads = threadList();
+        return part(m_threads, p);
     }
+    if (is("vFlashErase:") && !m_flash.empty()) {
+        m_erased = true; // along with what is written there
+        return "OK";
+    }
+    if (is("vFlashWrite:") && !m_flash.empty()) {
+        p.remove_prefix(12);
+        const size_t colon = p.find(':');
+        if (colon == std::string_view::npos)
+            return "E01";
+        std::string_view address = p.substr(0, colon);
+        writeFlash(number(address), p.substr(colon + 1));
+        return "OK";
+    }
+    if (p == "vFlashDone" && !m_flash.empty())
+        return programFlash();
     if (is("qRcmd,")) {
         const auto text = unhex(p.substr(6));
         return monitor(std::string(text.begin(), text.end()));
@@ -318,21 +609,34 @@ std::string Session::handle(std::string_view p)
     if (p == "qAttached")
         return "1";
     if (p == "qC")
-        return "QC1";
+        return "QC" + hexNumber(m_current);
     if (p == "qfThreadInfo")
-        return "m1";
+        return "m" + hexNumber(m_current);
     if (p == "qsThreadInfo")
         return "l";
     if (p == "vCont?")
         return "vCont;c;C;s;S";
     if (is("vCont;")) {
+        // Only the thread that has the core can step. For another one, GDB gets to see where the core is.
         go(p.at(6) == 's' || p.at(6) == 'S');
         return kNoReply;
     }
     switch (p[0]) {
     case '?': return stopReply();
     case 'H':
-    case 'T': return "OK";
+        if (is("Hg")) {
+            p.remove_prefix(2);
+            m_selected = p.starts_with('-') ? 0 : number(p);
+        }
+        return "OK";
+    case 'T': {
+        p.remove_prefix(1);
+        const uint32_t id = number(p);
+        if (id == m_current)
+            return "OK";
+        core([&](Memory &m, RunControl &) { findTasks(m); });
+        return m_rtos && std::any_of(m_rtos->tasks().begin(), m_rtos->tasks().end(), [id](const auto &t) { return t.id == id; }) ? "OK" : "E01";
+    }
     case 'g': return readRegisters(0, m_regs.size());
     case 'G': writeRegisters(0, unhex(p.substr(1))); return "OK";
     case 'p': {
@@ -468,6 +772,12 @@ GdbServer::GdbServer(LiveSampler &sampler, uint16_t port) : m_sampler(sampler)
     m_thread = std::thread([this] { run(); });
 }
 
+void GdbServer::setTarget(std::shared_ptr<const Target> target)
+{
+    const std::lock_guard lock(m_mutex);
+    m_target = std::move(target);
+}
+
 GdbServer::~GdbServer()
 {
     m_stop = true;
@@ -482,7 +792,12 @@ void GdbServer::run()
             continue;
         m_connected = true;
         try {
-            Session(m_sampler, client).run(m_stop, m_leaveHalted);
+            std::shared_ptr<const Target> target;
+            {
+                const std::lock_guard lock(m_mutex);
+                target = m_target;
+            }
+            Session(m_sampler, client, std::move(target)).run(m_stop, m_leaveHalted);
         } catch (const std::exception &) { // no target, or GDB vanished
             try {
                 m_sampler.call([](Memory &, RunControl &c) { c.detach(); });

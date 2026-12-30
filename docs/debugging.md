@@ -392,8 +392,14 @@ Front ends that can use a remote target, such as Seer, should work but were not 
 - Works: breakpoints, watchpoints, stepping, registers including the FPU's, reading and
   writing memory, `load` into RAM, Ctrl+C, `monitor reset`, `monitor halt`.
 - All breakpoints use the chip's comparators: 8, plus 4 watchpoints, on the MCXN947.
-- **Not supported: programming flash from GDB.** Use **Program** in the window first.
-- Only one core, and tasks do not show up as threads.
+- **Flash:** `load` programs it, once a chip was chosen for the program in the menu of **Program**. It compares first and writes only sectors
+  that changed, keeps what else is in them, and checks it all. The core is then halted at its first instruction. The window's log says
+  what was done, or why it failed. `flash-erase` does not work. Choose the chip before GDB connects.
+- **FreeRTOS tasks are threads,** with their names, states and what they wait for: `info threads`, `thread apply all bt`,
+  `break file.c:42 thread 5`. They come from the program that is open in the window. Registers of a waiting task cannot be changed, and
+  only the running one can `step`. In another one, use `finish`, or a breakpoint for that thread.
+- Only one core.
+- After `monitor reset`, GDB still shows old registers until `maintenance flush register-cache` or the next step.
 - Any fault halts the core while GDB is connected directly to a probe.
 - While GDB is connected, the window's Continue, Step and Reset are disabled, because GDB
   would not notice them. Halt works.

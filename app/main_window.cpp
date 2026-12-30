@@ -1016,6 +1016,7 @@ bool MainWindow::openElf(const QString &path, bool quiet)
     showVariables();
     programsChanged();
     loadRegisters(); // it may be for another chip
+    describeToGdb();
     m_watchDock->setVisible(m_watch->model()->rowCount() > 0);
     const QString stream = m_stream->currentIndex() > 0 ? m_stream->currentText() : QString();
     m_streams = probe::findStreams(m_program);
@@ -2101,6 +2102,24 @@ void MainWindow::showEndpoint()
     m_clockLabel->setVisible(!server);
 }
 
+void MainWindow::describeToGdb()
+{
+    if (!m_gdb)
+        return;
+    auto target = std::make_shared<probe::GdbServer::Target>();
+    if (m_rtos)
+        target->program = m_program;
+    // Only for a chip that was chosen for this program, as the last one can be another.
+    if (QSettings().value(QStringLiteral("chips")).toMap().contains(m_elfPath))
+        try {
+            if (const auto c = chip())
+                target->flash = flashAlgorithms(*c);
+        } catch (const std::exception &e) {
+            m_log->add(tr("GDB cannot program the flash: %1").arg(QString::fromLocal8Bit(e.what())), true);
+        }
+    m_gdb->setTarget(std::move(target));
+}
+
 uint16_t MainWindow::serveGdb(bool on, uint16_t port)
 {
     if (!on) {
@@ -2108,6 +2127,7 @@ uint16_t MainWindow::serveGdb(bool on, uint16_t port)
     } else if (!m_gdb) {
         try {
             m_gdb = std::make_unique<probe::GdbServer>(m_sampler, port);
+            describeToGdb();
             statusBar()->showMessage(tr("In GDB: target remote :%1").arg(m_gdb->port()), 10000);
         } catch (const std::exception &e) {
             statusBar()->showMessage(tr("No GDB server: %1").arg(QString::fromLocal8Bit(e.what())), 8000);
@@ -2657,6 +2677,7 @@ void MainWindow::setChip(const Chip &chip)
     settings.setValue(QStringLiteral("chips"), all);
     settings.setValue(QStringLiteral("lastChip"), value);
     loadRegisters();
+    describeToGdb();
 }
 
 void MainWindow::loadRegisters()

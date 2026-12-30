@@ -76,7 +76,7 @@ public:
     virtual bool takesPlainWrites() const { return false; }
 };
 
-enum class AfterProgram { Run, StopAtMain };
+enum class AfterProgram { Run, StopAtMain, Halt }; // Halt: at its first instruction
 
 // For starting a program in RAM on a halted core. A boot ROM can let the program in flash run
 // before the core halts, even in an interrupt, and the next one would then never get its own.

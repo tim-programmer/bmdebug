@@ -139,6 +139,9 @@ target_link_libraries(debug_test PRIVATE gui Qt6::Test)
 # Values in the variable tree and the watch list. Needs the board.
 add_executable(value_test tests/value_test.cpp)
 target_link_libraries(value_test PRIVATE gui Qt6::Test)
+# Somebody's own GDB, with threads and flash. Needs the board, and an ARM GDB.
+add_executable(serve_test tests/serve_test.cpp)
+target_link_libraries(serve_test PRIVATE gui Qt6::Test)
 # The tasks of an RTOS. Needs the board running poc/rtos.
 add_executable(rtos_test tests/rtos_test.cpp)
 target_link_libraries(rtos_test PRIVATE gui Qt6::Test)

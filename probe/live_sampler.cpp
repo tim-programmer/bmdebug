@@ -77,9 +77,38 @@ void LiveSampler::programLoaded(bool others)
         m_status.othersMismatch.assign(m_status.othersMismatch.size(), false);
 }
 
+static bool differs(Memory &mem, uint32_t address, const std::vector<uint32_t> &code)
+{
+    try {
+        for (size_t i = 0; i < code.size(); i++) {
+            const uint32_t at = address + uint32_t(4 * i), found = mem.read32(at);
+            if (found == code[i])
+                continue;
+            char text[120];
+            std::snprintf(text, sizeof text, "The target has 0x%08x at 0x%08x, where the ELF has 0x%08x", found, at, code[i]);
+            log(text);
+            return true;
+        }
+    } catch (const std::exception &error) { // some flash cannot be read while it is erased
+        logProblem(std::string("Could not compare the target with the ELF: ") + error.what());
+        mem.clearErrors();
+        return true;
+    }
+    return false;
+}
+
+void LiveSampler::compareProgram(Memory &memory)
+{
+    const bool mismatch = differs(memory, m_codeAddress, m_code);
+    const std::lock_guard lock(m_mutex);
+    m_status.programMismatch = mismatch;
+}
+
 void LiveSampler::start(Config config)
 {
     stop();
+    m_codeAddress = config.codeAddress;
+    m_code = config.code;
     {
         const std::lock_guard lock(m_mutex);
         m_stop = false;
@@ -210,28 +239,10 @@ void LiveSampler::run(const Config &config)
 
             if (!live)
                 connection->core().halt();
-            const auto differs = [&](uint32_t address, const std::vector<uint32_t> &code) {
-                try {
-                    for (size_t i = 0; i < code.size(); i++) {
-                        const uint32_t at = address + uint32_t(4 * i), found = mem.read32(at);
-                        if (found == code[i])
-                            continue;
-                        char text[120];
-                        std::snprintf(text, sizeof text, "The target has 0x%08x at 0x%08x, where the ELF has 0x%08x", found, at, code[i]);
-                        log(text);
-                        return true;
-                    }
-                } catch (const std::exception &error) { // some flash cannot be read while it is erased
-                    logProblem(std::string("Could not compare the target with the ELF: ") + error.what());
-                    mem.clearErrors();
-                    return true;
-                }
-                return false;
-            };
-            mismatch = differs(config.codeAddress, config.code);
+            mismatch = differs(mem, config.codeAddress, config.code);
             others.clear();
             for (const auto &o : config.others)
-                others.push_back(differs(o.address, o.words));
+                others.push_back(differs(mem, o.address, o.words));
 
             if (!live && !connection->recorded())
                 connection->core().resume();

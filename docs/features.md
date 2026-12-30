@@ -19,6 +19,7 @@ of them was tried out. What the app can do already is in `README.md` and `docs/d
 - **Markers, statistics and a trigger** in the plot, a row for **each interrupt** in the task table, and **four memory windows** with rates of
   their own: see `README.md` and `docs/debugging.md`.
 - **Plots of 64-bit integers and `double`**, and a **choice of how many samples to keep**: see `README.md`.
+- **Tasks as threads, and flash, for your own GDB**: through **Serve GDB**, see `docs/debugging.md`.
 - **Profile, task load and tasks in scripts**: see `docs/scripting.md`.
 - **The profile in snapshots**: see `docs/debugging.md`.
 - **Following pointers** in the variable tree and the watch list: see `README.md`.
