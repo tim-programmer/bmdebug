@@ -3510,6 +3510,136 @@ private slots:
         QVERIFY2(worst < within, qPrintable(QString::number(worst)));
     }
 
+    // Whether the time stamps are the cycle counter's has to show first. Else what comes until then gets any time at all,
+    // and later events cannot be before that.
+    void eventsFindTheirClock_data()
+    {
+        QTest::addColumn<bool>("own");
+        QTest::newRow("cycle counter") << false;
+        QTest::newRow("another clock") << true;
+    }
+    void eventsFindTheirClock()
+    {
+        QFETCH(bool, own);
+        struct Ram final : probe::Memory {
+            std::vector<uint8_t> bytes = std::vector<uint8_t>(0x1000);
+            std::vector<uint32_t> batch(std::span<const Op> ops) override
+            {
+                std::vector<uint32_t> out;
+                for (const Op &op : ops) {
+                    if (op.write)
+                        std::memcpy(&bytes.at(op.address), &op.value, 4);
+                    for (uint32_t i = 0; !op.write && i < op.words; i++) {
+                        out.push_back(0);
+                        std::memcpy(&out.back(), &bytes.at(op.address + 4 * i), 4);
+                    }
+                }
+                return out;
+            }
+            void repeat(std::span<const uint32_t>, const std::function<bool(std::span<const uint32_t>)> &, bool, Errands *) override { }
+            probe::Bytes readBytes(uint32_t a, uint32_t n) override { return {bytes.begin() + a, bytes.begin() + a + n}; }
+            void writeBytes(uint32_t a, std::span<const uint8_t> d) override { std::copy(d.begin(), d.end(), bytes.begin() + a); }
+            void write32(uint32_t a, uint32_t v) override { put(a, v); }
+            void put(uint32_t a, uint32_t v) { std::memcpy(&bytes.at(a), &v, 4); }
+            uint32_t get(uint32_t a) const { uint32_t v; std::memcpy(&v, &bytes.at(a), 4); return v; }
+        } ram;
+        constexpr uint32_t kBlock = 0x100, kUp = kBlock + 24, kDown = kUp + 24, kLast = 0x80, kName = 0x90, kData = 0x400, kSize = 0x400;
+        std::memcpy(&ram.bytes[kBlock], "SEGGER RTT", 10);
+        std::memcpy(&ram.bytes[kName], "SysView", 7);
+        ram.put(kBlock + 16, 1);
+        ram.put(kBlock + 20, 1);
+        for (const uint32_t d : {kUp, kDown}) {
+            ram.put(d, kName);
+            ram.put(d + 4, d == kUp ? kData : 0xC00);
+            ram.put(d + 8, d == kUp ? kSize : 16);
+        }
+        probe::EventReader reader(probe::EventSource{kBlock, kLast, 0});
+        QVERIFY(reader.open(ram));
+
+        const double hz = 12e6, otherHz = 48e6;
+        const auto stamp = [&](double t) { return own ? uint32_t(int64_t(t * otherHz) + 0x30000000ll) : uint32_t(int64_t(t * hz)); };
+        uint32_t last = stamp(0);
+        const auto record = [&](std::vector<uint8_t> event, double t) {
+            uint32_t delta = stamp(t) - last;
+            last += delta;
+            do
+                event.push_back(uint8_t((delta & 0x7F) | (delta > 0x7F ? 0x80 : 0)));
+            while (delta >>= 7);
+            for (const uint8_t b : event) {
+                ram.bytes[kData + ram.get(kUp + 12)] = b;
+                ram.put(kUp + 12, (ram.get(kUp + 12) + 1) % kSize);
+            }
+            ram.put(kLast, last);
+        };
+        std::vector<probe::TargetEvent> found;
+        std::vector<double> really;
+        double t = 1;
+        record({10}, t);
+        const uint32_t says = uint32_t(own ? otherHz : hz);
+        record({24, 7, uint8_t(says | 0x80), uint8_t(says >> 7 | 0x80), uint8_t(says >> 14 | 0x80), uint8_t(says >> 21 & 0x7F), 1, 0, 2}, t);
+        for (int round = 0; round < 600; round++) {
+            const double began = t;
+            std::vector<uint8_t> data;
+            for (const auto &r : reader.reads(8192)) {
+                const auto part = ram.readBytes(r.address, r.bytes);
+                data.insert(data.end(), part.begin(), part.end());
+            }
+            if (round > 5 && round % 3) { // quiet at first, so that nothing tells yet
+                record({2, 40}, t + 0.001);
+                really.push_back(t + 0.001);
+                record({3}, t + 0.0011);
+            }
+            t += 0.002;
+            std::vector<probe::Memory::Op> ops;
+            if (const auto ack = reader.acknowledge())
+                ram.batch({&*ack, 1});
+            reader.addStatus(ops);
+            const auto status = ram.batch(ops);
+            QCOMPARE(status.size(), size_t(probe::EventReader::kStatusWords));
+            QVERIFY(reader.finish(data, status.data(), uint32_t(int64_t(t * hz)), began, t, hz, found));
+        }
+        QCOMPARE(reader.otherClock(), own);
+        size_t n = 0;
+        double worst = 0;
+        for (const auto &e : found)
+            if (e.kind == probe::TargetEvent::Kind::InterruptEnter)
+                worst = std::max(worst, std::abs(e.time - really.at(n++)));
+        QVERIFY2(n > 350 && worst < (own ? 0.003 : 1e-5), qPrintable(QStringLiteral("%1 events, off by %2").arg(n).arg(worst)));
+    }
+
+    // When more is known of it, what comes next can seem earlier than what was shown already. It must not be squeezed
+    // into no time at all then, or it is missing from the timeline.
+    void foreignClockKeepsLengths()
+    {
+        double shortest = 1;
+        for (unsigned seed = 0; seed < 20; seed++) {
+            std::mt19937 random(seed);
+            std::uniform_real_distribution<double> part(0, 1);
+            const double real = 48e6 * (1 + (part(random) - 0.5) * 0.002), length = 34e-6;
+            const auto count = [&](double t) { return uint32_t(int64_t(t * real) + 0xF0000000ll); };
+            probe::ForeignClock clock(48e6);
+            double latest = 0, next = 0;
+            for (double t = 1; t < 16;) {
+                const double end = t + (part(random) < 0.1 ? 0.05 * part(random) : 0.002 * (0.5 + part(random))); // the computer is busy now and then
+                std::vector<double> begins;
+                for (next = std::max(next, t); next + length < end - 1e-4; next += 250e-6 * (0.6 + 0.8 * part(random)))
+                    begins.push_back(next);
+                if (!begins.empty()) {
+                    clock.saw(count(begins.back() + length), t, end);
+                    for (const double b : clock.ready() ? begins : std::vector<double>()) {
+                        const double from = std::max(latest, clock.at(count(b)));
+                        latest = std::max(from, clock.at(count(b + length)));
+                        shortest = std::min(shortest, (latest - from) / length);
+                    }
+                    if (clock.ready())
+                        clock.used(count(begins.back() + length), latest);
+                }
+                t = end;
+            }
+        }
+        QVERIFY2(shortest > 0.4, qPrintable(QString::number(shortest)));
+    }
+
     // It stops while the core sleeps, so what it says of longer times is wrong. But what is recorded still
     // appears when it came.
     void foreignClockThatSleeps()

@@ -285,6 +285,7 @@ void ForeignClock::stopped()
 {
     m_known = false;
     m_told.reset();
+    m_used.reset();
     m_sights = m_windows = 0;
     m_first.reset();
     m_before.reset();
@@ -351,13 +352,26 @@ void ForeignClock::saw(uint32_t count, double from, double to)
         constexpr double kSlew = 0.005, kFar = 0.005;
         if (m_told) {
             const double told = *m_told + passed;
-            m_told = told < from - kFar || told > to + kFar ? m_time : told + std::clamp(m_time - told, -kSlew * std::abs(passed), kSlew * std::abs(passed));
+            const bool behind = told < from - kFar, ahead = told > to + kFar;
+            m_told = behind || ahead ? m_time : told + std::clamp(m_time - told, -kSlew * std::abs(passed), kSlew * std::abs(passed));
+            if (behind)
+                m_used.reset();
+            else if (m_used) // what is left of the way there may not get much shorter
+                m_told = std::max(*m_told, m_used->second + (ahead ? 0.5 : 0.98) * double(int32_t(count - m_used->first)) / hz());
         } else if (++m_sights >= 50 || middle(sight) - middle(*m_first) > 0.5) {
             m_told = m_time;
             startWindow(to);
         }
     }
     m_count = count;
+}
+
+double ForeignClock::at(uint32_t count) const
+{
+    const auto apart = [](uint32_t a, uint32_t b) { return double(int32_t(a - b)); };
+    if (m_used && apart(m_count, m_used->first) > 0 && apart(m_count, count) > 0 && apart(count, m_used->first) >= 0)
+        return m_used->second + (*m_told - m_used->second) * apart(count, m_used->first) / apart(m_count, m_used->first);
+    return *m_told + apart(count, m_count) / hz();
 }
 
 void EventReader::resumed(double t)
@@ -490,11 +504,12 @@ bool EventReader::finish(std::span<const uint8_t> data, const uint32_t *status, 
         if (m_clock.ready()) {
             for (auto &e : m_waiting) {
                 e.time = m_latest = std::max(m_latest, m_clock.at(e.cycles));
+                m_clock.used(e.cycles, e.time);
                 out.push_back(std::move(e));
             }
             m_waiting.clear();
         }
-    } else if (m_shift && m_doubts <= m_fits) { // else it takes a moment to see which clock it is
+    } else if (m_shift && m_doubts < m_fits) { // else it takes a moment to see which clock it is
         for (auto &e : m_waiting) {
             e.cycles += *m_shift;
             e.time = std::max(m_latest, t + double(int32_t(e.cycles - now)) / hz);

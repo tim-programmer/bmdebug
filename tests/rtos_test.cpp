@@ -204,10 +204,11 @@ static void testWindow(const QString &elf, const QString &shots, bool minimal)
     WAIT(complete());
     w.toggleHalt();
     WAIT(w.status().core == RunControl::State::Halted);
-    QTest::qWait(1200);
+    QTest::qWait(2000); // one that has just ended is still there the first time, and gone the next, up to 1.4 s later
     const QString held = w.tasks()->summary()->text();
     CHECK(complete());
     QTest::qWait(1200);
+    std::printf("      held: %s, now: %s\n", qPrintable(held), qPrintable(w.tasks()->summary()->text()));
     CHECK(w.tasks()->summary()->text() == held);
     w.toggleHalt();
     WAIT(w.tasks()->summary()->text() != held);

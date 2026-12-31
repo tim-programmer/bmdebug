@@ -81,7 +81,10 @@ public:
     // by more than half of that.
     void saw(uint32_t count, double from, double to);
     bool ready() const { return m_told.has_value(); } // takes a moment
-    double at(uint32_t count) const { return *m_told + double(int32_t(count - m_count)) / hz(); }
+    double at(uint32_t count) const;
+    // The last time that was made use of. What comes next goes on from there, or it could seem to be earlier
+    // once more is known, and to take no time at all.
+    void used(uint32_t count, double time) { m_used = {count, time}; }
     double hz() const { return (m_measured > 0 ? m_measured : m_nominal) * m_trim; }
     void stopped(); // and goes on now, so how it relates to ours is open again
 
@@ -95,6 +98,7 @@ private:
     bool m_known = false;
     uint32_t m_count = 0;
     double m_total = 0, m_time = 0; // both of m_count
+    std::optional<std::pair<uint32_t, double>> m_used;
     std::optional<double> m_told; // m_time as at() has it, which goes after it slowly
     int m_sights = 0;
     double m_trim = 1; // for its rate, by how m_time had to be corrected lately:
