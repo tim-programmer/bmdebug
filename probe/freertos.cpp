@@ -2,6 +2,7 @@
 // control block says which list it is in and what it waits for, so that a task needs just its
 // own block to be described. Its neighbours in the lists lead to the other tasks.
 #include "probe/rtos.h"
+#include "probe/rtos_reader.h"
 #include "probe/stack_use.h"
 
 #include <algorithm>
@@ -117,8 +118,21 @@ public:
         if (const auto g = program.kernelTypes.find("EventGroupDef_t"); g != program.kernelTypes.end())
             if (const auto list = field(g->second, "xTasksWaitingForBits"))
                 m_group = list->offset;
+        if (const auto p = program.kernelTypes.find("MemPoolDef_t"); p != program.kernelTypes.end()) // of CMSIS-RTOS2
+            if (const auto semaphore = field(p->second, "sem"))
+                m_poolSemaphore = semaphore->offset;
         for (const Node &n : program.variables)
-            findHandles(n, 0);
+            if (n.path != "xQueueRegistry") // of the kernel itself
+                findHandles(n, 0);
+        std::stable_partition(m_handles.begin(), m_handles.end(), [](const Handle &h) { return h.pointer; }); // the better names
+        // The names that the program gave to vQueueAddToRegistry().
+        if (const auto registry = program.node("xQueueRegistry"))
+            for (uint32_t i = 0; i < program.childCount(*registry); i++) {
+                const Node entry = program.child(*registry, i);
+                const auto called = field(entry.type, "pcQueueName"), handle = field(entry.type, "xHandle");
+                if (called && handle)
+                    m_registry.push_back({entry.address + handle->offset, entry.address + called->offset});
+            }
         m_usable = m_count && m_tick && m_running && !m_current.empty();
     }
 
@@ -134,6 +148,7 @@ public:
     {
         m_known.clear();
         m_objects.clear();
+        m_texts.clear();
         m_tasks.clear();
         m_started = m_complete = m_filled = false;
         m_doubt.clear();
@@ -191,10 +206,21 @@ public:
                         range(list - offset, m_queue->size, words);
             words.push_back(list + m_end + m_wake);
         }
-        if (unnamed)
-            for (const auto &h : m_handles)
+        if (unnamed) {
+            for (const auto &h : m_handles) {
                 if (h.pointer)
                     words.push_back(h.address);
+                if (h.inPool)
+                    words.push_back(h.inPool);
+            }
+            for (const auto &[handle, name] : m_registry) {
+                words.push_back(handle);
+                words.push_back(name);
+            }
+            for (const auto &[at, text] : m_texts)
+                if (!text)
+                    range(at, kNameSize, words);
+        }
     }
 
     void update(const Snapshot &s) override
@@ -311,6 +337,7 @@ private:
         std::string text, held;
         bool looked = false; // for its name
         std::string name;
+        bool pool = false; // the name is that of a memory pool
         bool settled = false; // only the holder can still change
         uint32_t holder = 0;  // address of that, for a mutex
     };
@@ -318,6 +345,8 @@ private:
         uint32_t address;
         bool pointer; // to the object, which is otherwise at `address` itself
         std::string path;
+        bool pool = false;   // a memory pool, whose tasks wait for a semaphore in it
+        uint32_t inPool = 0; // where the pointer to that is, once known
     };
     struct Queue {
         uint32_t send, receive, head, waiting, length, item;
@@ -367,9 +396,13 @@ private:
         const TypeInfo &t = type(n.type);
         if (m_handles.size() >= kMaxHandles)
             return;
-        for (const char *name : {"QueueHandle_t", "SemaphoreHandle_t", "EventGroupHandle_t"})
+        for (const char *name : {"QueueHandle_t", "SemaphoreHandle_t", "EventGroupHandle_t",
+                                 "osMessageQueueId_t", "osSemaphoreId_t", "osMutexId_t", "osEventFlagsId_t", // CMSIS-RTOS2
+                                 "osMessageQId", "osSemaphoreId", "osMutexId"})                              // and before
             if (t.name == name)
                 m_handles.push_back({n.address, true, n.path});
+        if (m_poolSemaphore && t.name == "osMemoryPoolId_t")
+            m_handles.push_back({n.address, true, n.path, true});
         for (const char *name : {"StaticQueue_t", "StaticSemaphore_t", "StaticEventGroup_t"})
             if (t.name == name) {
                 m_handles.push_back({n.address, false, n.path});
@@ -569,16 +602,38 @@ private:
         const auto called = [&](uint32_t base, const char *what) {
             if (!object.looked) {
                 object.looked = true;
-                for (const auto &h : m_handles) {
-                    if (h.pointer && !word(s, h.address))
+                for (auto &h : m_handles) {
+                    auto value = h.pointer ? word(s, h.address) : h.address;
+                    if (h.pool && value) {
+                        h.inPool = isMemory(*value) ? *value + *m_poolSemaphore : 0;
+                        value = h.inPool ? word(s, h.inPool) : 0;
+                    }
+                    if (!value)
                         object.looked = false; // not read yet
-                    if (h.pointer ? word(s, h.address) == base : h.address == base)
+                    else if ((*value & ~1u) == base) { // CMSIS-RTOS2 marks recursive mutexes with that bit
                         object.name = h.path;
-                    if (!object.name.empty() && h.path == object.name)
+                        object.pool = h.pool;
                         break;
+                    }
                 }
+                if (object.name.empty())
+                    for (const auto &[handle, name] : m_registry) {
+                        const auto value = word(s, handle), at = word(s, name);
+                        if (!value || !at) {
+                            object.looked = false;
+                        } else if (*value == base && isMemory(*at & ~3u)) {
+                            auto &text = m_texts.try_emplace(*at).first->second;
+                            if (!text)
+                                text = textAt(s, *at);
+                            object.looked &= text.has_value();
+                            object.name = text.value_or("");
+                            break;
+                        }
+                    }
                 object.looked |= !object.name.empty();
             }
+            if (object.pool)
+                return "a block of " + object.name;
             if (!object.name.empty())
                 return std::string(what) + " " + object.name;
             char text[40];
@@ -632,7 +687,10 @@ private:
     std::map<uint32_t, Kind> m_lists;
     std::optional<Queue> m_queue;
     std::optional<uint32_t> m_group;
+    std::optional<uint32_t> m_poolSemaphore;
     std::vector<Handle> m_handles;
+    std::vector<std::pair<uint32_t, uint32_t>> m_registry; // addresses of a handle and of the pointer to its name
+    std::map<uint32_t, std::optional<std::string>> m_texts; // the names, by where they are
     std::map<uint32_t, Task> m_known;
     std::map<uint32_t, Object> m_objects; // by the address of the list
 };

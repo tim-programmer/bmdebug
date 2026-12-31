@@ -251,7 +251,9 @@ For FreeRTOS:
 - With `configGENERATE_RUN_TIME_STATS 1` the CPU load is also shown with the timeline off, from FreeRTOS's own
   counters. That does not slow the plots, and misses no task however short it runs.
 - A queue, semaphore, mutex or event group is called by the global variable that holds its
-  handle, and shown as an address if there is none.
+  handle. If there is none, by the name that `vQueueAddToRegistry()` gave it, or else it is shown as an address.
+- Ticks of 16 or 32 bits both work.
+- Tested with V11.3.3 on one core. The timeline needs a kernel for one core.
 
 For ThreadX (Azure RTOS):
 
@@ -264,14 +266,17 @@ For ThreadX (Azure RTOS):
 
 For CMSIS-RTOS2:
 
-- This is only an interface, with a kernel below it. With Arm's own kernel RTX5 (Keil RTX), all of the above works. If it is FreeRTOS or ThreadX, that is
-  what the panel shows, with the names of that kernel. This was not tried.
+- This is only an interface, with a kernel below it: Arm's own RTX5 (Keil RTX), or FreeRTOS through Arm's CMSIS-FreeRTOS. Both work. With ThreadX below
+  it was not tried.
+- With FreeRTOS the panel shows that kernel, so what is said about it above holds here too. Objects are called by the variables of types such as
+  `osMutexId_t`, or by the names in their attributes if `configQUEUE_REGISTRY_SIZE` is above 0. Event flags and memory pools have only the first. Thread flags are
+  a "notification". The priorities are those of FreeRTOS, which are one lower than CMSIS's with the current interface (47 for `osPriorityRealtime`).
 - RTX5 has to be compiled with `-g`, not linked as a finished library without debug information. Threads and objects are called by the
   names in their attributes, or shown as an address if there are none.
 - **Stack peak** needs `OS_STACK_WATERMARK 1`.
 - A thread that has ended and waits for `osThreadJoin()` is not in any of the kernel's lists, so it can be missing.
 - **Ticks left** can be missing for a moment: the kernel counts them along a list, which changes while it is read.
-- Tested on the Cortex-M33 with RTX5 5.9.1, without TrustZone contexts.
+- Tested on the Cortex-M33 with RTX5 5.9.1, without TrustZone contexts, and with FreeRTOS V11.3.3.
 
 For Zephyr:
 
@@ -284,9 +289,6 @@ For Zephyr:
 - Low numbers are urgent, as in ThreadX.
 - There are no call stacks of waiting threads with `CONFIG_USE_SWITCH=y`, and no timeline with more than one core.
 - Tested on the Cortex-M33 with Zephyr 4.5.0.
-- Ticks of 16 or 32 bits both work.
-- Tested with V11.3.3 on one core. The timeline needs a kernel for one core. Other kernels are
-  not supported yet.
 
 ### A bootloader and an application
 

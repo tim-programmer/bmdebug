@@ -462,10 +462,12 @@ int GdbSession::firstOwnFrame() const
         for (const auto &[file, up] : files)
             if (s.endsWith(QLatin1String(file)))
                 kernel = s.section(QLatin1Char('/'), 0, -1 - up) + QLatin1Char('/');
+    // CMSIS-RTOS2 on top of another kernel, wherever that is.
+    const auto between = [](const QString &file) { return file.endsWith(QLatin1String("/cmsis_os2.c")) || file.endsWith(QLatin1String("/cmsis_os.c")); };
     if (!kernel.isEmpty())
         for (size_t i = 0; i < m_frames.size(); i++)
             // Zephyr also generates some of its functions, next to the program. And kernels use those of CMSIS.
-            if (const QString &f = m_frames[i].file; !f.isEmpty() && (!f.startsWith(kernel) || f.startsWith(kernel + QLatin1String("samples/"))) && !f.contains(QLatin1String("/include/generated/")) && !f.contains(QLatin1String("/CMSIS/Core/Include/")))
+            if (const QString &f = m_frames[i].file; !f.isEmpty() && !between(f) && (!f.startsWith(kernel) || f.startsWith(kernel + QLatin1String("samples/"))) && !f.contains(QLatin1String("/include/generated/")) && !f.contains(QLatin1String("/CMSIS/Core/Include/")))
                 return int(i);
     return 0;
 }

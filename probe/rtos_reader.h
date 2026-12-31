@@ -8,11 +8,28 @@
 
 namespace probe {
 
+constexpr uint32_t kNameSize = 32;
+
+// Nothing if it was not read yet.
+inline std::optional<std::string> textAt(const Snapshot &s, uint32_t at)
+{
+    std::string text;
+    for (uint32_t i = 0; i < kNameSize; i++) {
+        uint8_t c = 0;
+        const auto r = s.read(at + i, 1, &c);
+        if (r == Snapshot::Result::Missing)
+            return std::nullopt;
+        if (r != Snapshot::Result::Ok || !c)
+            break;
+        text += c < 0x20 ? '?' : char(c);
+    }
+    return text;
+}
+
 class RtosReader : public Rtos {
 protected:
     explicit RtosReader(const Program &program) : m_program(program) { }
 
-    static constexpr uint32_t kNameSize = 32;
     static constexpr size_t kMaxTasks = 256;
     static constexpr uint32_t kStackWords = 96;   // read per round to check how much was ever used
     static constexpr unsigned kForgotten = 30;    // rounds until a task that is gone is forgotten
@@ -89,22 +106,6 @@ protected:
     std::map<uint32_t, std::optional<std::string>> m_texts;
     bool m_filled = false; // new stacks are
     unsigned m_odd = 0;    // rounds in a row that made no sense
-
-private:
-    static std::optional<std::string> textAt(const Snapshot &s, uint32_t at)
-    {
-        std::string text;
-        for (uint32_t i = 0; i < kNameSize; i++) {
-            uint8_t c = 0;
-            const auto r = s.read(at + i, 1, &c);
-            if (r == Snapshot::Result::Missing)
-                return std::nullopt;
-            if (r != Snapshot::Result::Ok || !c)
-                break;
-            text += c < 0x20 ? '?' : char(c);
-        }
-        return text;
-    }
 };
 
 } // namespace probe

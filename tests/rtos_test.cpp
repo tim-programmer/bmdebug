@@ -360,6 +360,7 @@ struct Kernel {
     const char *first, *raised;                    // the row at the top, and the priority of the holder
     std::vector<std::pair<const char *, const char *>> waits, states;
     const char *prefix = ""; // of the function that a thread runs
+    int late = 0; // ticks that can be left too many. FreeRTOS keeps the time when one ends, and the count is read first
 };
 static const std::map<std::string, Kernel> kKernels = {
     {"threadx", {"ThreadX", "(idle)", false, "System Timer Thread", "3 (own 12)",
@@ -370,6 +371,11 @@ static const std::map<std::string, Kernel> kKernels = {
              {{"sender", "space in queue full"}, {"signalled", "semaphore signal"}, {"signalled2", "semaphore signal"}, {"events", "event flags events (0x5)"},
               {"flags", "thread flags (0x6)"}, {"blocked", "memory pool blocks"}, {"wanter", "mutex lock, held by holder"}, {"joiner", "the end of joined"}},
              {{"stopped", "suspended"}}}},
+    {"cmsis", {"FreeRTOS", "IDLE", true, "Tmr Svc", "47 (own 15)", // one less than in CMSIS
+               {{"sender", "space in queue g_full"}, {"signalled", "binary semaphore g_signal"}, {"signalled2", "binary semaphore g_signal"},
+                {"events", "event group g_events"}, {"flags", "notification"}, {"blocked", "a block of g_blocks"},
+                {"wanter", "recursive mutex g_lock, held by holder"}},
+               {{"stopped", "suspended"}}, "", 600}}, // 0.15 seconds, as the core runs at four times what the program thinks
     {"zephyr", {"Zephyr", "idle", true, "wanter", "-2 (own 13)",
                 {{"sender", "space in queue full"}, {"signalled", "semaphore signal"}, {"inside", "semaphore device_data.ready[1]"},
                  {"events", "events happened (0x5)"}, {"ordered", "data in fifo orders"}, {"condition", "condition changed"},
@@ -418,7 +424,7 @@ static void testKernel(const QString &elf, const QString &shots, const std::stri
     for (int i = 0; i < 100; i++, QTest::qWait(50)) {
         const QString left = text("sleeper", TaskModel::TicksLeft);
         told += !left.isEmpty();
-        wrong += !left.isEmpty() && QString(left).remove(',').toInt() > 5100;
+        wrong += !left.isEmpty() && QString(left).remove(',').toInt() > 5100 + kernel.late;
         if (seen.isEmpty() || seen.back() != left)
             seen << left;
         if (const QString worker = text("worker", TaskModel::TicksLeft); !worker.isEmpty())
@@ -428,7 +434,7 @@ static void testKernel(const QString &elf, const QString &shots, const std::stri
     // About ten refreshes. After it has slept again, the list can change too much to tell for several of them.
     CHECK(told >= 30);
     CHECK(wrong == 0);
-    CHECK(least <= 10);
+    CHECK(least <= 10 + kernel.late);
     // Once the thread has gone as deep as it goes, it counts the rest itself.
     const Program program = readProgram(elf.toStdString());
     CHECK(w.setPlotted("g_deep_free", true));
@@ -552,7 +558,7 @@ try {
     QApplication::setApplicationName("rtos-test");
     QSettings().clear();
     if (argc < 3)
-        return std::puts("usage: rtos_test RTOS_ELF SCREENSHOT_DIR [minimal|wrap|other|threadx|rtx]"), 2;
+        return std::puts("usage: rtos_test RTOS_ELF SCREENSHOT_DIR [minimal|wrap|other|threadx|rtx|cmsis|zephyr]"), 2;
     if (argc > 3 && argv[3] != std::string("minimal")) {
         argv[3] == std::string("wrap") ? testWrap(argv[1]) : kKernels.contains(argv[3]) ? testKernel(argv[1], argv[2], argv[3]) : testOther(argv[1], argv[2]);
         std::printf("%d failures\n", failures);
