@@ -73,6 +73,7 @@ void SourceEdit::highlight()
 {
 #ifdef HAVE_SYNTAX_HIGHLIGHTING
     static KSyntaxHighlighting::Repository repository;
+    [[maybe_unused]] static const bool ours = (repository.addCustomSearchPath(":/bmdebug"), true); // app/syntax
     auto *h = static_cast<KSyntaxHighlighting::SyntaxHighlighter *>(m_highlighter);
     if (!h) {
         h = new KSyntaxHighlighting::SyntaxHighlighter(document());

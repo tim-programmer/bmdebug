@@ -1,0 +1,10 @@
+#impl Shape for Circle { }
+/* outer /* inner */ mut x: u32 = 0x1F;
+Mode :: enum { Idle, Busy }
+MAX_LEN :: 64;
+main :: () -> int {
+    for i in 0..10 { print("a\tb\q"); break; }
+    for (mut i := 0; i < 3; i += 1) { critical { store(p, 1.5f); } }
+    from := in_use; match m { Mode.Idle => return 0, }
+    defer close(from); // done
+}

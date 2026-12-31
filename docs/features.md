@@ -27,7 +27,8 @@ of them was tried out. What the app can do already is in `README.md` and `docs/d
 - **Streams in expressions**, and an **XY plot** of one variable against another: see `README.md`.
 - **Breakpoints that log** a message with values instead of stopping: see `docs/debugging.md`.
 - **A choice of core** on chips with several, one at a time: see `docs/debugging.md`.
-- **Our own J-Link support instead of libjaylink**, which is GPL. Only tried with an imitation J-Link: see `docs/debugging.md`.
+- **Our own J-Link support instead of libjaylink**, which is GPL. It works with real J-Links on Windows, but the tests here only have an imitation: see `docs/debugging.md`.
+- **Colours for Alloy and Jai** in the source view, defined in `app/syntax`.
 
 ## Next
 
@@ -41,7 +42,6 @@ All asked for on 2026-12-29, in this order:
 ## Later, in no order yet
 
 - **SWO**: exact times, and output without polling. Needs a probe that supports it and the pin wired.
-- **Syntax highlighting** for Alloy and Jai: not decided.
 
 ## Not planned
 

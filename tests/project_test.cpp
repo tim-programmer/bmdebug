@@ -288,6 +288,41 @@ int main(int argc, char **argv)
         qputenv("PATH", programs);
     }
 
+#ifdef HAVE_SYNTAX_HIGHLIGHTING
+    std::puts("== colours for Alloy and Jai");
+    for (const QString name : {"sample.alloy", "sample.jai"}) {
+        const QString path = QString(TEST_DATA) + "/syntax/" + name;
+        QFile file(path);
+        CHECK(file.open(QIODevice::ReadOnly));
+        SourceEdit e(path);
+        e.setPlainText(QString::fromUtf8(file.readAll()));
+        QTest::qWait(50); // it is coloured a little later
+        const auto colour = [&](const QString &text) { // and whether it is bold, of where this starts, after a '|' if there is one
+            const int at = e.toPlainText().indexOf(QString(text).remove('|')) + std::max(0, int(text.indexOf('|')));
+            const QTextBlock block = e.document()->findBlock(at);
+            if (!e.toPlainText().contains(QString(text).remove('|')))
+                qFatal("%s is not in %s", qPrintable(text), qPrintable(name));
+            for (const auto &f : block.layout()->formats())
+                if (at - block.position() >= f.start && at - block.position() < f.start + f.length)
+                    return std::pair(f.format.foreground().color().rgb(), f.format.fontWeight() > 400);
+            return std::pair(QRgb(0), false);
+        };
+        const auto normal = colour("| = 0"), comment = colour("/* outer"), type = colour(name == "sample.jai" ? "s32" : "u32"), string = colour("\"");
+        CHECK(std::set({normal, comment, colour("0..10"), string, colour("print"), colour("return")}).size() == 6);
+        CHECK(colour("return") == colour("for ") && colour("main ::") == colour("print") && type != normal);
+        if (name == "sample.alloy") {
+            CHECK(type == colour("Mode ::") && type == colour("Circle") && type == colour("|int {"));
+            CHECK(colour("inner */| mut") != comment && colour("*/ |mut") == colour("enum")); // comments do not nest
+            CHECK(colour("Shape |for") == colour("return") && colour("|from :=") != colour("return")); // a name there
+            CHECK(colour("|\\t") != string && colour("|\\q") == string); // an escape, and none
+        } else {
+            CHECK(colour("inner */ |still") == comment && colour("Speed") == type); // here they do
+            CHECK(colour("|if text") != colour("if x") && colour("|if text") != normal); // in a #string
+            CHECK(colour("|END;") == colour("#string") && colour("|after") == colour("print") && colour("@note") != normal);
+        }
+    }
+#endif
+
     std::puts("== every button of the tool bars has an icon, and they are equally high");
     {
         MainWindow w;

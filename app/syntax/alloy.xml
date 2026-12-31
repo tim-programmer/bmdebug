@@ -1,0 +1,82 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE language>
+<language name="Alloy" section="Sources" version="1" kateversion="5.62" extensions="*.alloy" casesensitive="1" author="bmdebug" license="Apache-2.0">
+  <highlighting>
+    <list name="control">
+      <item>if</item><item>else</item><item>while</item><item>match</item><item>return</item><item>defer</item>
+    </list>
+    <list name="keywords">
+      <item>struct</item><item>enum</item><item>union</item><item>mut</item>
+    </list>
+    <list name="values">
+      <item>true</item><item>false</item><item>null</item>
+    </list>
+    <list name="types">
+      <item>i8</item><item>i16</item><item>i32</item><item>i64</item><item>isize</item>
+      <item>u8</item><item>u16</item><item>u32</item><item>u64</item><item>usize</item>
+      <item>f32</item><item>f64</item><item>int</item><item>uint</item><item>bool</item><item>void</item>
+      <item>Option</item><item>Result</item><item>Self</item>
+    </list>
+    <contexts>
+      <context name="Normal" attribute="Normal" lineEndContext="#stay">
+        <DetectSpaces/>
+        <Detect2Chars attribute="Comment" context="Line comment" char="/" char1="/"/>
+        <Detect2Chars attribute="Comment" context="Block comment" char="/" char1="*" beginRegion="comment"/>
+        <DetectChar attribute="String" context="String" char="&quot;"/>
+        <RegExpr attribute="Directive" context="#stay" String="#[A-Za-z_]\w*"/>
+        <keyword attribute="Control flow" context="#stay" String="control"/>
+        <keyword attribute="Keyword" context="#stay" String="keywords"/>
+        <keyword attribute="Value" context="#stay" String="values"/>
+        <keyword attribute="Type" context="#stay" String="types"/>
+        <!-- These are names, too, elsewhere. -->
+        <RegExpr attribute="Control flow" context="#stay" String="\b(?:(?:break|continue)\b(?=\s*;)|for\b(?=\s*\(|\s+\w+\s+in\b)|(?&lt;=\w\s)in\b(?=\s)|for\b(?=\s+[A-Z]\w*\s*\{)|await\b(?=\s+[A-Za-z_])|critical\b(?=\s*\{)|from\b(?=\s*\())"/>
+        <RegExpr attribute="Keyword" context="#stay" String="\bdyn\b(?=\s+[A-Za-z_]|\s*\()"/>
+        <RegExpr attribute="Type" context="#stay" String="\b[A-Za-z_]\w*(?=\s*::\s*(?:struct|enum|union)\b)"/>
+        <RegExpr attribute="Constant" context="#stay" String="\b(?:[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+|[A-Z][A-Z0-9]+)\b"/>
+        <RegExpr attribute="Function" context="#stay" String="\b[A-Za-z_]\w*(?=\s*(?:::\s*)?\()"/>
+        <RegExpr attribute="Type" context="#stay" String="\b[A-Z]\w*[a-z]\w*\b"/>
+        <DetectIdentifier/>
+        <RegExpr attribute="Hexadecimal" context="#stay" String="\b0x[0-9A-Fa-f]+\b"/>
+        <RegExpr attribute="Float" context="#stay" String="\b[0-9]+(?:\.[0-9]+(?:[eE][+-]?[0-9]+)?f?|[eE][+-]?[0-9]+f?|f)\b"/>
+        <RegExpr attribute="Decimal" context="#stay" String="\b[0-9]+\b"/>
+        <AnyChar attribute="Symbol" context="#stay" String="(){}[];:,.?+-*/%=!&lt;&gt;&amp;|^~"/>
+      </context>
+      <context name="Line comment" attribute="Comment" lineEndContext="#pop">
+        <DetectSpaces/>
+        <IncludeRules context="##Comments"/>
+      </context>
+      <context name="Block comment" attribute="Comment" lineEndContext="#stay">
+        <DetectSpaces/>
+        <Detect2Chars attribute="Comment" context="#pop" char="*" char1="/" endRegion="comment"/>
+        <IncludeRules context="##Comments"/>
+      </context>
+      <context name="String" attribute="String" lineEndContext="#pop">
+        <RegExpr attribute="Escape" context="#stay" String="\\(?:[nrt0\\&quot;]|x[0-9A-Fa-f]{2})"/>
+        <DetectChar attribute="String" context="#pop" char="&quot;"/>
+      </context>
+    </contexts>
+    <itemDatas>
+      <itemData name="Normal" defStyleNum="dsNormal"/>
+      <itemData name="Comment" defStyleNum="dsComment"/>
+      <itemData name="String" defStyleNum="dsString"/>
+      <itemData name="Escape" defStyleNum="dsSpecialChar"/>
+      <itemData name="Directive" defStyleNum="dsPreprocessor"/>
+      <itemData name="Control flow" defStyleNum="dsControlFlow"/>
+      <itemData name="Keyword" defStyleNum="dsKeyword"/>
+      <itemData name="Value" defStyleNum="dsKeyword"/>
+      <itemData name="Type" defStyleNum="dsDataType"/>
+      <itemData name="Function" defStyleNum="dsFunction"/>
+      <itemData name="Constant" defStyleNum="dsConstant"/>
+      <itemData name="Decimal" defStyleNum="dsDecVal"/>
+      <itemData name="Hexadecimal" defStyleNum="dsBaseN"/>
+      <itemData name="Float" defStyleNum="dsFloat"/>
+      <itemData name="Symbol" defStyleNum="dsOperator"/>
+    </itemDatas>
+  </highlighting>
+  <general>
+    <comments>
+      <comment name="singleLine" start="//"/>
+      <comment name="multiLine" start="/*" end="*/"/>
+    </comments>
+  </general>
+</language>

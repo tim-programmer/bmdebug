@@ -12,7 +12,8 @@
 ## Build and run
 
 Needs CMake, a C++20 compiler, Qt 6, libusb, zlib and libdwarf (0.12 or later). Colours in the
-source view also need KDE's KSyntaxHighlighting, and are left out if it is missing, which CMake then says.
+source view also need KDE's KSyntaxHighlighting, and are left out if it is missing, which CMake then says. Those for Alloy
+and Jai are our own, in `app/syntax`.
 
     cmake --preset release && cmake --build --preset release
     build/release/bmdebug

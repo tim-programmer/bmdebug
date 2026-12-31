@@ -7,7 +7,7 @@ Choose under **Connect with** in the second toolbar. It takes effect at the next
 | Connection | Live plots | Checked on the FRDM-MCXN947 |
 |---|---|---|
 | CMSIS-DAP v2 probe | 17,800 samples/s | yes, onboard MCU-Link |
-| J-Link | not measured | **not with a J-Link**, see below |
+| J-Link | not measured | not on this board, see below |
 | GDB server: OpenOCD | 2,000 to 4,500/s | yes |
 | GDB server: NXP LinkServer | 260/s | yes |
 | GDB server: pyOCD 0.46.1 | 90/s | yes |
@@ -21,7 +21,7 @@ Rates are for one variable plus the cycle counter, at 8 MHz SWD for our own prob
 Our own code, `probe/jlink.cpp`, written from SEGGER's "Reference manual for J-Link USB Protocol" (RM08001, revision 7). It needs
 none of SEGGER's software. Their fast sampling mode (HSS) is not used, as that needs their closed library.
 
-**We have not measured it with a real J-Link**, for lack of one here. An imitation (`tests/fake_jlink.cpp`) that follows the manual takes its place
+**It works with real J-Links** on Windows, through WinUSB, also with two plugged in. How fast it is has not been measured, for lack of one here. An imitation (`tests/fake_jlink.cpp`) that follows the manual takes its place
 in the tests. `build/jlink_test` needs no hardware, and this one lets a CMSIS-DAP probe do what the imitation is told, on the board:
 
     build/link_test poc/firmware/build/poc.elf fake
