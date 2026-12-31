@@ -22,8 +22,8 @@ double interruptLoad(const std::map<uint32_t, double> &load); // of all of them,
 // value of `current` becomes its number. Without both in `variables`, nothing changes.
 void markInterrupts(const std::vector<probe::Variable> &variables, std::vector<double> &rows, const probe::Variable &current, const probe::Variable &icsr);
 
-// Shares of the time from `from` to `to`, by the value of the history's only variable. They
-// add up to 1, or there are none.
+// Shares of the time from `from` to `to`, by the values of the history's variables, one for each core.
+// They add up to 1 for all of the cores together, or there are none.
 std::map<uint32_t, double> taskLoad(const History &history, double from, double to);
 
 // The same from the kernel's own run-time counters, over the last second or so. They only move

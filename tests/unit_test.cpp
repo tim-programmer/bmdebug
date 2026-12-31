@@ -2801,6 +2801,14 @@ private slots:
         QVERIFY(std::abs(load.at(0x20001000) + load.at(0x20002000) - 1) < 1e-9);
         QVERIFY(taskLoad(h, 2, 3).empty()); // inside the halt
         QVERIFY(taskLoad(h, 3, 2).empty()); // backwards
+        // Two cores: the first is idle half of the time, the other always.
+        const Variable w{"pxCurrentTCBs[1]", 4, Type::U32};
+        History two(4096);
+        two.setVariables({v, w});
+        for (int i = 0; i < 1000; i++)
+            two.append({v, w}, std::vector<double>{i * 1e-3, i % 2 ? 0x20001000p0 : 0x20002000p0, 0x20003000p0});
+        const auto both = taskLoad(two, 0, 1);
+        QVERIFY(both.size() == 3 && std::abs(both.at(0x20003000) - 0.5) < 1e-9 && std::abs(both.at(0x20001000) - 0.25) < 0.002);
         // A full history, as for a frozen minute.
         History big;
         big.setVariables({v});

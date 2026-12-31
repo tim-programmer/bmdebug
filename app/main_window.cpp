@@ -983,7 +983,7 @@ bool MainWindow::openElf(const QString &path, bool quiet)
     m_tasksDock->toggleViewAction()->setVisible(rtos != nullptr);
     m_tasksDock->setVisible(rtos && QSettings().value(QStringLiteral("showTasks"), true).toBool());
     m_rtos = std::move(rtos);
-    m_tasks->setTimelinePossible(m_rtos && m_rtos->current());
+    m_tasks->setTimelinePossible(m_rtos && !m_rtos->currents().empty());
     m_ran.clear();
     m_seen.clear();
     m_eventLog.forgetNames();
@@ -1187,8 +1187,7 @@ void MainWindow::updateTimeline()
 {
     std::vector<probe::Variable> wanted;
     if (m_rtos && !m_tasksDock->isHidden() && m_tasks->timeline() && reads(TrafficPanel::Timeline))
-        if (const auto current = m_rtos->current())
-            wanted = {*current};
+        wanted = m_rtos->currents();
     if (wanted == m_taskHistory.variables())
         return;
     m_taskHistory.setVariables(wanted);
@@ -2521,7 +2520,9 @@ void MainWindow::collectSamples()
             m_taskHistory.append(*batch.variables, batch.rows);
         } else {
             auto rows = batch.rows; // the variable may be plotted too
-            markInterrupts(*batch.variables, rows, m_taskHistory.variables().front(), kActive);
+            // The register is of the core that we are connected to.
+            const auto &tasks = m_taskHistory.variables();
+            markInterrupts(*batch.variables, rows, tasks[tasks.size() > 1 ? std::min<size_t>(m_sampler.core(), tasks.size() - 1) : 0], kActive);
             m_taskHistory.append(*batch.variables, rows);
         }
         m_codeHistory.append(*batch.variables, batch.rows);

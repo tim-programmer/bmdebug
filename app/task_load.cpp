@@ -50,13 +50,14 @@ std::map<uint32_t, double> taskLoad(const History &h, double from, double to)
     const uint64_t begin = h.find(from), end = h.find(to);
     const double longest = longestStep(h, begin, end);
     double total = 0;
-    for (uint64_t i = begin; i + 1 < end; i++) {
-        const double step = h.time(i + 1) - h.time(i), id = h.value(0, i);
-        if (step > longest || !std::isfinite(id))
-            continue;
-        load[uint32_t(id)] += step;
-        total += step;
-    }
+    for (size_t core = 0; core < h.variables().size(); core++)
+        for (uint64_t i = begin; i + 1 < end; i++) {
+            const double step = h.time(i + 1) - h.time(i), id = h.value(core, i);
+            if (step > longest || !std::isfinite(id))
+                continue;
+            load[uint32_t(id)] += step;
+            total += step;
+        }
     for (auto &[id, share] : load)
         share /= total;
     return load;

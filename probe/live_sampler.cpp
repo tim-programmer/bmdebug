@@ -114,6 +114,7 @@ void LiveSampler::compareProgram(Memory &memory)
 void LiveSampler::start(Config config)
 {
     stop();
+    m_core = config.endpoint.core;
     m_codeAddress = config.codeAddress;
     m_code = config.code;
     {

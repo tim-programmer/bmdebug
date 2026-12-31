@@ -87,6 +87,7 @@ public:
     // servers for a moment on connecting. It writes only to switch on the cycle counter and,
     // for an RTT stream, to move that buffer's read position. For events see setEvents().
     void start(Config config);
+    unsigned core() const { return m_core; } // that the last start() asked for
     // Lets a halted core run, unless it is to be left as it is.
     void stop(bool leaveHalted = false);
     // Can be called while running; an empty list pauses sampling.
@@ -163,6 +164,7 @@ private:
     Status m_status;
     std::vector<Batch> m_batches, m_streamBatches;
     size_t m_queued = 0; // doubles in both
+    unsigned m_core = 0;
 };
 
 } // namespace probe

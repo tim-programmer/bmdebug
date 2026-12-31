@@ -143,6 +143,16 @@ public:
     {
         return m_current.size() == 1 ? m_program.find("pxCurrentTCB") : std::nullopt;
     }
+    std::vector<Variable> currents() const override
+    {
+        if (const auto one = current())
+            return {*one};
+        std::vector<Variable> all;
+        for (size_t i = 0; i < m_current.size(); i++)
+            if (const auto v = m_program.find("pxCurrentTCBs[" + std::to_string(i) + "]"))
+                all.push_back(*v);
+        return all;
+    }
 
     void clear() override
     {

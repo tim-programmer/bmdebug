@@ -710,7 +710,8 @@ class Target:
         return _Running(self, Load())
 
     def load(self, seconds=1):
-        """How much of the time each task of FreeRTOS, ThreadX, RTX5 or Zephyr, and the interrupts, have the core."""
+        """How much of the time each task of FreeRTOS, ThreadX, RTX5 or Zephyr, and the interrupts, have the core. With FreeRTOS on
+        several cores, 1.0 is all of them together, and the interrupts are those of the core that this is connected to."""
         with self.measuring_load() as load:
             time.sleep(seconds)
         return load

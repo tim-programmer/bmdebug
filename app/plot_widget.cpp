@@ -344,25 +344,31 @@ void PlotWidget::drawTimeline(QPainter &p, const QRectF &area, const std::vector
     const uint64_t to = std::min(h.end(), h.find(t1) + 1);
     from = std::max(h.begin(), from ? from - 1 : 0);
     const double longest = longestStep(h, from, to);
-    double lastId = NAN;
-    size_t row = other;
-    for (uint64_t i = from; i + 1 < to; i++) {
-        const double id = h.value(0, i), begin = h.time(i), end = h.time(i + 1);
-        if (!std::isfinite(id) || end - begin > longest)
-            continue;
-        if (id != lastId) {
-            row = rowOf(id);
-            lastId = id;
+    const size_t cores = h.variables().size();
+    for (size_t core = 0; core < cores; core++) {
+        double lastId = NAN;
+        size_t row = other;
+        for (uint64_t i = from; i + 1 < to; i++) {
+            const double id = h.value(core, i), begin = h.time(i), end = h.time(i + 1);
+            if (!std::isfinite(id) || end - begin > longest)
+                continue;
+            if (id != lastId) {
+                row = rowOf(id);
+                lastId = id;
+            }
+            const double a = std::max(0.0, toX(begin) - plot.left()), b = std::min(double(columns), toX(end) - plot.left());
+            for (size_t x = size_t(a); double(x) < b; x++)
+                share[row][x] += float(std::min(b, double(x + 1)) - std::max(a, double(x)));
         }
-        const double a = std::max(0.0, toX(begin) - plot.left()), b = std::min(double(columns), toX(end) - plot.left());
-        for (size_t x = size_t(a); double(x) < b; x++)
-            share[row][x] += float(std::min(b, double(x + 1)) - std::max(a, double(x)));
     }
+    if (cores > 1) // "others" can be on several at a time
+        for (float &s : share[other])
+            s = std::min(s, 1.0f);
     const bool others = std::any_of(share[other].begin(), share[other].end(), [](float s) { return s > 0; });
     const size_t rows = other + others;
 
     p.setPen(ink);
-    p.drawText(QPointF(plot.left(), area.top() + fm.ascent()), tr("Running task"));
+    p.drawText(QPointF(plot.left(), area.top() + fm.ascent()), cores > 1 ? tr("Running tasks") : tr("Running task"));
     p.setPen(QPen(grid, 1));
     for (double t : timeTicks)
         p.drawLine(QPointF(toX(t), plot.top()), QPointF(toX(t), plot.bottom()));
@@ -371,27 +377,31 @@ void PlotWidget::drawTimeline(QPainter &p, const QRectF &area, const std::vector
     const double rowH = std::min(plot.height() / double(rows), fm.height() + 2);
     const auto name = [&](size_t r) { return r < other ? m_tasks[r].name : tr("others"); };
 
-    // The task at the cursor, or the newest one.
-    std::optional<size_t> at;
+    // The task of each core at the cursor, or the newest ones.
+    std::vector<size_t> at;
     if (to > from) {
         uint64_t i = to - 1;
         if (m_cursorX && *m_cursorX >= plot.left() && *m_cursorX <= plot.right()) {
             i = h.find(t0 + (*m_cursorX - plot.left()) / plot.width() * m_span);
             i = std::clamp(i ? i - 1 : 0, from, to - 1); // a sample holds until the next one
         }
-        if (std::isfinite(h.value(0, i)))
-            at = rowOf(h.value(0, i));
+        for (size_t core = 0; core < cores; core++)
+            if (std::isfinite(h.value(core, i)))
+                at.push_back(rowOf(h.value(core, i)));
     }
-    if (at) {
+    if (!at.empty()) {
+        QStringList names;
+        for (const size_t r : at)
+            names << name(r);
         p.setPen(ink);
-        p.drawText(QRectF(plot.left(), area.top(), plot.width(), fm.height()), Qt::AlignRight | Qt::AlignTop, name(*at));
+        p.drawText(QRectF(plot.left(), area.top(), plot.width(), fm.height()), Qt::AlignRight | Qt::AlignTop, names.join(QStringLiteral(" | ")));
     }
 
     const QColor accent = palette().color(QPalette::Highlight);
     for (size_t r = 0; r < rows; r++) {
         const double top = plot.top() + double(r) * rowH;
         if (rowH >= fm.height() * 0.8) {
-            p.setPen(at == r ? ink : muted);
+            p.setPen(std::find(at.begin(), at.end(), r) != at.end() ? ink : muted);
             p.drawText(QRectF(4, top, plot.left() - 10, rowH), Qt::AlignRight | Qt::AlignVCenter,
                        fm.elidedText(name(r), Qt::ElideRight, plot.left() - 10));
         }

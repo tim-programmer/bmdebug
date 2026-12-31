@@ -47,6 +47,12 @@ public:
 
     // Holds the running task's `id`, or 0 if none runs. Nothing if there are several cores, with one each.
     virtual std::optional<Variable> current() const = 0;
+    // The same for each core in turn. Empty if that is not known.
+    virtual std::vector<Variable> currents() const
+    {
+        const auto one = current();
+        return one ? std::vector{*one} : std::vector<Variable>();
+    }
 
     const std::vector<RtosTask> &tasks() const { return m_tasks; }
     bool started() const { return m_started; }  // whether the scheduler runs

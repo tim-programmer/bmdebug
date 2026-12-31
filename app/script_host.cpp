@@ -852,10 +852,11 @@ void ScriptHost::startRecording(const QJsonObject &r)
     } else if (r["kind"] == "load") {
         rec.kind = Recording::Kind::Load;
         const auto rtos = readTasks(false);
-        const auto current = rtos->current();
-        if (!current)
-            fail(QStringLiteral("this does not work with a kernel that runs on several cores"));
-        plain.push_back(input(*current));
+        const auto cores = rtos->currents();
+        if (cores.empty())
+            fail(QStringLiteral("this does not work with this kernel if it runs on several cores"));
+        for (const auto &current : cores)
+            plain.push_back(input(current));
         plain.push_back(input({"interrupt", 0xE000ED04, Type::U32})); // ICSR
     }
     for (const auto &n : r["names"].toArray()) {
@@ -1186,17 +1187,17 @@ QJsonValue ScriptHost::tasks()
 
 QJsonObject ScriptHost::loadOf(const Recording &rec)
 {
-    const size_t count = rec.data[0].size();
-    std::vector<double> rows, one;
-    rows.reserve(3 * count);
+    const size_t count = rec.data[0].size(), cores = rec.inputs.size() - 1; // the last one is of the interrupts
+    std::vector<double> rows;
+    rows.reserve(rec.data.size() * count);
     for (size_t i = 0; i < count; i++)
-        rows.insert(rows.end(), {rec.data[0][i], rec.data[1][i], rec.data[2][i]});
-    markInterrupts(rec.inputs, rows, rec.inputs[0], rec.inputs[1]);
-    for (size_t i = 0; i < rows.size(); i += 3)
-        one.insert(one.end(), {rows[i], rows[i + 1]});
+        for (const auto &column : rec.data)
+            rows.push_back(column[i]);
+    // The register is of the core that we are connected to.
+    markInterrupts(rec.inputs, rows, rec.inputs[cores > 1 ? std::min<size_t>(m_sampler.core(), cores - 1) : 0], rec.inputs[cores]);
     History history(std::bit_ceil(std::max<size_t>(count, 2)));
-    history.setVariables({rec.inputs[0]});
-    history.append({rec.inputs[0]}, one);
+    history.setVariables({rec.inputs.begin(), rec.inputs.end() - 1});
+    history.append(rec.inputs, rows);
     const auto load = count ? taskLoad(history, rec.data[0].front(), rec.data[0].back()) : std::map<uint32_t, double>();
     if (load.empty())
         fail(QStringLiteral("the core did not run, so there is no load"));

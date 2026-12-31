@@ -226,6 +226,9 @@ Interrupts count for the task that they interrupt, so an idle task may show time
 named after its handler. That includes the system tick (SysTick) and the switching between tasks (PendSV). It costs as
 much speed as one more plotted variable.
 
+With FreeRTOS on several cores, the timeline has a task for each core at any time, and 100% load is all of them together. Interrupts are
+only seen on the core that you are connected to.
+
 **Where a task waits:** halt the core, then double-click the task. The source view shows the line,
 with the task's call stack and local variables. See `docs/debugging.md`.
 
@@ -254,7 +257,7 @@ For FreeRTOS:
 - A queue, semaphore, mutex or event group is called by the global variable that holds its
   handle. If there is none, by the name that `vQueueAddToRegistry()` gave it, or else it is shown as an address.
 - Ticks of 16 or 32 bits both work.
-- Tested with V11.3.3 on one core. The timeline needs a kernel for one core.
+- Tested with V11.3.3 on one core, and with a version for both cores of an RP2350.
 
 For ThreadX (Azure RTOS):
 
