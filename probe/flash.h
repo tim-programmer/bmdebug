@@ -27,6 +27,10 @@ struct FlashAlgorithm {
         uint32_t offset, size; // all sectors from here to the next entry are this large
     };
     std::vector<Sectors> sectors;
+    static constexpr uint32_t kReturn = 8, kStack = 1024;
+    // A bkpt to return to, the code, the stack, and a page of data.
+    uint32_t stackEnd() const { return (kReturn + uint32_t(code.size()) + kStack + 7) & ~7u; } // from ramStart, which is a multiple of 8
+    uint32_t ramNeeded() const { return stackEnd() + pageSize; }
 };
 
 // Throws if it is not usable. The caller adds where in RAM it may run, and can correct `start`.

@@ -240,6 +240,11 @@ std::vector<probe::FlashAlgorithm> flashAlgorithms(const Chip &chip)
                 if (!a.ramSize ? !algorithm.ramSize : a.ramStart >= m.start && a.ramStart - m.start < m.size) {
                     algorithm.ramStart = a.ramSize ? a.ramStart : m.start;
                     algorithm.ramSize = std::min<uint32_t>(m.size - (algorithm.ramStart - m.start), 64 * 1024);
+                    // At the end of the RAM there can be less than it takes. The routines run anywhere, so go down then.
+                    if (const uint32_t need = (algorithm.ramNeeded() + 7) & ~7u; algorithm.ramSize < need && need <= m.size) {
+                        algorithm.ramStart = (m.start + m.size - need) & ~7u;
+                        algorithm.ramSize = m.start + m.size - algorithm.ramStart;
+                    }
                 }
             if (algorithm.ramSize)
                 list.push_back(std::move(algorithm));

@@ -289,6 +289,7 @@ void CoreDebug::reset(bool stop)
     if (stop)
         control(0);
     m_mem.write32(DEMCR, stop ? demcr | kCatchReset : demcr & ~kCatchReset);
+    m_mem.stopOthers();
     try {
         m_mem.write32(AIRCR, 0x05FA0004); // SYSRESETREQ
     } catch (const std::exception &) { // the connection may drop as the reset hits
@@ -340,6 +341,7 @@ void CoreDebug::reset(bool stop)
         m_mem.write32(DFSR, 2); // it was not one of the user's
     }
     guardReset(m_catchingResets);
+    m_atReset = stop; // so not a fault
 }
 
 uint32_t CoreDebug::readRegister(uint8_t number)

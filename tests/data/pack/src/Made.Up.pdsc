@@ -14,6 +14,9 @@
      <algorithm name="flash/routines.FLM" start="0x08000000" size="0x10000"/>
     </device>
     <device Dname="UP300"/>
+    <device Dname="UP400">
+     <algorithm name="flash/routines.FLM" start="0x08000000" size="0x10000" RAMstart="0x20007C00" RAMsize="0x400"/>
+    </device>
    </subFamily>
   </family>
  </devices>

@@ -111,12 +111,9 @@ class Routines {
 public:
     Routines(Memory &m, RunControl &c, const FlashAlgorithm &a) : m_memory(m), m_core(c), m_a(a)
     {
-        // A bkpt to return to, the code, the stack, and a page of data.
-        const uint32_t code = a.ramStart + 8, stackEnd = (code + uint32_t(a.code.size()) + 1024 + 7) & ~7u;
-        m_code = code;
-        m_stack = stackEnd;
-        m_buffer = stackEnd;
-        if (uint64_t(m_buffer) + a.pageSize > uint64_t(a.ramStart) + a.ramSize)
+        m_code = a.ramStart + a.kReturn;
+        m_stack = m_buffer = a.ramStart + a.stackEnd();
+        if (a.ramNeeded() > a.ramSize)
             throw std::runtime_error("the flash routines for " + a.name + " do not fit in the RAM set aside for them");
         Bytes blob = {0x00, 0xBE, 0x00, 0xBE, 0x00, 0xBE, 0x00, 0xBE};
         blob.insert(blob.end(), a.code.begin(), a.code.end());

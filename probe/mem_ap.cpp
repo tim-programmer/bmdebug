@@ -185,6 +185,20 @@ bool MemAp::callRp2040()
     return true;
 }
 
+// On an RP2040, a reset of core 0 does not reach core 1. A program that starts core 1 would wait forever, as that does not
+// listen until it is back in the boot ROM. Switching it off and on gets it there, as the Pico SDK does it, too.
+void MemAp::stopOthers()
+{
+    constexpr uint32_t kOff = 0x40010004, kSet = 0x2000, kClear = 0x3000, kCore1 = 1u << 16; // PSM: FRCE_OFF
+    if (!m_target.value_or(0) || m_core)
+        return;
+    write32(kOff + kSet, kCore1);
+    for (int i = 0; !(read32(kOff) & kCore1); i++)
+        if (i == 100)
+            throw std::runtime_error("core 1 could not be reset");
+    write32(kOff + kClear, kCore1);
+}
+
 // The chip may sleep until it is woken.
 bool MemAp::findShared()
 {

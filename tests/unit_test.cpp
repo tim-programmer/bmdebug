@@ -2353,7 +2353,7 @@ private slots:
         QStringList names;
         for (const auto &c : chips)
             names << c.name + "/" + c.vendor;
-        QCOMPARE(names, QStringList({"UP100/Made", "UP200A/Made", "UP200B/Made", "UP300/Made"}));
+        QCOMPARE(names, QStringList({"UP100/Made", "UP200A/Made", "UP200B/Made", "UP300/Made", "UP400/Made"}));
         const auto all = flashAlgorithms(chips[0]);
         QCOMPARE(all.size(), 1u); // not the one that is no default
         const auto &a = all[0];
@@ -2372,6 +2372,9 @@ private slots:
         QCOMPARE(variant[0].size, 0x10000u);
         QCOMPARE(variant[0].ramStart, 0x20000000u);
         QVERIFY_THROWS_EXCEPTION(std::runtime_error, flashAlgorithms(chips[3]));
+        // Too little until the end of the RAM, so it starts lower, as on the RP2040.
+        const auto low = flashAlgorithms(chips[4])[0];
+        QVERIFY(low.ramSize >= low.ramNeeded() && low.ramStart < 0x20007C00 && low.ramStart % 8 == 0 && low.ramStart + low.ramSize == 0x20008000);
         QVERIFY_THROWS_EXCEPTION(std::runtime_error, chipsIn(TEST_DATA "/kernel.elf"));
         QVERIFY_THROWS_EXCEPTION(std::runtime_error, chipsIn("/nowhere.pack"));
         const probe::Bytes junk(100, 1);

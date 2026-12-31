@@ -134,7 +134,9 @@ debugged at a time. The choice is kept in a project, and scripts have `connect(e
 
 Checked on both cores of the FRDM-MCXN947, with `poc/cores`. On an RP2040, which has a debug port
 for each core on the same wires, checked with `poc/rp2040` through a Pico running `debugprobe`, not through a J-Link. Its breakpoints only
-work below 0x20000000, so not in a program that runs from RAM. Not tried: other chips, such as the RP2350, nRF5340 or STM32H7.
+work below 0x20000000, so not in a program that runs from RAM. Raspberry Pi's pack, `RP2xxx_DFP`, has what it takes
+to program its flash. A reset of its core 0 alone would leave core 1 running, and a program of the Pico SDK would then wait for core 1
+forever, so the app resets both. Not tried: other chips, such as the RP2350, nRF5340 or STM32H7.
 
 ## Several programs in one target
 

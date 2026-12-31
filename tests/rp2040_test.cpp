@@ -104,6 +104,12 @@ int main(int argc, char **argv)
             const auto c = connect(first);
             c->core().halt();
             CHECK(!counts(c->memory(), ticks) && counts(c->memory(), beats) && c->memory().read32(0xD0000000) == 0);
+            c->core().reset(true); // which core 1 would survive
+            CHECK(c->core().state() == State::Halted && c->core().reason() == Reason::Reset && !counts(c->memory(), beats));
+            ProgramProgress progress;
+            programTarget(c->memory(), c->core(), {}, readImage(argv[1]), AfterProgram::Run, progress);
+            pause(100);
+            CHECK(counts(c->memory(), ticks) && counts(c->memory(), beats));
             c->core().detach();
         }
         Endpoint third = first;
