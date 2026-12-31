@@ -43,7 +43,7 @@ On a Cortex-M0 or M0+, the firmware makes the time stamps itself. SEGGER's `SEGG
 - On an M0+, SEGGER says to define `SEGGER_SYSVIEW_GET_INTERRUPT_ID()` as `SEGGER_SYSVIEW_X_GetInterruptId()`, which is in the same file.
 
 The tick count alone, `xTaskGetTickCountFromISR()` with the tick rate as the frequency, works too. But then everything that happens within a tick seems to
-happen at once, so short interrupts take no time. `poc/events` has both kinds: `events-systick.elf` and `events-ticks.elf`.
+happen at once, so short interrupts take no time. `poc/events` has both kinds: `events-systick.elf` and `events-ticks.elf`. For a real M0+, see `poc/rp2040/events`.
 
 The app sees by itself which clock it is. It cannot read this one, so it works out from when the events arrive how it relates to its own.
 
@@ -71,7 +71,10 @@ or fewer variables.
   were off by at most 2 cycles.
 - **With a clock of the firmware's own**, how long things take is as exact as that clock, or within 0.5% in the first
   seconds. Next to plotted values, events were off by up to 1 ms in the first second and 0.3 ms from then on, at 8 MHz SWD. That
-  was measured on the MCXN947 without use of its cycle counter; no Cortex-M0+ has been tried. Expect more over a slow connection.
+  was measured on the MCXN947 without use of its cycle counter. Expect more over a slow connection.
+- **On a real Cortex-M0+**, an RP2040 at 48 MHz, each of 500 to 1,000 interrupts a second was compared with the chip's own microsecond timer:
+  none was missing, how long they took was right within 6 µs, and when they began within 0.1 ms over a second. With another interrupt 6,000 times
+  a second, that made 17,000 events a second, and none were lost. The program is `poc/rp2040/events`.
 - An event is recorded a little after what it tells of: about 1 µs after the handler began, here.
 - **Plotted values are read a little after the time they are shown at**: up to 25 µs at 8 MHz with one variable, and rarely more (40 µs once). So a step in a plot can
   appear that much before the interrupt that caused it.
