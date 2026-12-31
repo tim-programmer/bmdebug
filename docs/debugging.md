@@ -132,8 +132,9 @@ debugged at a time. The choice is kept in a project, and scripts have `connect(e
   one to program.
 - With a **GDB server**, each core has a port of its own there, so enter that instead.
 
-Checked on both cores of the FRDM-MCXN947, with `poc/cores`. Not tried: other chips, such as the RP2350, nRF5340 or STM32H7. The RP2040
-has a debug port for each core, which is not supported: only one of its cores can be reached.
+Checked on both cores of the FRDM-MCXN947, with `poc/cores`. On an RP2040, which has a debug port
+for each core on the same wires, checked with `poc/rp2040` through a Pico running `debugprobe`, not through a J-Link. Its breakpoints only
+work below 0x20000000, so not in a program that runs from RAM. Not tried: other chips, such as the RP2350, nRF5340 or STM32H7.
 
 ## Several programs in one target
 

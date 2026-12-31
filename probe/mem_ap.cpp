@@ -3,6 +3,7 @@
 #include "probe/pause.h"
 
 #include <algorithm>
+#include <bit>
 #include <chrono>
 #include <cstdio>
 #include <deque>
@@ -19,6 +20,10 @@ constexpr uint8_t DP_ABORT = 0x0, DP_DPIDR = 0x0, DP_CTRL_STAT = 0x4, DP_SELECT 
 constexpr uint8_t AP_CSW = kAp | 0x0, AP_TAR = kAp | 0x4, AP_DRW = kAp | 0xC, AP_IDR = kAp | 0xC;
 constexpr uint8_t kTransfer = 0x05;
 constexpr uint32_t kNonSecure = 1u << 30; // in CSW
+
+// Line reset, JTAG-to-SWD select, line reset, idle.
+constexpr uint8_t kToSwd[] = {0x12, 136, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x9E, 0xE7,
+                              0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00};
 
 void put32(Bytes &b, uint32_t v)
 {
@@ -108,15 +113,22 @@ void MemAp::reconnect()
     const uint8_t swd[] = {0x13, 0}; // 1-cycle turnaround
     m_dap.commandOk(swd);
 
-    // Line reset, JTAG-to-SWD select, line reset, idle.
-    const uint8_t sequence[] = {0x12, 136, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x9E, 0xE7,
-                                0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00};
-    m_dap.commandOk(sequence);
-
     try {
+        if (m_target) {
+            wake(*m_target);
+        } else {
+            m_dap.commandOk(kToSwd);
+        }
         m_dpIdr = readReg(DP_DPIDR);
     } catch (const std::exception &e) {
-        throw std::runtime_error(std::string("the chip does not answer the probe. Check its power, the wires and the SWD clock (") + e.what() + ")");
+        // One that has answered before does not need another way.
+        if (m_dpIdr || !findShared())
+            throw std::runtime_error(std::string("the chip does not answer the probe. Check its power, the wires and the SWD clock (") + e.what() + ")");
+    }
+    // An RP2040 that is awake answers without being called, but with all of its debug ports at once.
+    if (!m_target && !m_known && (m_dpIdr >> 12 & 0xF) == 2 && !callRp2040()) {
+        m_dap.commandOk(kToSwd);
+        m_dpIdr = readReg(DP_DPIDR);
     }
     m_v6 = (m_dpIdr >> 12 & 0xF) >= 3;
     try {
@@ -127,6 +139,64 @@ void MemAp::reconnect()
         throw;
     } catch (const std::exception &e) {
         throw std::runtime_error(e.what() + condition());
+    }
+}
+
+void MemAp::wake(uint32_t target)
+{
+    // The alert, the code for SWD, line reset, idle: see "dormant state" in ADIv5.2.
+    const uint8_t sequence[] = {0x12, 216, 0xFF, 0x92, 0xF3, 0x09, 0x62, 0x95, 0x2D, 0x85, 0x86, 0xE9, 0xAF, 0xDD, 0xE3, 0xA2, 0x0E, 0xBC, 0x19,
+                                0xA0, 0xF1, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00};
+    m_dap.commandOk(sequence);
+    if (!target)
+        return;
+    // A write to TARGETSEL, bit by bit, as nothing answers it: request, 5 cycles for the answer, data and parity.
+    Bytes pick{0x1D, 3, 8, 0x99, 0x80 | 5, 33};
+    put32(pick, target);
+    pick.push_back(uint8_t(std::popcount(target) & 1));
+    m_dap.commandOk(pick);
+}
+
+// It has a debug port for each core and one for rescue, where a request for power holds the whole chip in reset.
+// After a line reset all three listen, so one has to be picked before anything is written to them.
+bool MemAp::callRp2040()
+{
+    constexpr uint32_t kRp2040 = 0x01002927;
+    constexpr unsigned kCores = 2;
+    const uint32_t target = kRp2040 | (m_core < kCores ? m_core : 0) << 28;
+    try {
+        wake(target);
+        const uint32_t id = readReg(DP_DPIDR);
+        // Another chip may not know about names, and answer anyway.
+        writeReg(DP_ABORT, 0x1E);
+        writeReg(DP_SELECT, 2);
+        const uint32_t its = readReg(DP_CTRL_STAT); // TARGETID, in this bank
+        writeReg(DP_SELECT, 0);
+        if (its != kRp2040)
+            return false;
+        m_dpIdr = id;
+    } catch (const std::exception &) {
+        return false;
+    }
+    if (m_core >= kCores)
+        throw std::runtime_error("there is no core " + std::to_string(m_core) + ": the RP2040 has 0 and 1");
+    m_target = target;
+    log("An RP2040. Core " + std::to_string(m_core) + " has a debug port of its own");
+    return true;
+}
+
+// The chip may sleep until it is woken.
+bool MemAp::findShared()
+{
+    if (callRp2040())
+        return true;
+    try {
+        wake(0);
+        m_dpIdr = readReg(DP_DPIDR);
+        m_target = 0;
+        return true;
+    } catch (const std::exception &) {
+        return false;
     }
 }
 
@@ -218,6 +288,7 @@ MemAp::Port MemAp::findPort()
     const std::string which = m_core ? "Core " + std::to_string(m_core) : "The core";
     std::optional<Port> any; // that is for memory
     unsigned cores = 0;
+    const unsigned wanted = m_target.value_or(0) ? 0 : m_core; // each port has one core then
     std::optional<Port> off; // where the core should be, but does not answer
     const auto look = [&](Port &port, bool sure) -> bool {
         uint32_t id = 0;
@@ -240,8 +311,8 @@ MemAp::Port MemAp::findPort()
         const uint32_t type = id & 0xF;
         const bool ahb = type == 1 || type == 5 || type == 8;
         if ((sure && type != 2 && type != 6) || hasCore(port))
-            return cores++ == m_core;
-        if (cores > 0 && ahb && cores++ == m_core && !off)
+            return cores++ == wanted;
+        if (cores > 0 && ahb && cores++ == wanted && !off)
             off = port;
         if (!any)
             any = port;

@@ -97,6 +97,31 @@ Bytes SwdBits::command(std::span<const uint8_t> r)
         return {r[0], 0};
     }
     case 0x13: return {r[0], uint8_t(r[1] & 3 ? 0xFF : 0)}; // only 1-cycle turnaround
+    case 0x1D: { // SWD sequences, of up to 64 cycles that the host or the target drives
+        struct Input {
+            size_t at, n;
+        };
+        std::vector<Input> inputs;
+        Bits b;
+        size_t at = 2;
+        for (int i = 0; i < r[1]; i++) {
+            const uint8_t what = r[at++];
+            const size_t n = what & 0x3F ? what & 0x3F : 64;
+            if (what & 0x80) {
+                inputs.push_back({b.count, n});
+                b.put(0, n, false);
+                continue;
+            }
+            for (size_t left = n; left > 0; left -= std::min<size_t>(left, 8))
+                b.put(r[at++], std::min<size_t>(left, 8), true);
+        }
+        const Bytes in = shift(b.drive, b.out, b.count);
+        Bytes reply{r[0], 0};
+        for (const Input &i : inputs)
+            for (size_t k = 0; k < i.n; k += 8)
+                reply.push_back(uint8_t(field(in, i.at + k, std::min<size_t>(8, i.n - k))));
+        return reply;
+    }
     default: return {r[0], 0xFF};
     }
 }

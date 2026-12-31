@@ -1640,7 +1640,7 @@ private slots:
         // by port << 24 | register for ADIv5. Everything else faults.
         struct Ports : DapLink {
             std::string n = "ports";
-            uint32_t id = 0x2BA01477, select = 0, base = 0;
+            uint32_t id = 0x2BA01477, select = 0, base = 0, target = 0;
             std::map<uint32_t, uint32_t> registers; // to read
             uint32_t good = 0, tar = 0; // the port with a core: its SELECT
             uint32_t second = 0, csw = 0; // another one, which only takes non-secure accesses; 0: none
@@ -1687,7 +1687,7 @@ private slots:
                     if (main && !reading && reg == 4)
                         tar = v;
                     if (reading) {
-                        v = t == 2 ? ((select & 0xF) == 2 ? base : id) : t == 6 ? 0xF0000000
+                        v = t == 2 ? ((select & 0xF) == 2 ? base : id) : t == 6 ? ((select & 0xF) == 2 ? target : 0xF0000000)
                             : main ? (reg == 0xC ? (tar == 0xE000ED00 ? 0x410FD214 : tar + 1) : 0) : ap ? registers[where] : 0;
                         for (int b = 0; b < 4; b++)
                             out.push_back(uint8_t(v >> (8 * b)));
@@ -1736,6 +1736,77 @@ private slots:
             chip.registers.erase(0x010000FC);
             chip.second = 0;
             QVERIFY2(problem(1).starts_with("there is no core 1: only core 0 was found"), problem(1).c_str());
+        }
+        {
+            // An RP2040: two debug ports on the same wires, and one for rescue. They sleep until they are woken, and all listen until one is picked.
+            struct Shared : DapLink {
+                std::string n = "shared";
+                Ports cores[2];
+                enum { All = 2 };
+                int picked = -1, woken = 0;
+                bool held = false; // in reset, by the port for rescue
+                bool awake = false, there = true;
+                const std::string &name() const override { return n; }
+                size_t packetSize() const override { return 512; }
+                size_t packetCount() const override { return 1; }
+                Bytes command(std::span<const uint8_t> r) override
+                {
+                    if (r[0] == 0x12) {
+                        const uint8_t alert[] = {0x92, 0xF3, 0x09, 0x62, 0x95, 0x2D, 0x85, 0x86, 0xE9, 0xAF, 0xDD, 0xE3, 0xA2, 0x0E, 0xBC, 0x19, 0xA0};
+                        if (std::search(r.begin(), r.end(), std::begin(alert), std::end(alert)) != r.end())
+                            awake = true, woken++;
+                        picked = awake && there ? All : -1;
+                        return {0x12, 0};
+                    }
+                    if (r[0] == 0x1D) {
+                        const uint8_t one[] = {0x1D, 3, 8, 0x99, 0x85, 33, 0x27, 0x29, 0x00, 0x01, 0}, two[] = {0x1D, 3, 8, 0x99, 0x85, 33, 0x27, 0x29, 0x00, 0x11, 1};
+                        picked = awake && there ? std::equal(r.begin(), r.end(), std::begin(one), std::end(one)) ? 0 : std::equal(r.begin(), r.end(), std::begin(two), std::end(two)) ? 1 : -1 : -1;
+                        return {0x1D, 0, 0x1F};
+                    }
+                    if (r[0] == 0x05 && picked == All && r[3] == 4)
+                        held = true;
+                    if (r[0] == 0x05 && (picked < 0 || held))
+                        return {5, 0, 7};
+                    return cores[picked == 1].command(r);
+                }
+            } chip;
+            for (Ports &p : chip.cores) {
+                p.id = 0x0BC12477;
+                p.target = 0x01002927;
+                p.registers = {{0xFC, 0x04770031}};
+            }
+            chip.cores[1].registers[0xFC] = 0x14770031; // to tell them apart
+            MemAp first(chip, 1000000);
+            QVERIFY(first.dpIdr() == 0x0BC12477 && first.apIdr() == 0x04770031 && first.read32(0x20000000) == 0x20000001u);
+            MemAp m(chip, 1000000, 1);
+            QVERIFY(m.apIdr() == 0x14770031 && m.read32(0x20000000) == 0x20000001u);
+            QVERIFY(chip.awake); // from the first time
+            QCOMPARE(MemAp(chip, 1000000).apIdr(), 0x04770031u);
+            QVERIFY(!chip.held);
+            chip.awake = false; // its power was off
+            chip.woken = 0;
+            m.reconnect();
+            QVERIFY(m.apIdr() == 0x14770031 && chip.woken == 1); // at once
+            const auto problem = [&](unsigned core) -> std::string {
+                try {
+                    MemAp none(chip, 1000000, core);
+                } catch (const std::exception &e) {
+                    return e.what();
+                }
+                return "";
+            };
+            QVERIFY2(problem(2).starts_with("there is no core 2: the RP2040 has 0 and 1"), problem(2).c_str());
+            QVERIFY(!chip.held);
+            chip.there = false;
+            QVERIFY2(problem(0).starts_with("the chip does not answer the probe."), problem(0).c_str());
+        }
+        {
+            Ports chip; // the same debug port, but alone, and it does not listen to names
+            chip.id = 0x0BC12477;
+            chip.target = 0x04700041;
+            chip.registers = {{0x000000FC, 0x84770001}, {0x010000FC, 0x84770001}};
+            chip.second = 0x01000000;
+            QCOMPARE(MemAp(chip, 1000000, 1).read32(0x20000000), 0x20000001u); // on a port, not by name
         }
         {
             Ports chip; // ADIv6: a ROM table that names another one, which has the port

@@ -2,6 +2,8 @@
 #pragma once
 #include "probe/dap_link.h"
 
+#include <optional>
+
 #include <string>
 
 namespace probe {
@@ -63,6 +65,12 @@ private:
         uint32_t csw = kCsw;
     };
     static constexpr uint32_t kCsw = 0x23000052; // privileged data access, 32-bit, auto-increment
+    // Several debug ports can share the wires: that of each core of an RP2040, for instance. They only answer
+    // once they are woken up and one is picked, by its chip and which one it is there. `target` 0: just wake it.
+    void wake(uint32_t target);
+    bool callRp2040();
+    bool findShared();
+    std::optional<uint32_t> m_target; // for wake()
     void openPort();
     Port findPort();
     bool hasCore(Port &port);
