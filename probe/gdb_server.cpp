@@ -545,7 +545,8 @@ std::string Session::programFlash()
                 m_rtos->clear();
             findCurrent(m, c);
         });
-        text = result.written ? "Programmed and checked " + std::to_string(result.bytes) + " bytes. " + std::to_string(result.written) + " of " +
+        text = result.byServer ? "Programmed and checked " + std::to_string(result.bytes) + " bytes. The GDB server writes only what differs"
+             : result.written ? "Programmed and checked " + std::to_string(result.bytes) + " bytes. " + std::to_string(result.written) + " of " +
                                     std::to_string(result.sectors) + " sectors had changed"
                               : "The flash already holds this program, so nothing was written";
         log(text); // GDB has no place for it here

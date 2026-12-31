@@ -134,6 +134,9 @@ move the read position of an RTT buffer if you choose one. After a board
 reset, run `livepoll.py` again (setup is in `poc/README.md`). `build/sampler --help`
 lists the options.
 
+On some chips that counter stands still while the core sleeps, for instance in the idle task of an RTOS. The status bar says so. The times of
+samples then come from the computer's clock: right over longer times, but not exact from one sample to the next.
+
 Structs, unions, bit-fields and arrays open up in the tree, and the filter also finds
 members (`gains.kp`). Members are read one after another while the core runs, so values in one
 sample can be a few microseconds apart. The filter does not look inside arrays of more

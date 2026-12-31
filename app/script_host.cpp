@@ -584,6 +584,12 @@ QJsonValue ScriptHost::saveSnapshot(const QString &path)
     return qint64(bytes.size());
 }
 
+static void gotToMain(const ProgramResult &result)
+{
+    if (result.mainAfter)
+        throw std::runtime_error("the program is loaded and runs, but did not get to main within " + std::to_string(result.mainAfter) + " seconds");
+}
+
 QJsonValue ScriptHost::program(const QJsonObject &r)
 {
     elf();
@@ -618,6 +624,7 @@ QJsonValue ScriptHost::program(const QJsonObject &r)
         m_channels.reset();
         m_filter.reset();
         m_collected.clear();
+        gotToMain(*result);
         return QJsonObject{{"bytes", qint64(result->bytes)}, {"sectors", qint64(result->sectors)}, {"written", qint64(result->written)}};
     }
     ProgramProgress progress;
@@ -631,6 +638,7 @@ QJsonValue ScriptHost::program(const QJsonObject &r)
     m_channels.reset();
     m_filter.reset();
     m_collected.clear(); // that was the old program's
+    gotToMain(result);
     return QJsonObject{{"bytes", qint64(result.bytes)}, {"sectors", qint64(result.sectors)}, {"written", qint64(result.written)}};
 }
 

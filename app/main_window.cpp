@@ -2992,10 +2992,14 @@ void MainWindow::checkProgramming()
         m_programResult = p->result;
         m_sampler.programLoaded(p->all);
         m_checkPlaces = true;
-        statusBar()->showMessage(!p->flash ? tr("Loaded %L1 bytes into RAM").arg(p->result.bytes)
+        QString text = !p->flash ? tr("Loaded %L1 bytes into RAM").arg(p->result.bytes)
+                                 : p->result.byServer ? tr("Programmed and checked %L1 bytes. The GDB server writes only what differs").arg(p->result.bytes)
                                  : p->result.written ? tr("Programmed and checked %L1 bytes. %2 of %3 sectors had changed")
                                                            .arg(p->result.bytes).arg(p->result.written).arg(p->result.sectors)
-                                                     : tr("The flash already holds this program, so nothing was written"), 10000);
+                                                     : tr("The flash already holds this program, so nothing was written");
+        if (p->result.mainAfter)
+            text += tr(". It did not get to main within %1 seconds, so it was left running").arg(p->result.mainAfter);
+        statusBar()->showMessage(text, p->result.mainAfter ? 30000 : 10000);
     } catch (const std::exception &e) {
         m_programError = QString::fromLocal8Bit(e.what());
         statusBar()->showMessage(tr("Programming failed: %1").arg(m_programError), 30000);
@@ -3067,7 +3071,7 @@ void MainWindow::showStatus(const probe::LiveSampler::Status &status)
                              .arg(QString::fromStdString(status.connection)).arg(m_rate, 0, 'f', 0)
                              .arg(plotRate() > 0 && plotRate() < m_rate ? tr(", %L1 kept").arg(plotRate()) : QString())
                              .arg(status.coreHz > 0 ? tr("target clock %1 MHz").arg(status.coreHz / 1e6, 0, 'f', 2)
-                                                    : tr("no steady cycle counter, times are approximate")) +
+                                                    : (status.sleeps ? tr("the cycle counter stops while the core sleeps, times are approximate") : tr("no steady cycle counter, times are approximate"))) +
                          streamText(status));
         if (!halted && !m_others.empty() && !m_running.isEmpty())
             m_state->setText(m_state->text() + QStringLiteral("  ·  ") + tr("in %1").arg(nameOf(m_running)));

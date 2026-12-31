@@ -41,6 +41,10 @@ struct FakeGdbServer {
     probe::Bytes flash = probe::Bytes(0x20000, 0xAA), ram = probe::Bytes(0x10000);
     std::atomic<int> erased = 0, written = 0, done = 0; // bytes, bytes, and how often
     std::atomic<bool> running = false;
+    uint32_t cycles = 0; // counter
+    uint32_t mainAt = 0; // it gets there so long after it was started
+    int mainMs = 0;
+    std::atomic<int> jumps = 0, flashRead = 0; // how often it was told where to go on, and bytes
     std::vector<std::string> commands, complaints;
     std::atomic<size_t> commandsBefore = 0; // it got busy
 
@@ -118,9 +122,16 @@ private:
                 ++*reinterpret_cast<uint32_t *>(at(counter, 4));
             if (a == 0xE000EDF0 && n == 4)
                 return loose || running ? "01000100" : "03000300";
+            if (a == 0xE0001004 && segger && n == 4) // as the real one does
+                return "0833666e";
+            if (a == 0xE0001004 && segger) {
+                const uint32_t values[] = {cycles += 1000, 0};
+                return rsp::hex({reinterpret_cast<const uint8_t *>(values), std::min<size_t>(n, 8)});
+            }
             if (a >= 0xE0000000)
                 return std::string(2 * n, '0');
             const uint8_t *data = at(a, n);
+            flashRead += a < flash.size() ? int(n) : 0;
             return data ? rsp::hex({data, n}) : "E01";
         }
         if (std::sscanf(p.c_str(), "M%x,%x:", &a, &n) == 2 && !readOnly) {
@@ -164,6 +175,7 @@ private:
             single++;
             return registerValue(a);
         }
+        jumps += p.starts_with("Pf=");
         if (p == "pf")
             return rsp::hex({reinterpret_cast<const uint8_t *>(&pc), 4});
         if (p[0] == 'p')
@@ -219,6 +231,11 @@ private:
                 while (!m_stop) {
                     if (const auto some = client.receive(data, sizeof data, 20))
                         buffer += *some;
+                    if (running && m_breakpoints.contains(mainAt) && std::chrono::steady_clock::now() - m_started > std::chrono::milliseconds(mainMs)) {
+                        running = false;
+                        pc = mainAt;
+                        client.send(probe::rsp::frame("S05"), 1000);
+                    }
                     while (!buffer.empty()) {
                         if (buffer[0] == 3 && running.exchange(false))
                             client.send(probe::rsp::frame("S02"), 1000);
@@ -233,6 +250,7 @@ private:
                         client.send("+", 1000);
                         if (payload == "c") {
                             running = true;
+                            m_started = std::chrono::steady_clock::now();
                             loose = false;
                             if (imagines)
                                 client.send(probe::rsp::frame("T05thread:0;"), 1000);
@@ -258,6 +276,7 @@ private:
     std::map<uint32_t, uint8_t> m_waiting;
     std::set<unsigned> m_breakpoints;
     bool m_wasReset = false;
+    std::chrono::steady_clock::time_point m_started;
     probe::TcpSocket m_listener;
     std::thread m_thread;
     std::atomic<bool> m_stop = false;

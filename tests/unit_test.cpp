@@ -53,6 +53,17 @@
 #include <numbers>
 #include <random>
 #include <thread>
+#ifdef _WIN32
+#include <winsock2.h>
+#include <mstcpip.h>
+#undef near
+#undef far
+#else
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+static int closesocket(int s) { return close(s); }
+#endif
 
 using probe::decodeWord;
 using probe::Type;
@@ -2129,8 +2140,49 @@ private slots:
             FakeGdbServer again;
             again.segger = true;
             again.flash = wanted;
-            QCOMPARE(run(again, progress), "0 of 5");
-            QCOMPARE(again.written.load(), 0);
+            QCOMPARE(run(again, progress), "5 of 5"); // it compares by itself
+            QVERIFY(again.flash == wanted);
+            QVERIFY(again.flashRead < 0x5000 + 2 * 0x1000 + 64); // we check once, and look at the two ends before
+        }
+        { // It repeats an old value of the cycle counter if it is asked for just that.
+            FakeGdbServer server;
+            server.segger = true;
+            GdbRemote remote("localhost", server.start());
+            const uint32_t before = remote.read32(0xE0001004);
+            const Memory::Op ops[] = {{0xE0001004}, {0x20000000}, {0xE0001004}};
+            const auto after = remote.batch(ops);
+            QVERIFY(after.size() == 3 && after[0] == before + 1000 && after[2] == before + 2000);
+        }
+        // An application after a bootloader that takes its time, and one that does not get to main.
+        for (const bool arrives : {true, false}) {
+            FakeGdbServer server;
+            server.segger = server.plainReset = true;
+            const auto table = [](Bytes &to, size_t at, uint32_t stack, uint32_t entry) {
+                for (int i = 0; i < 4; i++)
+                    to[at + size_t(i)] = uint8_t(stack >> 8 * i), to[at + 4 + size_t(i)] = uint8_t(entry >> 8 * i);
+            };
+            table(server.flash, 0, 0x20001000, 0x615);
+            server.pc = server.resetTo = 0x614;
+            server.mainAt = 0x10400;
+            server.mainMs = arrives ? 300 : 60'000;
+            ProgramImage app;
+            app.segments = {{0x10000, Bytes(0x1800, 0x42)}};
+            table(app.segments[0].data, 0, 0x20001000, 0x1027D);
+            app.entry = 0x1027C;
+            app.main = 0x10400;
+            GdbRemote remote("localhost", server.start());
+            ProgramProgress progress;
+            std::thread user([&] {
+                for (int i = 0; i < 400 && !(server.running && server.done == 0 && server.written >= 0x2000 && server.jumps == 0 && !arrives); i++)
+                    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                std::this_thread::sleep_for(std::chrono::milliseconds(200));
+                progress.cancel = !arrives; // tired of waiting
+            });
+            const auto result = programTarget(remote, remote, {}, app, AfterProgram::StopAtMain, progress);
+            user.join();
+            QVERIFY(result.byServer && std::equal(app.segments[0].data.begin(), app.segments[0].data.end(), server.flash.begin() + 0x10000));
+            QCOMPARE(server.jumps.load(), 0); // not past the bootloader
+            QVERIFY(arrives ? result.mainAfter == 0 && server.pc == 0x10400 : result.mainAfter == 10 && server.running);
         }
         {
             FlashAlgorithm &a = own.emplace_back();
@@ -2186,6 +2238,42 @@ private slots:
         QVERIFY(port > 0);
         QVERIFY(!listener.accept(10));
         QVERIFY_THROWS_EXCEPTION(std::runtime_error, TcpSocket::listen(port)); // taken
+
+        { // The other side waits for an acknowledgement before its second reply, which must not take 40 ms.
+            TcpSocket waiting = TcpSocket::listen(0);
+            const uint16_t there = waiting.port();
+            const auto raw = socket(AF_INET, SOCK_STREAM, 0);
+            sockaddr_in address{};
+            address.sin_family = AF_INET;
+            address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            address.sin_port = htons(there);
+            QCOMPARE(::connect(raw, reinterpret_cast<sockaddr *>(&address), sizeof address), 0);
+            TcpSocket us = waiting.accept(3000);
+            QElapsedTimer timer;
+            timer.start();
+            char buffer[16];
+            for (int i = 0; i < 100; i++) {
+                us.send("ask", 1000);
+                QVERIFY(recv(raw, buffer, sizeof buffer, 0) > 0);
+                QCOMPARE(::send(raw, "one", 3, 0), 3);
+                QCOMPARE(::send(raw, "two", 3, 0), 3);
+                for (size_t got = 0; got < 6;)
+                    got += us.receive(buffer, sizeof buffer, 1000).value().size();
+            }
+            closesocket(raw);
+            qInfo("100 times two replies: %lld ms", timer.elapsed());
+            bool can = true;
+#ifdef _WIN32 // Wine cannot do it
+            const auto trial = socket(AF_INET, SOCK_STREAM, 0);
+            TCP_ACK_FREQUENCY_PARAMETERS every{1};
+            DWORD none = 0;
+            can = WSAIoctl(trial, SIO_TCP_SET_ACK_FREQUENCY, &every, sizeof every, nullptr, 0, &none, nullptr, nullptr) == 0;
+            closesocket(trial);
+            if (!can)
+                qInfo("This system does not let us acknowledge at once");
+#endif
+            QVERIFY2(!can || timer.elapsed() < 1000, qPrintable(QString::number(timer.elapsed())));
+        }
 
         TcpSocket a = TcpSocket::connect("localhost", port, 3000), b = listener.accept(3000);
         QVERIFY(a && b);

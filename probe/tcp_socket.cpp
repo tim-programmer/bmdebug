@@ -6,6 +6,7 @@
 
 #ifdef _WIN32
 #include <winsock2.h>
+#include <mstcpip.h>
 #include <ws2tcpip.h>
 #else
 #include <arpa/inet.h>
@@ -59,6 +60,19 @@ void set(Handle s, int level, int option)
     setsockopt(s, level, option, reinterpret_cast<const char *>(&on), sizeof on);
 }
 
+// The other side may not send its next reply before the last one is acknowledged, unless it asked for that (TCP_NODELAY).
+// That usually takes 40 ms, as it could go along with something that we send.
+void acknowledgeAtOnce(Handle s)
+{
+#ifdef _WIN32
+    TCP_ACK_FREQUENCY_PARAMETERS every{1};
+    DWORD none = 0;
+    WSAIoctl(s, SIO_TCP_SET_ACK_FREQUENCY, &every, sizeof every, nullptr, 0, &none, nullptr, nullptr); // Windows 10 and later
+#else
+    set(s, IPPROTO_TCP, TCP_QUICKACK);
+#endif
+}
+
 } // namespace
 
 TcpSocket::~TcpSocket()
@@ -94,6 +108,7 @@ void TcpSocket::setUp()
 #endif
     // Without this, every request can wait 40 ms for an acknowledgement.
     set(Handle(m_handle), IPPROTO_TCP, TCP_NODELAY);
+    acknowledgeAtOnce(Handle(m_handle));
 }
 
 bool TcpSocket::wait(short events, int timeoutMs) const
@@ -128,6 +143,8 @@ TcpSocket TcpSocket::connect(const std::string &host, uint16_t port, int timeout
         }
         if (error)
             TcpSocket(std::move(s)); // closed, and on to the next
+        else
+            acknowledgeAtOnce(Handle(s.m_handle)); // again, in case that it only counts from now on
     }
     freeaddrinfo(list);
     if (!s)
@@ -205,6 +222,9 @@ std::optional<std::string_view> TcpSocket::receive(char *buffer, size_t size, in
     const int error = n < 0 ? lastError() : 0;
     if (n == 0 || (n < 0 && error != kAgain && error != kInterrupted))
         throw std::runtime_error("the other side closed the connection");
+#ifndef _WIN32
+    acknowledgeAtOnce(Handle(m_handle)); // Linux forgets it
+#endif
     return std::string_view(buffer, n > 0 ? size_t(n) : 0);
 }
 

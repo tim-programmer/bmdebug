@@ -50,8 +50,9 @@ double rate(const Mark &a, const Mark &b)
 
 // Returns the cycle counter's frequency, or 0 if it is missing or not steady. It can stop
 // while the core sleeps, which would make it useless as a time base.
-double measureClock(Memory &mem)
+double measureClock(Memory &mem, RunControl &core, bool &sleeps)
 {
+    sleeps = false;
     if (std::getenv("BMDEBUG_NO_CYCLE_COUNTER")) // for testing without a chip like that
         return 0;
     if ((mem.read32(CPUID) >> 16 & 0xF) == 0xC) // ARMv6-M, such as Cortex-M0+: there is no such counter
@@ -65,13 +66,26 @@ double measureClock(Memory &mem)
     const Mark a = mark(mem);
     // Over a slow connection the marks are less exact, so put them further apart.
     const double wait1 = std::clamp(100 * a.took, 0.04, 0.5), wait2 = std::clamp(250 * a.took, 0.11, 1.0);
-    pauseFor(std::chrono::microseconds(int64_t(wait1 * 1e6)));
+    int asleep = 0;
+    constexpr int kLooks = 20;
+    for (int i = 0; i < kLooks; i++) {
+        // A GDB server does not say it. Otherwise the register is not for us to read, as that clears its note of a reset.
+        asleep += mem.flashServer() ? (mem.read32(0xE000EDF0) >> 18 & 1) != 0 : core.state() == RunControl::State::Sleeping;
+        pauseFor(std::chrono::microseconds(int64_t(wait1 / kLooks * 1e6)));
+    }
     const Mark b = mark(mem);
     pauseFor(std::chrono::microseconds(int64_t(wait2 * 1e6)));
     const Mark c = mark(mem);
     const double first = rate(a, b), second = rate(b, c);
     const double tolerance = std::max(0.01, std::max({a.took, b.took, c.took}) * (1 / wait1 + 1 / wait2));
-    return first > 1e5 && std::abs(second / first - 1) < tolerance ? rate(a, c) : 0;
+    if (first > 1e5 && std::abs(second / first - 1) < tolerance)
+        return rate(a, c);
+    sleeps = asleep > 0;
+    char text[240];
+    std::snprintf(text, sizeof text, "The cycle counter is not steady: %.2f MHz, then %.2f MHz (within %.1f%% would do). The core was asleep in %d of %d looks%s",
+                  first / 1e6, second / 1e6, 100 * tolerance, asleep, kLooks, sleeps ? ", and the counter stands still then. The times of samples come from this computer's clock instead" : "");
+    log(text);
+    return 0;
 }
 
 } // namespace
@@ -235,6 +249,7 @@ void LiveSampler::run(const Config &config)
         bool live = false, mismatch = false;
         std::vector<bool> others;
         double hz = 0;
+        bool sleeps = false;
         Endpoint endpoint = config.endpoint;
         bool unlocked = false;
         const auto compare = [&](Memory &mem) {
@@ -268,7 +283,7 @@ void LiveSampler::run(const Config &config)
             hz = 0;
             try {
                 if (live)
-                    hz = measureClock(mem);
+                    hz = measureClock(mem, connection->core(), sleeps);
             } catch (const std::exception &) {
                 // It takes a while, and a reset may come in between. Then sampling measures again.
                 const auto end = Clock::now() + std::chrono::milliseconds(200);
@@ -327,6 +342,7 @@ void LiveSampler::run(const Config &config)
             m_status.recorded = connection->recorded();
             m_status.unlocked = unlocked;
             m_status.coreHz = hz;
+            m_status.sleeps = sleeps;
             m_status.programMismatch = mismatch;
             m_status.othersMismatch = others;
         }
@@ -398,6 +414,9 @@ struct LiveSampler::TimeLine {
     unsigned resets = 0; // as of the last comparison with the ELF, which was started by one
     std::optional<double> compareAt = {};
     double comparePause = 0;
+    VariableList counted = {}; // for the note about the rate in the log
+    size_t samples = 0, trips = 0;
+    double countedFrom = 0;
 
     double host() const { return std::chrono::duration<double>(Clock::now() - start).count(); }
     // The program may switch to another clock, for instance some time after a reset. Compares
@@ -696,7 +715,8 @@ void LiveSampler::sampleUntilError(Connection &connection, TimeLine &time)
         // A reset can switch the cycle counter off, and the clock may run at another speed.
         if (live && (std::exchange(standstill, false) || resets != core.resets())) {
             resets = core.resets();
-            time.hz = measureClock(mem);
+            bool sleeps = false;
+            time.hz = measureClock(mem, core, sleeps);
             time.check();
             time.interrupted = true;
             time.seen = -10;
@@ -707,6 +727,7 @@ void LiveSampler::sampleUntilError(Connection &connection, TimeLine &time)
             }
             const std::lock_guard lock(m_mutex);
             m_status.coreHz = time.hz;
+            m_status.sleeps = sleeps;
         }
 
         // Something else may have been in RAM until the reset. A program that runs from there takes a moment to copy itself.
@@ -807,6 +828,21 @@ bool LiveSampler::sampleFast(Memory &mem, const VariableList &vars, TimeLine &ti
         rows.clear();
         const size_t samples = raw.size() / width;
         const double arrival = time.host();
+        if (time.counted != vars) {
+            time.counted = vars;
+            time.samples = time.trips = 0;
+            time.countedFrom = arrival;
+        } else if (time.countedFrom >= 0) {
+            time.samples += samples;
+            time.trips++;
+            if (const double passed = arrival - time.countedFrom; passed > 5) {
+                char text[160];
+                std::snprintf(text, sizeof text, "Sampling %zu variables: %.0f samples/s of %zu words, %.1f samples and %.2f ms for each answer", vars->size(),
+                              double(time.samples) / passed, width, double(time.samples) / double(time.trips), 1000 * passed / double(time.trips));
+                log(text);
+                time.countedFrom = -1; // once is enough
+            }
+        }
         for (size_t s = 0; s < samples; s++) {
             const uint32_t *sample = &raw[s * width];
             if (guarded && (sample[width - 1] & 1u << 25)) {

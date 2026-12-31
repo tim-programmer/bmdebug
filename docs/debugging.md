@@ -7,14 +7,17 @@ Choose under **Connect with** in the second toolbar. It takes effect at the next
 | Connection | Live plots | Checked on the FRDM-MCXN947 |
 |---|---|---|
 | CMSIS-DAP v2 probe | 17,800 samples/s | yes, onboard MCU-Link |
-| J-Link | not measured | not on this board, see below |
+| J-Link | 15,900 samples/s | on another board: a J-Link V10 and a Cortex-M4 |
 | GDB server: OpenOCD | 2,000 to 4,500/s | yes |
 | GDB server: NXP LinkServer | 260/s | yes |
 | GDB server: pyOCD 0.46.1 | 90/s | yes |
-| GDB server: SEGGER's | - | no |
+| GDB server: SEGGER's 10.12 | 900/s | on that other board |
 
 Rates are for one variable plus the cycle counter, at 8 MHz SWD for our own probe access and
 4 MHz for OpenOCD. The others used their defaults.
+
+SEGGER's server takes half a millisecond for each request, so 5 variables that are far apart come to 300 samples/s, where the same J-Link without
+the server does 6,100. Variables within 128 bytes of each other are read together.
 
 A stop reads all registers. Through a GDB server that is one request where the server has them right in the answer to `g`, which is checked
 once for each connection. So a message instead of a stop takes about 25 ms through our own server, and 17 ms with the probe directly.
@@ -36,7 +39,7 @@ once for each connection. So a message instead of a stop takes about 25 ms throu
 Our own code, `probe/jlink.cpp`, written from SEGGER's "Reference manual for J-Link USB Protocol" (RM08001, revision 7). It needs
 none of SEGGER's software. Their fast sampling mode (HSS) is not used, as that needs their closed library.
 
-**It works with real J-Links** on Windows, through WinUSB, also with two plugged in. How fast it is has not been measured, for lack of one here. An imitation (`tests/fake_jlink.cpp`) that follows the manual takes its place
+**It works with real J-Links** on Windows, through WinUSB, also with two plugged in. On Linux too, with a V10. An imitation (`tests/fake_jlink.cpp`) that follows the manual takes its place
 in the tests. `build/jlink_test` needs no hardware, and this one lets a CMSIS-DAP probe do what the imitation is told, on the board:
 
     build/link_test poc/firmware/build/poc.elf fake
@@ -69,12 +72,15 @@ Start the server yourself and give its address, such as `localhost:3333`.
 still compares first, has only changed sectors written, keeps the rest of those sectors, and reads everything back.
 
 - SEGGER's server does not offer its flash that way, but programs whatever is written there. The app does that, which needs no chip to be
-  chosen here, only the server's own `-device`. If the flash does not have the program after a reset, the app's own routines are tried.
+  chosen here, only the server's own `-device`. It compares by itself and writes only what differs, so the app sends it everything, and
+  reads it back once at the end. If the flash does not have the program after a reset, the app's own routines are tried.
   The server takes everything at once and then says nothing while it programs, so the app waits for as long as that much could take: a
   minute, and four more for each megabyte. The log says how long it was. Cancelling has to wait for it too.
 - If another server offers no flash, the app's own routines run through it, provided that a chip was chosen in the menu of **Program** before.
 - NXP LinkServer erases the *whole* chip by default when something is loaded at address 0. The app switches that off first.
 - Cancelling waits until the server has finished what it already has.
+- If a bootloader starts first, it is left to start the program. With **Stop at main afterwards** the program has 10 seconds to get there, as a
+  bootloader may have a lot to do. After that the program is left running, and the app says that it did not get there.
 
 | Server | Programming the FRDM-MCXN947 |
 |---|---|
@@ -82,7 +88,7 @@ still compares first, has only changed sectors written, keeps the rest of those 
 | pyOCD 0.46.1 | fails in its own flash routine (`flash init failure`), also with `pyocd load`. The app says so |
 | One without flash support | works with our routines. Tested with this app's own server |
 | OpenOCD | not tried: it has no flash driver for this chip |
-| SEGGER's | only tested with an imitation, as we have no J-Link |
+| SEGGER's | works, as a user reports: 800 KB took about 70 s, most of it in the server |
 
 `server_flash_test` checks this on the board; how to run it is at the top of `tests/server_flash_test.cpp`.
 

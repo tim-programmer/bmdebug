@@ -269,9 +269,11 @@ std::vector<FlashAlgorithm> asAlgorithms(const std::vector<FlashServer::Region> 
 void programByServer(FlashServer &server, const std::vector<Sector *> &changed, size_t bytes, ProgramProgress &progress)
 {
     constexpr uint32_t kAtOnce = 0x10000; // so that it can be cancelled in between
-    begin(progress, ProgramProgress::Step::Erase, bytes);
+    const bool erases = server.takesPlainWrites(); // by itself, where needed
+    if (!erases)
+        begin(progress, ProgramProgress::Step::Erase, bytes);
     try {
-        for (size_t i = 0; i < changed.size();) {
+        for (size_t i = 0; i < changed.size() && !erases;) {
             check(progress);
             const uint32_t address = changed[i]->address;
             uint32_t size = changed[i++]->size;
@@ -464,6 +466,25 @@ ProgramResult programTarget(Memory &memory, RunControl &core, std::span<const Fl
 
     // Halt before the old program changes clocks and such, as the routines expect a fresh chip.
     const uint32_t vectors = image.segments.front().address;
+    // What runs first is at the start of the flash. That can be a bootloader.
+    const auto firstOf = [&](bool orThis) {
+        std::vector<uint32_t> tables;
+        for (const Region &r : regions)
+            if (!r.sectors.empty())
+                tables.push_back(r.algorithm->start);
+        if (!tables.empty() && orThis)
+            tables.push_back(vectors);
+        for (const uint32_t table : tables) {
+            try {
+                const uint32_t stack = memory.read32(table), old = memory.read32(table + 4);
+                if (isRam(stack) && (old & 1) && !isRam(old) && old < 0xE0000000)
+                    return old & ~1u;
+            } catch (const std::exception &) { // such as if it is erased
+                memory.clearErrors();
+            }
+        }
+        return 0u;
+    };
     bool fresh = false; // it was reset, so it would start by itself
     const auto resetIfPossible = [&] {
         try {
@@ -480,24 +501,8 @@ ProgramResult programTarget(Memory &memory, RunControl &core, std::span<const Fl
     const auto holdStill = [&](bool reset) {
         core.halt();
         core.setEntry(0);
-        // What runs first is at the start of the flash. That can be a bootloader.
-        std::vector<uint32_t> tables;
-        for (const Region &r : regions)
-            if (!r.sectors.empty())
-                tables.push_back(r.algorithm->start);
-        if (!tables.empty())
-            tables.push_back(vectors);
-        for (const uint32_t table : tables) {
-            try {
-                const uint32_t stack = memory.read32(table), old = memory.read32(table + 4);
-                if (isRam(stack) && (old & 1) && !isRam(old) && old < 0xE0000000) {
-                    core.setEntry(old);
-                    break;
-                }
-            } catch (const std::exception &) { // such as if it is erased
-                memory.clearErrors();
-            }
-        }
+        if (const uint32_t first = firstOf(true))
+            core.setEntry(first);
         if (reset)
             resetIfPossible();
         core.catchFaults(true);
@@ -531,25 +536,45 @@ ProgramResult programTarget(Memory &memory, RunControl &core, std::span<const Fl
             mapped = true;
         }
 
-    size_t total = 0;
-    for (const Region &r : regions)
-        for (const auto &[address, s] : r.sectors)
-            total += s.size;
-    begin(progress, Step::Compare, total);
-    for (Region &r : regions)
-        for (auto &[address, s] : r.sectors) {
+    const auto readAll = [&](const std::vector<std::pair<const Region *, Sector *>> &sectors) {
+        size_t total = 0;
+        for (const auto &[r, s] : sectors)
+            total += s->size;
+        if (total)
+            begin(progress, Step::Compare, total);
+        for (const auto &[r, s] : sectors) {
             check(progress);
+            s->readable = true;
             try {
-                s.now = memory.readBytes(address, s.size);
+                s->now = memory.readBytes(s->address, s->size);
             } catch (const std::exception &) { // some flash cannot be read while it is erased
                 memory.clearErrors();
                 memory.read32(0xE000ED00); // throws if it is the connection that failed
-                s.now.assign(s.size, r.algorithm->empty);
-                s.readable = false;
+                s->now.assign(s->size, r->algorithm->empty);
+                s->readable = false;
             }
-            s.wanted = s.now;
-            progress.done += s.size;
+            progress.done += s->size;
         }
+    };
+    std::vector<std::pair<const Region *, Sector *>> toRead;
+    for (Region &r : regions)
+        for (auto &[address, s] : r.sectors) {
+            uint64_t covered = 0;
+            for (const Segment &segment : image.segments) {
+                const uint64_t from = std::max(segment.address, address),
+                               to = std::min(uint64_t(segment.address) + segment.data.size(), uint64_t(address) + s.size);
+                covered += from < to ? to - from : 0;
+            }
+            // Such a server compares by itself. Then only what else is in the same sectors has to be known.
+            if (plain && covered == s.size)
+                s.readable = false, s.now.resize(s.size);
+            else
+                toRead.emplace_back(&r, &s);
+        }
+    readAll(toRead);
+    for (Region &r : regions)
+        for (auto &[address, s] : r.sectors)
+            s.wanted = s.now;
     for (const Segment &segment : image.segments)
         for (Region &r : regions)
             for (auto &[address, s] : r.sectors) {
@@ -559,11 +584,12 @@ ProgramResult programTarget(Memory &memory, RunControl &core, std::span<const Fl
                     std::copy_n(segment.data.begin() + ptrdiff_t(from - segment.address), to - from, s.wanted.begin() + ptrdiff_t(from - address));
             }
 
+    bool checked = false; // all that is in flash
     for (Region &r : regions) {
         std::vector<Sector *> changed;
         result.sectors += uint32_t(r.sectors.size());
         for (auto &[address, s] : r.sectors)
-            if (!s.readable || s.now != s.wanted)
+            if (plain || !s.readable || s.now != s.wanted)
                 changed.push_back(&s);
         if (changed.empty())
             continue;
@@ -579,10 +605,18 @@ ProgramResult programTarget(Memory &memory, RunControl &core, std::span<const Fl
                 programByServer(*server, changed, bytes, progress);
                 if (!plain)
                     continue;
+                if (const uint32_t first = firstOf(false)) // the server tells by this whether its reset worked
+                    core.setEntry(first);
                 resetIfPossible(); // it may put things off until then
-                const auto wrong = std::find_if(changed.begin(), changed.end(), [&](const Sector *s) { return memory.readBytes(s->address, s->size) != s->wanted; });
-                if (wrong == changed.end())
+                begin(progress, Step::Verify, bytes);
+                const auto wrong = std::find_if(changed.begin(), changed.end(), [&](const Sector *s) {
+                    progress.done += s->size;
+                    return memory.readBytes(s->address, s->size) != s->wanted;
+                });
+                if (wrong == changed.end()) {
+                    result.byServer = checked = true;
                     continue;
+                }
                 throw std::runtime_error("the GDB server took the program, but the flash at " + hex((*wrong)->address) + " does not hold it. Was it started with the name of the chip?");
             } catch (const ServerSilent &) { // our routines would get in its way
                 throw;
@@ -592,6 +626,17 @@ ProgramResult programTarget(Memory &memory, RunControl &core, std::span<const Fl
                 logProblem(std::string("That did not work: ") + e.what() + ". Trying our own routines");
                 memory.clearErrors();
                 resetIfPossible();
+                if (plain) { // now it is up to us to find out what differs
+                    std::vector<std::pair<const Region *, Sector *>> all;
+                    for (Sector *s : changed)
+                        all.emplace_back(&r, s);
+                    readAll(all);
+                    std::erase_if(changed, [](const Sector *s) { return s->readable && s->now == s->wanted; });
+                    result.written = uint32_t(changed.size());
+                    bytes = 0;
+                    for (const Sector *s : changed)
+                        bytes += s->size;
+                }
             }
         }
         log("Programming with the routines for " + a.name + " in the RAM at " + hex(a.ramStart) + (server ? ", as the GDB server offers no flash there" : ""));
@@ -634,16 +679,18 @@ ProgramResult programTarget(Memory &memory, RunControl &core, std::span<const Fl
             if (!isInRam(s))
                 verify(s);
     }
-    core.setEntry(image.entry);
-    if (result.written > 0 || mapped) // leave nothing behind of the routines
+    // Without a bootloader these are the same. A server's reset ends at the first one.
+    const uint32_t first = server ? firstOf(false) : 0;
+    core.setEntry(first ? first : image.entry);
+    if ((result.written > 0 || mapped) && !checked) // leave nothing behind of the routines
         resetIfPossible();
     for (const Segment *s : ram)
         memory.writeBytes(s->address, s->data);
 
-    if (!mapped)
+    if (!mapped && !checked)
         begin(progress, Step::Verify, result.bytes);
     for (const Segment &s : image.segments)
-        if (!mapped || isInRam(s))
+        if ((!mapped && !checked) || isInRam(s))
             verify(s);
 
     if (after != AfterProgram::Halt)
@@ -667,13 +714,16 @@ ProgramResult programTarget(Memory &memory, RunControl &core, std::span<const Fl
         return result;
     core.setBreakpoint(stop);
     core.resume();
-    const auto end = Clock::now() + std::chrono::seconds(3);
-    while (core.state() != RunControl::State::Halted && Clock::now() < end)
+    constexpr uint32_t patience = 10; // a bootloader may have a lot to do first
+    const auto end = Clock::now() + std::chrono::seconds(patience);
+    while (core.state() != RunControl::State::Halted && Clock::now() < end && !progress.cancel)
         pauseFor(std::chrono::milliseconds(2));
     const bool there = core.state() == RunControl::State::Halted;
     core.clearBreakpoint(stop);
-    if (!there)
-        throw std::runtime_error("the program is loaded and runs, but did not get to main within 3 seconds");
+    if (!there) {
+        result.mainAfter = patience;
+        log("The program was written and runs, but did not get to main within " + std::to_string(patience) + " s");
+    }
     return result;
 }
 

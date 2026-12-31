@@ -15,7 +15,7 @@ namespace probe {
 namespace {
 
 using Clock = std::chrono::steady_clock;
-constexpr uint32_t CPUID = 0xE000ED00, AIRCR = 0xE000ED0C, DHCSR = 0xE000EDF0;
+constexpr uint32_t CPUID = 0xE000ED00, AIRCR = 0xE000ED0C, DHCSR = 0xE000EDF0, CYCCNT = 0xE0001004;
 
 std::string text(const char *format, auto... args)
 {
@@ -276,6 +276,8 @@ std::vector<uint32_t> GdbRemote::batch(std::span<const Op> ops)
     std::vector<Block> blocks;
     std::vector<Part> parts;
     bool mergeable = false;
+    // One request takes SEGGER's as long as some 140 to 200 bytes more, over a J-Link V10.
+    const uint32_t gap = m_segger ? 128 : 64;
     for (const Op &op : ops) {
         if (op.address & 3)
             throw std::invalid_argument("addresses must be 32-bit aligned");
@@ -290,7 +292,7 @@ std::vector<uint32_t> GdbRemote::batch(std::span<const Op> ops)
             if (mergeable) { // one longer read beats two round trips
                 Block &b = blocks.back();
                 const uint32_t end = b.address + b.bytes;
-                if (address >= end && (address == end || (address - end <= 64 && isRam(b.address) && isRam(address))) &&
+                if (address >= end && (address == end || (address - end <= gap && isRam(b.address) && isRam(address))) &&
                     address + 4 - b.address <= most) {
                     const uint32_t n = std::min(left, most - (address - b.address));
                     b.bytes = address + n - b.address;
@@ -309,8 +311,11 @@ std::vector<uint32_t> GdbRemote::batch(std::span<const Op> ops)
             left -= n;
         }
     }
-    for (const Block &b : blocks)
+    for (Block &b : blocks) {
+        if (m_segger && b.address == CYCCNT && b.bytes == 4) // for just this it repeats an old value
+            b.bytes = 8;
         packets[b.packet] = text("m%x,%x", b.address, b.bytes);
+    }
     const auto replies = askAll(reader(), packets);
 
     std::vector<Bytes> data;
@@ -623,13 +628,24 @@ void GdbRemote::reset(bool stop)
         const Bytes output = reply == "OK" || reply.size() % 2 ? Bytes() : rsp::unhex(reply);
         return std::string(output.begin(), output.end()).find("ailed") == std::string::npos;
     };
-    if (!works("reset halt") && !works("reset")) {
+    const auto settle = [&] {
+        m_running = false;
+        const auto last = Clock::now() + std::chrono::seconds(1);
+        while (reallyHalted() == false && Clock::now() < last)
+            pauseFor(std::chrono::milliseconds(5));
+        makeSureHalted();
+    };
+    // SEGGER's takes what follows "reset" for the kind of reset, and halts without being told.
+    const bool plain = m_segger && works("reset");
+    if (!plain && !works("reset halt") && !works("reset")) {
         done();
         if (m_byServer)
             throw std::runtime_error("the GDB server has no working reset command");
         resetByChip(stop);
         return;
     }
+    if (plain)
+        settle();
     m_running = false;
     makeSureHalted();
     if (guard && (readRegister(15) & ~1u) != m_entry) {
@@ -638,15 +654,10 @@ void GdbRemote::reset(bool stop)
         while (state() == State::Running && Clock::now() < end)
             pauseFor(std::chrono::milliseconds(2));
         halt();
-        // Nor did it get there by itself, so perhaps there was no reset at all. SEGGER's server takes what
-        // follows "reset" for the kind of reset, and halts without being told. With others the
+        // Nor did it get there by itself, so perhaps there was no reset at all. With a plain one the
         // breakpoint stops it.
         if ((readRegister(15) & ~1u) != m_entry && works("reset")) {
-            m_running = false;
-            const auto last = Clock::now() + std::chrono::seconds(1);
-            while (reallyHalted() == false && Clock::now() < last)
-                pauseFor(std::chrono::milliseconds(5));
-            makeSureHalted();
+            settle();
             const uint32_t pc = readRegister(15) & ~1u;
             log(text("The server's \"reset halt\" did not take the core to 0x%08x. After \"reset\" it is at 0x%08x", m_entry, pc));
         }

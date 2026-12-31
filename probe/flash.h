@@ -58,6 +58,8 @@ struct ProgramProgress {
 struct ProgramResult {
     uint32_t bytes = 0;            // in the program
     uint32_t sectors = 0, written = 0; // sectors that it is in, and those that had to change
+    bool byServer = false; // `written` is all of them, as the GDB server finds out itself which differ
+    uint32_t mainAfter = 0; // it had not got to main after so many seconds, so it was left running. 0 if it did, or did not have to
 };
 
 // It did not answer in all the time that it could need. It may still be at work, so leave the chip alone.
