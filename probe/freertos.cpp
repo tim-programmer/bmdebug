@@ -294,7 +294,7 @@ public:
         const bool settled = std::all_of(m_known.begin(), m_known.end(), [](const auto &t) { return t.second.settled(); });
         if (!m_tasks.empty() && !m_filled && settled)
             m_hints.push_back("configCHECK_FOR_STACK_OVERFLOW 2 shows the most stack each task ever used");
-        if (unknown(&RtosTask::stackSize))
+        if (!m_stackEnd && unknown(&RtosTask::stackSize)) // else it is only of a task that comes or goes right now
             m_hints.push_back("configRECORD_STACK_HIGH_ADDRESS 1 shows the size of every stack");
         if (!m_number)
             m_hints.push_back("configUSE_TRACE_FACILITY 1 numbers the tasks and tells the kinds of semaphore apart");
