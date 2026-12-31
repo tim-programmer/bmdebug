@@ -373,6 +373,7 @@ programs in the board's RAM. The first loads its own, and load the PoC program a
     QT_QPA_PLATFORM=offscreen build/rtos_test poc/rtos/build/rtos.elf /tmp    # add "minimal" for that one, "wrap" for ticks16.elf, and "other" while another program runs
     make -C poc/threadx THREADX_DIR=...    # and "threadx" for its build/threadx.elf
     make -C poc/rtx RTX_DIR=... CMSIS_DIR=...    # and "rtx" for its build/rtx.elf
+    make -C poc/cmsis FREERTOS_DIR=... CMSIS_DIR=... WRAPPER_DIR=...    # and "cmsis" for its build/cmsis.elf
     ZEPHYR_BASE=... poc/zephyr/build.sh    # and "zephyr" for its build/zephyr.elf
 
 `flash_test` programs the board from the window. **It overwrites the start of the board's flash.**
