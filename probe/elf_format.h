@@ -35,7 +35,7 @@ inline constexpr uint16_t ET_CORE = 4, EM_ARM = 40, PN_XNUM = 0xFFFF;
 inline constexpr uint32_t EF_ARM_EABI_VER5 = 0x05000000;
 inline constexpr uint32_t PT_LOAD = 1, PT_NOTE = 4;
 inline constexpr uint32_t PF_X = 1, PF_W = 2, PF_R = 4;
-inline constexpr uint32_t SHT_SYMTAB = 2, SHT_NOBITS = 8, SHF_ALLOC = 2;
+inline constexpr uint32_t SHT_SYMTAB = 2, SHT_PROGBITS = 1, SHT_NOTE = 7, SHT_NOBITS = 8, SHF_WRITE = 1, SHF_ALLOC = 2, SHF_EXECINSTR = 4;
 inline constexpr uint16_t SHN_UNDEF = 0;
 inline constexpr unsigned STT_NOTYPE = 0, STT_OBJECT = 1, STT_FUNC = 2;
 inline constexpr uint32_t NT_PRSTATUS = 1, NT_ARM_VFP = 0x400;

@@ -500,6 +500,7 @@ QJsonValue ScriptHost::connect(const QJsonObject &r)
         loadElf();
         config.codeAddress = m_program->codeAddress;
         config.code = m_program->code;
+        config.spots = m_program->spots;
         try {
             config.entry = readImage(m_path.toStdString()).entry;
         } catch (const std::exception &) { // nothing to load, but there are variables

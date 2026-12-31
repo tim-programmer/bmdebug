@@ -627,6 +627,7 @@ private slots:
     {
         using State = probe::RtosTask::State;
         const auto p = probe::readProgram(TEST_DATA "/threadx.elf");
+
         const auto rtos = probe::findRtos(p);
         QVERIFY(rtos != nullptr);
         QCOMPARE(rtos->name(), "ThreadX");
@@ -2060,6 +2061,33 @@ private slots:
         }
         server.stop();
         QCOMPARE(server.erased.load(), 0x1000);
+    }
+
+    // Two builds that start with the same code, but differ further on.
+    void anotherBuild()
+    {
+        using namespace probe;
+        const auto p = probe::readProgram(TEST_DATA "/definitions/dwarf4.elf");
+        QVERIFY(p.spots.size() >= 64 && p.spots.back().first > p.codeAddress + 256);
+        FakeGdbServer server;
+        const auto put = [&](uint32_t address, uint32_t word) { std::memcpy(&server.flash.at(address), &word, 4); };
+        for (const auto &s : probe::readImage(TEST_DATA "/definitions/dwarf4.elf").segments)
+            if (s.address < server.flash.size())
+                std::copy(s.data.begin(), s.data.end(), server.flash.begin() + s.address);
+        LiveSampler::Config config;
+        config.endpoint.kind = Endpoint::Kind::GdbServer;
+        config.endpoint.port = server.start();
+        config.codeAddress = p.codeAddress;
+        config.code = p.code;
+        config.spots = p.spots;
+        for (const bool same : {true, false}) {
+            if (!same)
+                put(p.spots.back().first, ~p.spots.back().second);
+            LiveSampler sampler;
+            sampler.start(config);
+            QTRY_COMPARE_WITH_TIMEOUT(sampler.status().state, LiveSampler::State::Running, 8000);
+            QCOMPARE(sampler.status().programMismatch, !same);
+        }
     }
 
     void flashThroughServer()

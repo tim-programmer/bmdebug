@@ -98,17 +98,26 @@ void LiveSampler::programLoaded(bool others)
         m_status.othersMismatch.assign(m_status.othersMismatch.size(), false);
 }
 
-static bool differs(Memory &mem, uint32_t address, const std::vector<uint32_t> &code, bool tell = true)
+static bool differs(Memory &mem, uint32_t address, const std::vector<uint32_t> &code, const LiveSampler::Config::Spots &spots, bool tell = true)
 {
     try {
-        for (size_t i = 0; i < code.size(); i++) {
-            const uint32_t at = address + uint32_t(4 * i), found = mem.read32(at);
-            if (found == code[i])
+        std::vector<Memory::Op> ops;
+        if (!code.empty())
+            ops.push_back({address, uint32_t(code.size())});
+        for (const auto &s : spots)
+            ops.push_back({s.first});
+        if (ops.empty())
+            return false;
+        const auto all = mem.batch(ops);
+        for (size_t i = 0; i < all.size(); i++) {
+            const auto &[at, wanted] = i < code.size() ? std::pair(address + uint32_t(4 * i), code[i]) : spots[i - code.size()];
+            const uint32_t found = all[i];
+            if (found == wanted)
                 continue;
             if (!tell)
                 return true;
             char text[120];
-            std::snprintf(text, sizeof text, "The target has 0x%08x at 0x%08x, where the ELF has 0x%08x", found, at, code[i]);
+            std::snprintf(text, sizeof text, "The target has 0x%08x at 0x%08x, where the ELF has 0x%08x", found, at, wanted);
             log(text);
             return true;
         }
@@ -122,7 +131,7 @@ static bool differs(Memory &mem, uint32_t address, const std::vector<uint32_t> &
 
 void LiveSampler::compareProgram(Memory &memory)
 {
-    const bool mismatch = differs(memory, m_codeAddress, m_code);
+    const bool mismatch = differs(memory, m_codeAddress, m_code, m_spots);
     const std::lock_guard lock(m_mutex);
     m_status.programMismatch = mismatch;
 }
@@ -133,6 +142,7 @@ void LiveSampler::start(Config config)
     m_core = config.endpoint.core;
     m_codeAddress = config.codeAddress;
     m_code = config.code;
+    m_spots = config.spots;
     {
         const std::lock_guard lock(m_mutex);
         m_stop = false;
@@ -253,10 +263,11 @@ void LiveSampler::run(const Config &config)
         Endpoint endpoint = config.endpoint;
         bool unlocked = false;
         const auto compare = [&](Memory &mem) {
-            mismatch = differs(mem, config.codeAddress, config.code);
+            const bool recorded = connection->recorded();
+            mismatch = differs(mem, config.codeAddress, config.code, recorded ? Config::Spots() : config.spots);
             others.clear();
             for (const auto &o : config.others)
-                others.push_back(differs(mem, o.address, o.words));
+                others.push_back(differs(mem, o.address, o.words, recorded ? Config::Spots() : o.spots));
         };
         const auto prepare = [&] {
             connection.reset();
@@ -740,7 +751,7 @@ void LiveSampler::sampleUntilError(Connection &connection, TimeLine &time)
             time.compareAt = time.comparePause < 2 ? std::optional(time.host() + time.comparePause) : std::nullopt;
             if (!status().programMismatch) {
                 time.compareAt.reset();
-            } else if (!differs(mem, m_codeAddress, m_code, false)) {
+            } else if (!differs(mem, m_codeAddress, m_code, m_spots, false)) {
                 time.compareAt.reset();
                 const std::lock_guard lock(m_mutex);
                 m_status.programMismatch = false;

@@ -2080,9 +2080,10 @@ void MainWindow::begin(probe::LiveSampler::Config config)
     m_registerWritten.reset();
     config.codeAddress = m_program.codeAddress;
     config.code = m_program.code;
+    config.spots = m_program.spots;
     config.entry = firstEntry();
     for (const auto &o : m_others)
-        config.others.push_back({o->program.codeAddress, o->program.code});
+        config.others.push_back({o->program.codeAddress, o->program.code, o->program.spots});
     m_history.clear();
     m_taskHistory.clear();
     m_codeHistory.clear();

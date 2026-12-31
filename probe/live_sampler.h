@@ -28,11 +28,14 @@ public:
         // Compared with target memory once connected; leave `code` empty to skip.
         uint32_t codeAddress = 0;
         std::vector<uint32_t> code;
+        using Spots = std::vector<std::pair<uint32_t, uint32_t>>;
+        Spots spots; // see Program. Not compared with recordings, which may not have them
         uint32_t entry = 0; // see RunControl::setEntry()
         bool catchResets = false; // see RunControl, if the connection can
         struct Code {
             uint32_t address = 0;
             std::vector<uint32_t> words;
+            Spots spots;
         };
         std::vector<Code> others; // of more programs, compared in the same way
     };
@@ -151,8 +154,9 @@ private:
     ErrandQueue m_errands{{&m_watcher, &m_refreshers[0], &m_refreshers[1], &m_refreshers[2], &m_refreshers[3]}}; // for the thread
     mutable std::mutex m_mutex;
     std::condition_variable m_wake;
-    uint32_t m_codeAddress = 0; // these two change only while the thread does not run
+    uint32_t m_codeAddress = 0; // these change only while the thread does not run
     std::vector<uint32_t> m_code;
+    Config::Spots m_spots;
     std::thread m_thread;
     // Guarded by m_mutex.
     VariableList m_variables = std::make_shared<std::vector<Variable>>();

@@ -122,6 +122,7 @@ struct Program {
     // Start of the code, for checking that the target runs this same program.
     uint32_t codeAddress = 0;
     std::vector<uint32_t> code;
+    std::vector<std::pair<uint32_t, uint32_t>> spots; // more words, from all over the code: address and value
     std::vector<Segment> segments; // memory that the program occupies
     std::map<std::string, int> kernelTypes; // structs that an RTOS only has pointers to, if any
 

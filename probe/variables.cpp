@@ -584,6 +584,38 @@ void findKernelTypes(const Die &unit, TypeReader &types, std::map<std::string, i
     }
 }
 
+// Two builds can well start with the same code. Only what a program does not change itself.
+void readSpots(ElfFile &file, const Elf32_Phdr &segment, Program &program)
+{
+    std::vector<Elf32_Shdr> parts;
+    uint32_t words = 0;
+    for (const auto &s : file.sections()) {
+        const bool id = s.sh_type == SHT_NOTE && s.sh_size <= 64; // most likely the linker's build ID
+        if (!(s.sh_flags & SHF_ALLOC) || s.sh_flags & SHF_WRITE || s.sh_addr % 4 || s.sh_size < 4 || s.sh_addr < segment.p_vaddr ||
+            uint64_t(s.sh_addr) + s.sh_size > uint64_t(segment.p_vaddr) + segment.p_filesz)
+            continue;
+        if (id) {
+            const auto all = file.list<uint32_t>(s.sh_offset, s.sh_size / 4);
+            for (uint32_t i = 0; i < all.size(); i++)
+                program.spots.push_back({s.sh_addr + 4 * i, all[i]});
+        } else if (s.sh_type == SHT_PROGBITS && s.sh_flags & SHF_EXECINSTR) {
+            parts.push_back(s);
+            words += s.sh_size / 4;
+        }
+    }
+    constexpr uint32_t count = 64;
+    for (uint32_t i = 0; i < count && words > count; i++) {
+        uint32_t at = uint32_t((2 * uint64_t(i) + 1) * words / (2 * count));
+        for (const auto &s : parts) {
+            if (at < s.sh_size / 4) {
+                program.spots.push_back({s.sh_addr + 4 * at, file.list<uint32_t>(s.sh_offset + 4 * at, 1)[0]});
+                break;
+            }
+            at -= s.sh_size / 4;
+        }
+    }
+}
+
 void readCode(const std::string &path, Program &program)
 {
     ElfFile file(path);
@@ -595,6 +627,7 @@ void readCode(const std::string &path, Program &program)
         if ((ph.p_flags & PF_X) && ph.p_filesz >= 4) {
             program.code = file.list<uint32_t>(ph.p_offset, std::min(ph.p_filesz, 256u) / 4);
             program.codeAddress = ph.p_vaddr;
+            readSpots(file, ph, program);
             return;
         }
 }

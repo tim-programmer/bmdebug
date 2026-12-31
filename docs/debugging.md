@@ -149,6 +149,8 @@ debugged at a time. The choice is kept in a project, and scripts have `connect(e
   Breakpoints are kept meanwhile.
 - **Nothing can be read through a core that is held in reset**, on the MCX N not even shared memory: the plot shows a gap.
 - If the core does not answer at all, the app says that it is not running. Start again once it is.
+- The app warns if the target does not hold the ELF you loaded. It compares the start of the code, 64 words spread over the rest, and the
+  linker's build ID if the ELF has one there. So it notices another build, but not always one where only a few bytes changed. **Program** compares all.
 - **Programming** goes through core 0, since a reset stops the others. If a program carries that of the other core along, its ELF is the
   one to program.
 - With a **GDB server**, each core has a port of its own there, so enter that instead.
