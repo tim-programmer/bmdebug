@@ -22,6 +22,7 @@
 #include "probe/rsp.h"
 #include "probe/rtt.h"
 #include "probe/elf_symbols.h"
+#include "probe/live_sampler.h"
 #include "probe/log.h"
 #include "probe/mem_ap.h"
 #include "probe/swd_bits.h"
@@ -1953,6 +1954,75 @@ private slots:
         QVERIFY(std::any_of(all.begin(), all.end(), [](const auto &e) { return e.text.find("T05") != std::string::npos && e.text.find("packets") != std::string::npos; }));
     }
 
+    // LinkServer with --attach is one. What only takes reading has to work.
+    void serverThatOnlyReads()
+    {
+        using namespace probe;
+        FakeGdbServer server;
+        server.readOnly = true;
+        server.counter = 0x20000010;
+        const uint16_t port = server.start();
+        {
+            GdbRemote remote("localhost", port);
+            QVERIFY(remote.liveReads());
+            QVERIFY_THROWS_EXCEPTION(ReadOnly, remote.write32(0x20000000, 1));
+            const Memory::Op op{0x20000000, 1, true, 1};
+            QVERIFY_THROWS_EXCEPTION(ReadOnly, remote.batch({&op, 1}));
+            remote.halt();
+            QVERIFY(remote.state() == RunControl::State::Halted);
+            remote.resume();
+        }
+        {
+            LiveSampler sampler;
+            LiveSampler::Config config;
+            config.endpoint.kind = Endpoint::Kind::GdbServer;
+            config.endpoint.port = port;
+            sampler.start(config);
+            QTRY_COMPARE_WITH_TIMEOUT(sampler.status().state, LiveSampler::State::Running, 8000);
+            sampler.setVariables({{"counter", 0x20000010, {}}});
+            bool any = false;
+            QTRY_VERIFY_WITH_TIMEOUT(any = any || !sampler.poll().empty(), 5000);
+            sampler.stop();
+        }
+        server.stop();
+        for (const auto &e : server.complaints)
+            QFAIL(e.c_str());
+    }
+
+    void serverWithoutReset()
+    {
+        using namespace probe;
+        FakeGdbServer server;
+        server.noReset = true;
+        server.pc = 0x5000;
+        server.resetTo = 0x100;
+        const uint16_t port = server.start();
+        {
+            GdbRemote remote("localhost", port);
+            remote.halt();
+            QVERIFY_THROWS_EXCEPTION(std::runtime_error, remote.reset(true)); // where to stop is not known
+            QCOMPARE(server.pc, 0x5000u);
+            remote.setEntry(0x100);
+            remote.reset(true);
+            QCOMPARE(remote.readRegister(15), 0x100u);
+            QCOMPARE(remote.state(), RunControl::State::Halted);
+            remote.reset(false);
+            QCOMPARE(remote.state(), RunControl::State::Running);
+            QVERIFY_THROWS_EXCEPTION(std::runtime_error, remote.eraseFlash(0x1000, 0x1000));
+        }
+        {
+            GdbRemote remote("localhost", port); // before programming, it does without
+            server.pc = 0x5000;
+            remote.halt();
+            remote.setEntry(0x100);
+            QVERIFY_THROWS_EXCEPTION(std::runtime_error, remote.resetByServer());
+            QCOMPARE(server.pc, 0x5000u);
+            remote.eraseFlash(0x1000, 0x1000);
+        }
+        server.stop();
+        QCOMPARE(server.erased.load(), 0x1000);
+    }
+
     void flashThroughServer()
     {
         using namespace probe;
@@ -2608,6 +2678,7 @@ private slots:
         struct Useless final : FlashServer {
             int written = 0;
             std::vector<Region> flashRegions() override { return {}; }
+            void resetByServer() override { }
             void eraseFlash(uint32_t, uint32_t) override { }
             void writeFlash(uint32_t, std::span<const uint8_t> data, const std::function<void(size_t)> &) override { written += int(data.size()); }
             void finishFlash() override { }

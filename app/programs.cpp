@@ -6,6 +6,7 @@
 #include "app/code_lists.h"
 #include "app/variable_panel.h"
 
+#include "probe/log.h"
 #include <QAction>
 #include <QComboBox>
 #include <QFileInfo>
@@ -326,6 +327,24 @@ void MainWindow::checkVectors(uint32_t vtor, uint32_t pc)
         followVectors(vtor);
     else if (at.size() == 1)
         setRunning(at[0]);
+}
+
+// The chip has the program, but some GDB servers leave the core in a routine of their own. Then nothing
+// moves, although it runs.
+void MainWindow::checkPlace(uint32_t pc, const probe::LiveSampler::Status &status)
+{
+    constexpr int kSure = 10; // a boot ROM can take a moment
+    if (m_strays < 0 || pc == 0 || pc == 0xFFFFFFFF || m_elfPath.isEmpty() || status.programMismatch || status.recorded || m_programming ||
+        status.core != probe::RunControl::State::Running)
+        return;
+    if (!programsWith(pc).empty()) {
+        m_strays = -1;
+    } else if (++m_strays == kSure) {
+        m_strays = -1;
+        const QString place = QStringLiteral("0x%1").arg(pc, 8, 16, QLatin1Char('0'));
+        probe::logProblem("The core has not been in the program since connecting. It is at " + place.toStdString() + ", perhaps in a routine of the GDB server or the boot ROM. A reset starts the program");
+        statusBar()->showMessage(tr("The core runs, but not in this program: it is at %1. Reset it to start the program").arg(place), 15000);
+    }
 }
 
 void MainWindow::blankOthers(probe::LiveSampler::Batch &batch)

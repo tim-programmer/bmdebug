@@ -54,6 +54,12 @@ static QString answer(MainWindow &w, const std::string &question)
         w.showSource(true);
         return "shown";
     }
+    if (question == "start") {
+        w.start();
+        return "started";
+    }
+    if (question == "message")
+        return w.statusBar()->currentMessage();
     if (question == "status") {
         const auto *l = w.findChild<QLabel *>("state");
         return l ? l->text() : QString();

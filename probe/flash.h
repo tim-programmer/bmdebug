@@ -71,6 +71,8 @@ public:
         uint32_t start, size, sector;
     };
     virtual std::vector<Region> flashRegions() = 0; // none if it does not do this
+    // Resets and halts, but only in the server's own way, or throws. NXP's fails to program after any other.
+    virtual void resetByServer() = 0;
     // Whole sectors. Some servers put everything off until finishFlash(), and report errors there.
     virtual void eraseFlash(uint32_t address, uint32_t size) = 0;
     virtual void writeFlash(uint32_t address, std::span<const uint8_t> data, const std::function<void(size_t)> &written) = 0;

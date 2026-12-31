@@ -56,8 +56,12 @@ double measureClock(Memory &mem)
         return 0;
     if ((mem.read32(CPUID) >> 16 & 0xF) == 0xC) // ARMv6-M, such as Cortex-M0+: there is no such counter
         return 0;
-    mem.write32(DEMCR, mem.read32(DEMCR) | 1u << 24);
-    mem.write32(DWT_CTRL, mem.read32(DWT_CTRL) | 1u);
+    try {
+        mem.write32(DEMCR, mem.read32(DEMCR) | 1u << 24);
+        mem.write32(DWT_CTRL, mem.read32(DWT_CTRL) | 1u);
+    } catch (const ReadOnly &e) { // it may be on already, and plots work without it too
+        log(std::string("Not switching the cycle counter on: ") + e.what());
+    }
     const Mark a = mark(mem);
     // Over a slow connection the marks are less exact, so put them further apart.
     const double wait1 = std::clamp(100 * a.took, 0.04, 0.5), wait2 = std::clamp(250 * a.took, 0.11, 1.0);

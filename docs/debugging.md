@@ -16,6 +16,18 @@ Choose under **Connect with** in the second toolbar. It takes effect at the next
 Rates are for one variable plus the cycle counter, at 8 MHz SWD for our own probe access and
 4 MHz for OpenOCD. The others used their defaults.
 
+### NXP LinkServer
+
+- With `--attach` the program goes on while the server starts. But then the server does not write to memory: plots, halting and stepping
+  work, changing variables, an RTT terminal, events and programming do not.
+- Without it, the server leaves the core in a routine of its own, in RAM, so the program stands still although the core runs. The window says so.
+  Use **Reset**.
+- Its own reset command only works after it has loaded a program. Until then we tell the chip to reset itself.
+  After that it cannot program flash any more, so restart it before **Program**. The app refuses until then.
+- The server ends when we disconnect, so start it again before the next Start.
+
+`tests/linkserver_test.py` checks this on the board.
+
 ### J-Link
 
 Our own code, `probe/jlink.cpp`, written from SEGGER's "Reference manual for J-Link USB Protocol" (RM08001, revision 7). It needs

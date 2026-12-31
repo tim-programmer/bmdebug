@@ -1645,6 +1645,7 @@ void MainWindow::updateValues(const probe::LiveSampler::Status &status)
         };
         if (const auto vtor = word(kVtor); vtor && status.core != probe::RunControl::State::Halted)
             checkVectors(*vtor, word(kPcsr).value_or(0));
+        checkPlace(word(kPcsr).value_or(0), status);
         if (m_rtos && m_tasksAsked) {
             m_rtos->update(*snapshot);
             m_tasks->show(*m_rtos);
@@ -1682,9 +1683,9 @@ void MainWindow::updateValues(const probe::LiveSampler::Status &status)
     add(TrafficPanel::Terminal, [&] { addRttWords(words); });
     add(TrafficPanel::Other, [&] {
         probe::addFaultWords(words);
-        words.push_back(kDhcsr);
+        words.insert(words.end(), {kDhcsr, kPcsr});
         if (!m_others.empty())
-            words.insert(words.end(), {kVtor, kPcsr});
+            words.push_back(kVtor);
     });
     // Tasks take many more words, so ask for them less often.
     m_tasksAsked = showTasks && (searching || !m_tasksTimer.isValid() || m_tasksTimer.elapsed() >= kTasksEveryMs);
@@ -2091,6 +2092,7 @@ void MainWindow::begin(probe::LiveSampler::Config config)
     m_plot->setPaused(false);
     m_plot->setEmptyText(config.endpoint.kind == probe::Endpoint::Kind::File ? tr("This snapshot was saved without a plot.") : QString());
     m_counted.clear();
+    m_strays = 0;
     m_tasks->setLoad({});
     m_countTimer.start();
     m_rate = 0;

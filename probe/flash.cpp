@@ -464,7 +464,7 @@ ProgramResult programTarget(Memory &memory, RunControl &core, std::span<const Fl
     bool fresh = false; // it was reset, so it would start by itself
     const auto resetIfPossible = [&] {
         try {
-            core.reset(true);
+            offered.empty() ? core.reset(true) : server->resetByServer();
             // Some servers say that they did it, but the core went on from where it was.
             fresh = offered.empty() || !core.entry() || (core.readRegister(15) & ~1u) == core.entry();
         } catch (const std::exception &) { // NXP's server only does it after writing flash

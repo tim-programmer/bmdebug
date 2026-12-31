@@ -17,6 +17,12 @@ public:
     using std::runtime_error::runtime_error;
 };
 
+// The connection only allows reading, whatever the address.
+class ReadOnly : public std::runtime_error {
+public:
+    using std::runtime_error::runtime_error;
+};
+
 // The chip has this core, but it does not answer: another core has not started it, or keeps it in reset.
 class CoreOff : public std::runtime_error {
 public:

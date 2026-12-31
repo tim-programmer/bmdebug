@@ -8,6 +8,7 @@
 #include <atomic>
 #include <cstdio>
 #include <map>
+#include <set>
 #include <string>
 #include <thread>
 #include <utility>
@@ -19,6 +20,7 @@ struct FakeGdbServer {
     bool puttingOff = false; // until vFlashDone, and keeps what it was not given, as pyOCD does
     bool refusing = false; // fails to write
     bool lying = false;    // says OK, and writes nothing
+    bool readOnly = false; // knows no request to write to memory, as LinkServer with --attach
     uint32_t counter = 0;  // the address of a word in RAM that goes up at each read while it runs
     // As SEGGER's with -nohalt: takes the core for halted while it runs. Does "monitor halt" help?
     std::atomic<bool> loose = false;
@@ -27,6 +29,7 @@ struct FakeGdbServer {
     bool plainReset = false; // only knows "reset", and says OK to "reset halt" too
     uint32_t pc = 0, resetTo = 0; // the latter: where a reset takes it
     bool halts = true, resets = true; // the latter: a reset stops it
+    bool noReset = false; // has no working command for it, as LinkServer. The chip can do it, and the server does not notice
     bool deaf = false;                // still does after it was told to let it run
     bool imagines = false;            // says that it stopped right after it was started
     size_t packetSize = 0x400;
@@ -94,6 +97,10 @@ private:
                 for (const auto &[address, value] : std::exchange(m_waiting, {}))
                     if (!lying)
                         flash[address] = value;
+            if (commands.back().starts_with("reset") && noReset) {
+                const std::string sorry = "Failed to reset";
+                return rsp::hex({reinterpret_cast<const uint8_t *>(sorry.data()), sorry.size()});
+            }
             if (commands.back() == "halt" && halts)
                 loose = false;
             if (commands.back().starts_with("reset") && (!plainReset || commands.back() == "reset")) {
@@ -113,7 +120,7 @@ private:
             const uint8_t *data = at(a, n);
             return data ? rsp::hex({data, n}) : "E01";
         }
-        if (std::sscanf(p.c_str(), "M%x,%x:", &a, &n) == 2) {
+        if (std::sscanf(p.c_str(), "M%x,%x:", &a, &n) == 2 && !readOnly) {
             const auto data = rsp::unhex(p.substr(p.find(':') + 1));
             if (a < flash.size() && segger) {
                 if (refusing)
@@ -127,6 +134,8 @@ private:
                 complaints.push_back("a plain write to flash");
             if (a == 0xE000EDF0 && data == probe::Bytes{0x03, 0x00, 0x5F, 0xA0})
                 loose = false;
+            if (a == 0xE000ED0C && data == probe::Bytes{0x04, 0x00, 0xFA, 0x05})
+                m_wasReset = true;
             if (uint8_t *to = at(a, n))
                 std::copy(data.begin(), data.end(), to);
             return "OK";
@@ -135,6 +144,10 @@ private:
             return rsp::hex({reinterpret_cast<const uint8_t *>(&pc), 4});
         if (p[0] == 'p')
             return "00000000";
+        if (std::sscanf(p.c_str(), "Z1,%x,", &a) == 1)
+            m_breakpoints.insert(a);
+        if (std::sscanf(p.c_str(), "z1,%x,", &a) == 1)
+            m_breakpoints.erase(a);
         if (p[0] == 'P' || p[0] == 'Z' || p[0] == 'z')
             return "OK";
         if (std::sscanf(p.c_str(), "vFlashErase:%x,%x", &a, &n) == 2) {
@@ -206,6 +219,11 @@ private:
                         }
                         else
                             client.send(probe::rsp::frame(answer(payload)), 1000);
+                        if (running && std::exchange(m_wasReset, false) && m_breakpoints.contains(resetTo)) {
+                            running = false;
+                            pc = resetTo;
+                            client.send(probe::rsp::frame("S05"), 1000);
+                        }
                     }
                 }
             } catch (const std::exception &) { // it has gone
@@ -214,6 +232,8 @@ private:
     }
 
     std::map<uint32_t, uint8_t> m_waiting;
+    std::set<unsigned> m_breakpoints;
+    bool m_wasReset = false;
     probe::TcpSocket m_listener;
     std::thread m_thread;
     std::atomic<bool> m_stop = false;

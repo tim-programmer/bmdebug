@@ -29,6 +29,7 @@ public:
 
     FlashServer *flashServer() override { return this; }
     std::vector<Region> flashRegions() override;
+    void resetByServer() override;
     void eraseFlash(uint32_t address, uint32_t size) override;
     void writeFlash(uint32_t address, std::span<const uint8_t> data, const std::function<void(size_t)> &written) override;
     void finishFlash() override;
@@ -68,6 +69,8 @@ private:
     void waitForStop(const char *what);
     std::optional<bool> reallyHalted(); // by the core itself. Nothing if that cannot be told
     void makeSureHalted();
+    void resetByChip(bool stop);
+    bool m_byServer = false, m_chipReset = false;
     void readDescription();
     std::string transfer(const std::string &what); // reads a whole document, or as much as there is
     void point(char action, char type, uint32_t address, uint32_t size);

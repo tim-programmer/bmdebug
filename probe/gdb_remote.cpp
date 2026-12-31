@@ -15,13 +15,21 @@ namespace probe {
 namespace {
 
 using Clock = std::chrono::steady_clock;
-constexpr uint32_t CPUID = 0xE000ED00, DHCSR = 0xE000EDF0;
+constexpr uint32_t CPUID = 0xE000ED00, AIRCR = 0xE000ED0C, DHCSR = 0xE000EDF0;
 
 std::string text(const char *format, auto... args)
 {
     char s[120];
     std::snprintf(s, sizeof s, format, args...);
     return s;
+}
+
+void checkWritten(const std::string &reply, uint32_t address)
+{
+    if (reply.empty()) // it does not know the request
+        throw probe::ReadOnly("this GDB server does not write to memory. NXP LinkServer is like that when started with --attach");
+    if (reply != "OK")
+        throw std::runtime_error(text("the GDB server could not write to 0x%08x", address));
 }
 
 // Reading a little more than asked is harmless in RAM, but not among peripherals.
@@ -313,8 +321,8 @@ std::vector<uint32_t> GdbRemote::batch(std::span<const Op> ops)
         data.push_back(rsp::unhex(r));
     }
     for (size_t i = 0; i < packets.size(); i++)
-        if (packets[i][0] == 'M' && replies[i] != "OK")
-            throw std::runtime_error("the GDB server could not write to memory");
+        if (packets[i][0] == 'M')
+            checkWritten(replies[i], uint32_t(std::strtoul(&packets[i][1], nullptr, 16)));
     std::vector<uint32_t> out;
     for (const Part &p : parts) {
         const size_t at = out.size();
@@ -386,8 +394,7 @@ void GdbRemote::writeBytes(uint32_t addr, std::span<const uint8_t> data)
         packets.push_back(text("M%x,%zx:", addr + uint32_t(at), part.size()) + rsp::hex(part));
     }
     for (const auto &r : askAll(reader(), packets))
-        if (r != "OK")
-            throw std::runtime_error(text("the GDB server could not write to 0x%08x", addr));
+        checkWritten(r, addr);
 }
 
 void GdbRemote::write32(uint32_t addr, uint32_t value)
@@ -540,6 +547,53 @@ void GdbRemote::resume()
     m_asked.reset();
 }
 
+// NXP's server can only reset after it has loaded a program itself. Then the chip has to, by its own register. The
+// server does not notice: it would go on with the registers from before, and if the core runs meanwhile, it loses
+// track of it. So this is done while it is halted, and up to a breakpoint.
+void GdbRemote::resetByChip(bool stop)
+{
+    const bool ours = !m_breakpoints.contains(m_entry);
+    if (!m_entry || isRam(m_entry))
+        throw std::runtime_error("the GDB server has no working reset command");
+    if (ours)
+        setBreakpoint(m_entry);
+    bool there = false;
+    try {
+        write32(AIRCR, 0x05FA0004);
+        m_chipReset = true;
+        log("The GDB server has no working reset command, so the chip was told to reset itself");
+        pauseFor(std::chrono::milliseconds(50)); // some boot ROMs keep the debugger out at first
+        m_control->sendPacket("c");
+        m_running = true;
+        const auto end = Clock::now() + std::chrono::seconds(1);
+        while (state() == State::Running && Clock::now() < end)
+            pauseFor(std::chrono::milliseconds(2));
+        there = !m_running;
+        halt();
+    } catch (const std::exception &) {
+        if (ours)
+            clearBreakpoint(m_entry);
+        throw;
+    }
+    if (ours)
+        clearBreakpoint(m_entry);
+    if (!there)
+        throw std::runtime_error("the chip was reset, but did not get to the start of the program");
+    m_asked = Reason::Request;
+    if (!stop)
+        resume();
+}
+
+void GdbRemote::resetByServer()
+{
+    struct Only {
+        bool &on;
+        explicit Only(bool &b) : on(b) { on = true; }
+        ~Only() { on = false; }
+    } only(m_byServer);
+    reset(true);
+}
+
 void GdbRemote::reset(bool stop)
 {
     m_resets++;
@@ -571,7 +625,10 @@ void GdbRemote::reset(bool stop)
     };
     if (!works("reset halt") && !works("reset")) {
         done();
-        throw std::runtime_error("the GDB server has no working reset command");
+        if (m_byServer)
+            throw std::runtime_error("the GDB server has no working reset command");
+        resetByChip(stop);
+        return;
     }
     m_running = false;
     makeSureHalted();
@@ -769,6 +826,8 @@ constexpr int kFlashTimeoutMs = 120'000; // for as much as a server does at a ti
 
 void GdbRemote::eraseFlash(uint32_t address, uint32_t size)
 {
+    if (m_chipReset) // it would write, but then fail at a reset of its own and quit
+        throw std::runtime_error("this GDB server cannot program flash any more after a reset. Nothing was changed. Restart the server, connect again, and program first");
     if (m_segger) // it does that when needed
         return;
     expectOk(ask(*m_control, text("vFlashErase:%x,%x", address, size), kFlashTimeoutMs), text("erase the flash at 0x%08x", address));

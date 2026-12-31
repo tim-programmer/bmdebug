@@ -327,6 +327,8 @@ private:
     // A program need not set VTOR. Then the program counter tells, though not for each sample.
     void checkVectors(uint32_t vtor, uint32_t pc);
     int m_vtorDoubts = 0;
+    void checkPlace(uint32_t pc, const probe::LiveSampler::Status &status);
+    int m_strays = 0; // how often in a row the core was outside of the programs since connecting, or -1: no longer of interest
     bool m_vtorWrong = false;
     bool m_checkPlaces = true; // see which program is there of those in each other's place
     std::vector<QString> programsWith(uint32_t address) const;
