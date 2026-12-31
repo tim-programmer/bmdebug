@@ -261,6 +261,11 @@ MainWindow::MainWindow()
         if (!m_registersLoading.valid() || m_registersLoading.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
             return;
         m_registersTimer.stop();
+        if (!m_registersOf) { // another one was chosen meanwhile
+            m_registersLoading = {};
+            loadRegisters();
+            return;
+        }
         try {
             m_registers->setMap(m_registersLoading.get());
             m_registers->model()->setRisky(riskyRegisters(m_registersOf->name));

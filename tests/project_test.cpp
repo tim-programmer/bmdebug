@@ -442,6 +442,14 @@ int main(int argc, char **argv)
         write(b + "/chip.svd", QByteArray(kSvd).replace("%1", "B"));
         w.setSvdFile(b + "/chip.svd"); // the same file, but changed
         CHECK(QTest::qWaitFor([&] { return registers(w) == "PORTB"; }, 5000));
+        write(b + "/chip.svd", QByteArray(kSvd).replace("%1", "C"));
+        w.setSvdFile(b + "/chip.svd");
+        write(b + "/chip.svd", QByteArray(kSvd).replace("%1", "D"));
+        w.setSvdFile(b + "/chip.svd"); // while the one before may still be loading
+        CHECK(QTest::qWaitFor([&] { return registers(w) == "PORTD"; }, 5000));
+        write(b + "/chip.svd", QByteArray(kSvd).replace("%1", "B"));
+        w.setSvdFile(b + "/chip.svd");
+        CHECK(QTest::qWaitFor([&] { return registers(w) == "PORTB"; }, 5000));
 
         std::puts("== what cannot be opened changes nothing");
         write(b + "/bad.bmdebug", "{ nonsense");
