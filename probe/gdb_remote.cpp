@@ -710,6 +710,8 @@ Bytes GdbRemote::readNamed(const std::string &name)
     const auto r = m_registers.find(name);
     if (r == m_registers.end())
         throw std::runtime_error("the GDB server does not offer register " + name);
+    if (const auto f = m_fetched.find(r->second.number); f != m_fetched.end())
+        return f->second;
     std::string reply = ask(*m_control, text("p%x", r->second.number));
     if (reply.empty()) { // pyOCD 0.46.1, for one, only gives out all of them together
         size_t offset = 0;
@@ -721,6 +723,42 @@ Bytes GdbRemote::readNamed(const std::string &name)
     if (reply.size() != 2 * size_t(r->second.bytes))
         throw std::runtime_error("the GDB server could not read register " + name);
     return rsp::unhex(reply);
+}
+
+// All of them with one request, which is much quicker than one each. But servers differ in what they put into
+// that, and in which order, so the first time each is compared with what it is by itself.
+void GdbRemote::fetchRegisters()
+{
+    if (m_layout.empty() || (m_together && m_together->empty()))
+        return;
+    const std::string all = ask(*m_control, "g");
+    std::map<unsigned, Bytes> found;
+    size_t at = 0;
+    for (const auto &[number, bytes] : m_layout) {
+        const std::string one = all.substr(std::min(at, all.size()), 2 * size_t(bytes));
+        at += 2 * size_t(bytes);
+        if (one.size() == 2 * size_t(bytes) && one.find_first_not_of("0123456789abcdefABCDEF") == std::string::npos)
+            found.emplace(number, rsp::unhex(one));
+    }
+    if (!m_together) {
+        m_together.emplace();
+        for (const auto &[number, value] : found)
+            if (const std::string one = ask(*m_control, text("p%x", number)); one.empty() || (one.size() == 2 * value.size() && rsp::unhex(one) == value))
+                m_together->insert(number);
+    }
+    std::erase_if(found, [&](const auto &f) { return !m_together->contains(f.first); });
+    m_fetched = std::move(found);
+}
+
+std::vector<uint32_t> GdbRemote::readRegisters(std::span<const uint8_t> numbers)
+{
+    struct Forget {
+        std::map<unsigned, Bytes> &all;
+        ~Forget() { all.clear(); }
+    } forget{m_fetched};
+    if (numbers.size() > 3)
+        fetchRegisters();
+    return RunControl::readRegisters(numbers);
 }
 
 void GdbRemote::writeNamed(const std::string &name, const Bytes &value)

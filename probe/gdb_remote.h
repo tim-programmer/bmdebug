@@ -4,6 +4,7 @@
 #include "probe/flash.h"
 
 #include <map>
+#include <set>
 #include <optional>
 
 namespace probe {
@@ -45,6 +46,7 @@ public:
     void step() override;
     void reset(bool stop) override;
     uint32_t readRegister(uint8_t number) override;
+    std::vector<uint32_t> readRegisters(std::span<const uint8_t> numbers) override;
     void writeRegister(uint8_t number, uint32_t value) override;
     bool hasFpu() override { return m_registers.contains("d0") || m_registers.contains("s0"); }
     void setBreakpoint(uint32_t address) override;
@@ -75,6 +77,10 @@ private:
     std::string transfer(const std::string &what); // reads a whole document, or as much as there is
     void point(char action, char type, uint32_t address, uint32_t size);
     Bytes readNamed(const std::string &name);
+    void fetchRegisters();
+    std::map<unsigned, Bytes> m_fetched; // by the server's numbers, while readRegisters() is at it
+    // Those that the server's answer to "g" has right. Not known until there is one.
+    std::optional<std::set<unsigned>> m_together;
     void writeNamed(const std::string &name, const Bytes &value);
     Socket &reader() { return m_second ? *m_second : *m_control; }
 

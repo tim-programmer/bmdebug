@@ -16,6 +16,9 @@ Choose under **Connect with** in the second toolbar. It takes effect at the next
 Rates are for one variable plus the cycle counter, at 8 MHz SWD for our own probe access and
 4 MHz for OpenOCD. The others used their defaults.
 
+A stop reads all registers. Through a GDB server that is one request where the server has them right in the answer to `g`, which is checked
+once for each connection. So a message instead of a stop takes about 25 ms through our own server, and 17 ms with the probe directly.
+
 ### NXP LinkServer
 
 - With `--attach` the program goes on while the server starts. But then the server does not write to memory: plots, halting and stepping

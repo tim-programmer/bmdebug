@@ -1,5 +1,5 @@
 // The breakpoints window, in the real window against the board, which must be running the PoC
-// program: break_test POC_ELF SCREENSHOT_DIR
+// program: break_test POC_ELF SCREENSHOT_DIR [HOST:PORT [GDB]]. The former is a GDB server to use instead of the probe.
 #include "app/breakpoint_panel.h"
 #include "app/debugger.h"
 #include "app/log_panel.h"
@@ -25,8 +25,9 @@
 #include <cstdio>
 
 static int failures = 0;
+static int patience = 4000; // ms
 #define CHECK(x) ((x) ? void(std::printf("ok    %s\n", #x)) : void((std::printf("FAIL  %s\n", #x), failures++)))
-#define WAIT(x) CHECK(QTest::qWaitFor([&] { return bool(x); }, 4000))
+#define WAIT(x) CHECK(QTest::qWaitFor([&] { return bool(x); }, patience))
 
 using State = GdbSession::State;
 using Kind = GdbSession::Breakpoint::Kind;
@@ -40,8 +41,10 @@ int main(int argc, char **argv)
     QApplication::setOrganizationName("bmdebug-test");
     QApplication::setApplicationName("break-test");
     if (argc < 3)
-        return std::puts("usage: break_test POC_ELF SCREENSHOT_DIR"), 2;
+        return std::puts("usage: break_test POC_ELF SCREENSHOT_DIR [HOST:PORT [GDB]]"), 2;
     QSettings().clear();
+    if (argc > 4)
+        QSettings().setValue("gdb", QString::fromLocal8Bit(argv[4]));
     const QString shots = argv[2];
     auto window = std::make_unique<MainWindow>();
     MainWindow &w = *window;
@@ -49,6 +52,10 @@ int main(int argc, char **argv)
     w.show();
     w.activateWindow();
     CHECK(QTest::qWaitForWindowActive(&w, 1000));
+    if (argc > 3) { // each stop takes much longer
+        patience = 25000;
+        w.setEndpoint(probe::Endpoint::Kind::GdbServer, argv[3]);
+    }
     CHECK(w.openElf(argv[1]));
     CHECK(w.setPlotted("g_counter", true));
     GdbSession &gdb = w.debugger()->gdb();
@@ -182,7 +189,7 @@ int main(int argc, char **argv)
     WAIT(gdb.breakpoints()[1].condition == "s_frame % 480 == 0");
     QTest::qWait(300);
     const auto from1 = logged().size();
-    QTest::qWait(2500);
+    QTest::qWait(argc > 3 ? 8000 : 2500);
     right = logged().size() > from1;
     for (qsizetype i = from1; i < logged().size(); i++)
         right &= logged()[i].mid(4).toUInt() % 480 == 0;
@@ -291,7 +298,7 @@ int main(int argc, char **argv)
     std::printf("      %s\n", qPrintable(panel->usage()->text()));
     const auto history = w.history().end();
     QTest::qWait(300);
-    CHECK(w.history().end() > history + 1000); // so the core really runs
+    CHECK(w.history().end() > history + (argc > 3 ? 10 : 1000)); // so the core really runs
     while (tree->topLevelItemCount() > 10)
         panel->remove({tree->topLevelItem(10)});
 
@@ -299,7 +306,9 @@ int main(int argc, char **argv)
     tree->clearSelection();
     for (int i = 3; i < 10; i++)
         tree->topLevelItem(i)->setSelected(true);
+    w.activateWindow(); // under Wine it is not any more
     tree->setFocus();
+    WAIT(tree->hasFocus());
     QTest::keyClick(tree, Qt::Key_Delete);
     WAIT(tree->topLevelItemCount() == 3 && gdb.breakpoints().size() == 3);
     QTest::qWait(500);

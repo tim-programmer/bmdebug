@@ -54,6 +54,8 @@ static QString answer(MainWindow &w, const std::string &question)
         w.showSource(true);
         return "shown";
     }
+    if (question.starts_with("serve ")) // for GDB, or another window
+        return QString::number(w.serveGdb(true, uint16_t(std::stoi(question.substr(6)))));
     if (question == "start") {
         w.start();
         return "started";

@@ -1989,6 +1989,34 @@ private slots:
             QFAIL(e.c_str());
     }
 
+    void registersTogether()
+    {
+        using namespace probe;
+        for (const bool mixedUp : {false, true}) {
+            FakeGdbServer server;
+            server.describes = true;
+            server.mixedUp = mixedUp;
+            server.pc = 0x1234;
+            const uint16_t port = server.start();
+            {
+                GdbRemote remote("localhost", port);
+                remote.halt();
+                const std::vector<uint8_t> numbers{0, 12, 13, 14, 15, 16, 20, 64, 65};
+                const std::vector<uint32_t> right{0x10101010, 0x1C1C1C1C, 0x1D1D1D1D, 0x1E1E1E1E, 0x1234, 0x20202020, 0x23, 0x24242424, 0x24242424};
+                QCOMPARE(remote.readRegisters(numbers), right);
+                const int before = server.single;
+                server.pc = 0x1236;
+                auto next = right;
+                next[4] = 0x1236;
+                QCOMPARE(remote.readRegisters(numbers), next);
+                QCOMPARE(server.single - before, mixedUp ? 3 : 0); // primask, and d0 for each half
+                server.pc = 0x1238; // nothing is kept for later
+                QCOMPARE(remote.readRegister(15), 0x1238u);
+            }
+            server.stop();
+        }
+    }
+
     void serverWithoutReset()
     {
         using namespace probe;

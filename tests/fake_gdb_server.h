@@ -31,6 +31,9 @@ struct FakeGdbServer {
     bool halts = true, resets = true; // the latter: a reset stops it
     bool noReset = false; // has no working command for it, as LinkServer. The chip can do it, and the server does not notice
     bool deaf = false;                // still does after it was told to let it run
+    bool describes = false; // its registers: r0 to xpsr, primask, d0. Then "g" gives all of them,
+    bool mixedUp = false;   // but with d0 before primask
+    std::atomic<int> single = 0; // how often it was asked for one
     bool imagines = false;            // says that it stopped right after it was started
     size_t packetSize = 0x400;
     unsigned mostRead = 0xFFFF; // sends no more bytes than this at a time
@@ -139,6 +142,27 @@ private:
             if (uint8_t *to = at(a, n))
                 std::copy(data.begin(), data.end(), to);
             return "OK";
+        }
+        const auto registerValue = [&](unsigned number) {
+            const std::vector<uint8_t> value(number == 19 ? 1 : number == 20 ? 8 : 4, uint8_t(0x10 + number));
+            return number == 15 ? rsp::hex({reinterpret_cast<const uint8_t *>(&pc), 4}) : rsp::hex(value);
+        };
+        if (describes && p.starts_with("qXfer:features:read:target.xml:0,")) {
+            std::string all = "l<target>";
+            for (int i = 0; i < 13; i++)
+                all += "<reg name=\"r" + std::to_string(i) + "\" bitsize=\"32\"/>";
+            return all + "<reg name='sp' bitsize='32'/><reg name='lr' bitsize='32'/><reg name='pc' bitsize='32'/><reg name='xpsr' bitsize='32'/>"
+                         "<reg name='primask' bitsize='8' regnum='19'/><reg name='d0' bitsize='64'/></target>";
+        }
+        if (describes && p == "g") {
+            std::string all;
+            for (unsigned i = 0; i < 17; i++)
+                all += registerValue(i);
+            return all + registerValue(mixedUp ? 20 : 19) + registerValue(mixedUp ? 19 : 20);
+        }
+        if (describes && std::sscanf(p.c_str(), "p%x", &a) == 1 && p[0] == 'p') {
+            single++;
+            return registerValue(a);
         }
         if (p == "pf")
             return rsp::hex({reinterpret_cast<const uint8_t *>(&pc), 4});
