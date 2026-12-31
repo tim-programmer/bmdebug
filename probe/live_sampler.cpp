@@ -84,13 +84,15 @@ void LiveSampler::programLoaded(bool others)
         m_status.othersMismatch.assign(m_status.othersMismatch.size(), false);
 }
 
-static bool differs(Memory &mem, uint32_t address, const std::vector<uint32_t> &code)
+static bool differs(Memory &mem, uint32_t address, const std::vector<uint32_t> &code, bool tell = true)
 {
     try {
         for (size_t i = 0; i < code.size(); i++) {
             const uint32_t at = address + uint32_t(4 * i), found = mem.read32(at);
             if (found == code[i])
                 continue;
+            if (!tell)
+                return true;
             char text[120];
             std::snprintf(text, sizeof text, "The target has 0x%08x at 0x%08x, where the ELF has 0x%08x", found, at, code[i]);
             log(text);
@@ -393,6 +395,9 @@ struct LiveSampler::TimeLine {
     double checkedHost = -1, checkedNow = 0; // see drifted()
     std::optional<double> broke = {}; // when the connection last failed
     bool interrupted = false; // the core was halted, so the next sample does not follow on
+    unsigned resets = 0; // as of the last comparison with the ELF, which was started by one
+    std::optional<double> compareAt = {};
+    double comparePause = 0;
 
     double host() const { return std::chrono::duration<double>(Clock::now() - start).count(); }
     // The program may switch to another clock, for instance some time after a reset. Compares
@@ -523,6 +528,7 @@ void LiveSampler::queue(std::vector<Batch> &batches, const VariableList &vars, c
 void LiveSampler::sample(Connection &connection)
 {
     TimeLine time{status().coreHz};
+    time.resets = connection.core().resets() + connection.core().restarts();
     double lastError = -10, lastRestart = 0; // connecting may have seen one
     int errors = 0;
     unsigned restarts = connection.core().restarts();
@@ -701,6 +707,24 @@ void LiveSampler::sampleUntilError(Connection &connection, TimeLine &time)
             }
             const std::lock_guard lock(m_mutex);
             m_status.coreHz = time.hz;
+        }
+
+        // Something else may have been in RAM until the reset. A program that runs from there takes a moment to copy itself.
+        if (const unsigned all = core.resets() + core.restarts(); live && std::exchange(time.resets, all) != all) {
+            time.comparePause = 0.1;
+            time.compareAt = time.host() + time.comparePause;
+        }
+        if (time.compareAt && !held && time.host() >= *time.compareAt) {
+            time.comparePause *= 2;
+            time.compareAt = time.comparePause < 2 ? std::optional(time.host() + time.comparePause) : std::nullopt;
+            if (!status().programMismatch) {
+                time.compareAt.reset();
+            } else if (!differs(mem, m_codeAddress, m_code, false)) {
+                time.compareAt.reset();
+                const std::lock_guard lock(m_mutex);
+                m_status.programMismatch = false;
+                log("Since the reset, the target runs this ELF");
+            }
         }
 
         VariableList vars;

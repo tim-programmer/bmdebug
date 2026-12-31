@@ -486,6 +486,28 @@ def test_flash():
         t.wait_until("g_counter > 1000")
 
 
+@pytest.mark.skipif(bool(WINDOW), reason="the window stays connected")
+def test_compares_again_after_a_reset():
+    start, size = 0x20020000, 0x1DF0  # the code of the program for RAM
+    with bmdebug.connect(POC) as t:
+        t.program()
+        assert t.matches
+        t.halt()
+        code = t.read(start, size)
+        t.reset()  # now the one in flash runs, and the boot ROM has cleared that RAM
+    with bmdebug.connect(POC) as t:
+        assert not t.matches
+        t.write(start, code)
+        time.sleep(0.5)
+        assert not t.matches  # as only a reset starts another program
+        t.reset()
+        time.sleep(0.2)
+        t.write(0xE000E010, bytes(4))  # SysTick off, as what it drives has variables in there
+        t.write(start, code)  # as if it had copied itself
+        time.sleep(1.5)
+        assert t.matches
+
+
 @pytest.mark.skipif(bool(WINDOW), reason="the window has its own choice of core")
 def test_second_core():
     with bmdebug.connect(CORES / "core0.elf") as t:

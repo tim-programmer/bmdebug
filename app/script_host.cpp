@@ -689,7 +689,7 @@ QJsonObject ScriptHost::state()
             fault = describeFault(*faults);
     });
     QJsonObject s{{"state", stateName(core)}, {"reason", reasonName(reason)}, {"fault", QString::fromStdString(fault)},
-                  {"restarts", qint64(m_sampler.status().restarts)}};
+                  {"restarts", qint64(m_sampler.status().restarts)}, {"matches", !m_sampler.status().programMismatch}};
     QString text = QLatin1String(stateName(core));
     if (core == RunControl::State::Halted) {
         QString where = QStringLiteral("0x%1").arg(pc, 8, 16, QLatin1Char('0'));

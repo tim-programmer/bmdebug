@@ -557,7 +557,6 @@ class Target:
 
     def __init__(self, elf, **how):
         self.name = ""
-        self.matches = False
         self.breakpoints = set()  # their addresses
         self.watchpoints = set()  # names and accesses
         self._seen = ""
@@ -568,7 +567,6 @@ class Target:
             self._helper.close()
             raise
         self.name = result["name"]
-        self.matches = result["matches"]  # whether the target runs the program of the ELF
         self.live = result["live"]        # whether memory can be read while the core runs
 
     _link = _Helper
@@ -600,7 +598,6 @@ class Target:
         """
         self._seen = ""
         result = self._ask("program", chip=chip, pack=None if pack is None else os.path.abspath(os.fspath(pack)), stop_at_main=stop_at_main)
-        self.matches = True
         return result
 
     def reset(self, halt=False):
@@ -625,6 +622,11 @@ class Target:
     def wait_halt(self, timeout=5):
         """Waits until the core halts, for instance at a breakpoint, and returns its state."""
         return State(self._ask("wait_halt", timeout=timeout))
+
+    @property
+    def matches(self):
+        """Whether the target has the program of the ELF. Compared on connecting, and if it was another one, again after a reset."""
+        return self._ask("state")["matches"]
 
     def state(self):
         return State(self._ask("state"))
