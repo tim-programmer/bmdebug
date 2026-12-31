@@ -43,6 +43,8 @@ add_library(core STATIC app/expression.cpp app/packs.cpp app/zip_file.cpp app/sc
 target_link_libraries(core PUBLIC probe Qt6::Core PRIVATE ZLIB::ZLIB)
 add_executable(bmdebug-cli tools/bmdebug_cli.cpp)
 target_link_libraries(bmdebug-cli PRIVATE core)
+# For chips that no CMSIS pack covers.
+qt_add_resources(core packs PREFIX /bmdebug BASE app FILES app/packs/rp2350/bmdebug.RP2350.pdsc app/packs/rp2350/routines.FLM)
 add_library(gui STATIC app/recording.cpp app/event_panel.cpp app/plot_widget.cpp app/variable_model.cpp app/variable_panel.cpp app/task_panel.cpp app/measure.cpp app/path_map.cpp app/path_dialog.cpp app/registers.cpp app/register_panel.cpp app/terminal_panel.cpp app/profile_panel.cpp app/probe_box.cpp app/memory_panel.cpp app/disassembly_panel.cpp app/cpu_panel.cpp app/programs.cpp app/snapshots.cpp app/projects.cpp app/main_area.cpp app/code_lists.cpp app/script_server.cpp app/window_scripts.cpp app/chip_dialog.cpp app/log_panel.cpp app/traffic_panel.cpp app/icons.cpp app/new_project_dialog.cpp app/expression_list.cpp app/xy_widget.cpp app/breakpoint_panel.cpp app/spectrum.cpp app/csv.cpp
             app/spectrum_widget.cpp app/main_window.cpp app/mi.cpp app/gdb_session.cpp app/source_view.cpp
             app/debugger.cpp)

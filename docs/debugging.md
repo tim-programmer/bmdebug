@@ -153,9 +153,16 @@ work below 0x20000000, so not in a program that runs from RAM. Raspberry Pi's pa
 to program its flash. A reset of its core 0 alone would leave core 1 running, and a program of the Pico SDK would then wait for core 1
 forever, so the app resets both.
 
-An RP2350 was checked in the same way, on its Arm cores, with a program in RAM (`make -C poc/rp2040 CHIP=rp2350`). There is no CMSIS pack for it yet, so
-the app cannot program its flash. It is also reset with both cores. A program that a debugger starts in RAM, without the boot ROM, has
-to set up coprocessor 7 before it can start core 1: see `start()` in `poc/rp2040/main.c`. Not tried: its RISC-V cores, which are not supported.
+An RP2350 was checked in the same way, on its Arm cores, with a program in RAM (`make -C poc/rp2040 CHIP=rp2350`) and in flash. There is no
+CMSIS pack for it yet, so the app has its own routines for its flash, which call the chip's boot ROM: choose the chip *RP2350*. They are in
+`app/packs/rp2350`. They write from the start of the flash, so not into the second slot of a chip with a partition table, and do not sign or encrypt.
+
+- **Every reset is one of the whole chip**, through the port meant for rescue. A reset of core 0 alone leaves core 1, DMA, USB and the watchdog
+  running, and then a program can stop as it starts, or the chip's bus gets stuck. If the app finds the bus stuck as it connects,
+  it resets the chip in the same way, and the log says so.
+- A program that a debugger starts in RAM, without the boot ROM, has to set up coprocessor 7 before it can start core 1: see `start()` in
+  `poc/rp2040/main.c`.
+- Its RISC-V cores are not supported.
 
 Not tried either: other chips, such as the nRF5340 or STM32H7.
 

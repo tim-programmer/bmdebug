@@ -30,6 +30,9 @@ public:
     void clearErrors() override;
     // To be called before a core is reset, for chips where that leaves the others running.
     void stopOthers();
+    // Resets all of the chip where that takes more than resetting the core, and returns true then. The core still has to be reset
+    // afterwards, and has forgotten its breakpoints.
+    bool restartChip();
     // NXP's boot ROM closes the core to debuggers while it finds no valid program, for instance
     // after programming was interrupted. This asks it for a debug session, which resets the
     // chip. Returns false, having done nothing, if that is not the situation.

@@ -129,6 +129,7 @@ public:
             refuse(before, blob, now);
     }
 
+    void map() { call("read", *m_a.map, {0, 0, 0}, 2000); }
     void init(uint32_t why) { call("prepare", m_a.init, {m_a.start, 0, why}, 2000); }
     void uninit(uint32_t why)
     {
@@ -344,6 +345,8 @@ FlashAlgorithm readFlashAlgorithm(std::span<const uint8_t> flm)
     a.uninit = functions.contains("UnInit") ? need("UnInit") : ~0u;
     a.eraseSector = need("EraseSector");
     a.programPage = need("ProgramPage");
+    if (functions.contains("MapFlash"))
+        a.map = need("MapFlash");
 
     const auto d = elf.get<Device>(descriptor);
     a.name.assign(d.name, strnlen(d.name, sizeof d.name));
@@ -520,6 +523,14 @@ ProgramResult programTarget(Memory &memory, RunControl &core, std::span<const Fl
         core.recover();
     }
 
+    // After a reset the flash can be out of reach, or mapped as the old program wanted it.
+    bool mapped = false;
+    for (const Region &r : regions)
+        if (r.algorithm->map && !r.sectors.empty() && !plain) {
+            Routines(memory, core, *r.algorithm).map();
+            mapped = true;
+        }
+
     size_t total = 0;
     for (const Region &r : regions)
         for (const auto &[address, s] : r.sectors)
@@ -605,14 +616,7 @@ ProgramResult programTarget(Memory &memory, RunControl &core, std::span<const Fl
             }
         flash.uninit(2);
     }
-    core.setEntry(image.entry);
-    if (result.written > 0) // leave nothing behind of the routines
-        resetIfPossible();
-    for (const Segment *s : ram)
-        memory.writeBytes(s->address, s->data);
-
-    begin(progress, Step::Verify, result.bytes);
-    for (const Segment &s : image.segments)
+    const auto verify = [&](const Segment &s) {
         for (size_t at = 0; at < s.data.size(); at += 8192) {
             const size_t n = std::min<size_t>(8192, s.data.size() - at);
             const auto read = memory.readBytes(s.address + uint32_t(at), uint32_t(n));
@@ -622,6 +626,25 @@ ProgramResult programTarget(Memory &memory, RunControl &core, std::span<const Fl
                                          " does not hold what was written to it");
             progress.done += uint32_t(n);
         }
+    };
+    const auto isInRam = [&](const Segment &s) { return std::find(ram.begin(), ram.end(), &s) != ram.end(); };
+    if (mapped) { // it is out of reach again after the reset
+        begin(progress, Step::Verify, result.bytes);
+        for (const Segment &s : image.segments)
+            if (!isInRam(s))
+                verify(s);
+    }
+    core.setEntry(image.entry);
+    if (result.written > 0 || mapped) // leave nothing behind of the routines
+        resetIfPossible();
+    for (const Segment *s : ram)
+        memory.writeBytes(s->address, s->data);
+
+    if (!mapped)
+        begin(progress, Step::Verify, result.bytes);
+    for (const Segment &s : image.segments)
+        if (!mapped || isInRam(s))
+            verify(s);
 
     if (after != AfterProgram::Halt)
         core.catchFaults(false);

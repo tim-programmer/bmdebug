@@ -429,6 +429,10 @@ int main(int argc, char **argv)
         CHECK(w.openProject(there));
         CHECK(w.history().variables().size() == 2 && w.watch()->model()->rowCount() == 2 && box->isVisible());
         CHECK(QTest::qWaitFor([&] { return registers(w) == "PORTA"; }, 5000));
+        auto own = QJsonDocument::fromJson(read(there)).object(); // with a chip that the program has its own pack for
+        own["chip"] = QJsonObject{{"name", "RP2350"}, {"vendor", "Raspberry Pi"}, {"pack", ":/bmdebug/packs/rp2350"}};
+        write(there, QJsonDocument(own).toJson());
+        CHECK(w.openProject(there));
         const auto before = QJsonDocument::fromJson(read(there)).object();
         CHECK(w.saveProject(there));
         auto after = QJsonDocument::fromJson(read(there)).object();

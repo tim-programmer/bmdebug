@@ -168,7 +168,7 @@ QStringList findPacks(const QStringList &extra)
                     if (v.isFile() ? v.suffix() == QLatin1String("pack") : !QDir(v.filePath()).entryList({QStringLiteral("*.pdsc")}).isEmpty())
                         add(vendor + QLatin1Char('/') + name, v.isFile() ? v.completeBaseName() : v.fileName(), v.filePath());
             }
-    QStringList packs;
+    QStringList packs = {QStringLiteral(":/bmdebug/packs/rp2350")}; // our own, in the program itself
     for (const auto &p : newest)
         packs << p.second;
     for (const QString &p : extra)

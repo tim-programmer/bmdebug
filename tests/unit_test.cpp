@@ -2477,6 +2477,19 @@ private slots:
         QVERIFY_THROWS_EXCEPTION(std::runtime_error, chipsIn("/nowhere.pack"));
         const probe::Bytes junk(100, 1);
         QVERIFY_THROWS_EXCEPTION(std::runtime_error, probe::readFlashAlgorithm(junk));
+        QVERIFY(!a.map);
+        // Our own, for a chip without a pack.
+        const auto own = chipsIn(findPacks().at(0));
+        QCOMPARE(own.size(), 1u);
+        QCOMPARE(own[0].name, "RP2350");
+        const auto rp = flashAlgorithms(own[0]);
+        QCOMPARE(rp.size(), 1u);
+        QCOMPARE(rp[0].start, 0x10000000u);
+        QCOMPARE(rp[0].size, 0x1000000u);
+        QCOMPARE(rp[0].ramStart, 0x20000000u);
+        QCOMPARE(rp[0].ramSize, 0x10000u); // never more than that
+        QVERIFY(rp[0].map && *rp[0].map < rp[0].code.size());
+        QVERIFY(rp[0].sectors.size() == 1 && rp[0].sectors[0].size == 0x1000);
     }
 
     void findsDefinitions_data()

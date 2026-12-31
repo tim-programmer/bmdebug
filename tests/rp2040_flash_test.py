@@ -1,5 +1,6 @@
-"""Programs the flash of an RP2040, and stops in there on both cores. Whatever the flash held before is lost.
-Usage: rp2040_flash_test.py FLASH_ELF PACK [PROBE_SERIAL], with poc/rp2040/flash and Raspberry Pi's RP2xxx_DFP pack."""
+"""Programs the flash of an RP2040 or RP2350, and stops in there on both cores. Whatever the flash held before is lost.
+Usage: rp2040_flash_test.py FLASH_ELF PACK [PROBE_SERIAL], with poc/rp2040/flash and Raspberry Pi's RP2xxx_DFP pack,
+or "rp2350" as the PACK, for which bmdebug has its own routines."""
 import pathlib
 import sys
 import tempfile
@@ -9,11 +10,14 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "python"
 import bmdebug
 
 elf, pack = sys.argv[1:3]
+chip = "RP2040"
+if pack == "rp2350":
+    chip, pack = "RP2350", None
 serial = sys.argv[3] if len(sys.argv) > 3 else None
 
 
 def program(t, **how):
-    result = t.program("RP2040", pack=pack, **how)
+    result = t.program(chip, pack=pack, **how)
     print(result)
     return result
 

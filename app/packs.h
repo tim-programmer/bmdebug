@@ -13,7 +13,7 @@ struct Chip {
     bool operator==(const Chip &) const = default;
 };
 
-// The packs of pyOCD and of Arm's tools, and `extra` files. Of several versions of a pack, only
+// Our own, the packs of pyOCD and of Arm's tools, and `extra` files. Of several versions of a pack, only
 // the newest.
 QStringList findPacks(const QStringList &extra = {});
 std::vector<Chip> chipsIn(const QString &pack); // throws

@@ -41,12 +41,12 @@ QString key(const char *name) { return QLatin1String(name); }
 // Relative to the project if they are close, so that the folder can be moved or shared.
 QString toFile(const QDir &folder, const QString &path)
 {
-    if (path.isEmpty() || !QDir::isAbsolutePath(path))
+    if (path.isEmpty() || !QDir::isAbsolutePath(path) || path.startsWith(QStringLiteral(":/"))) // that is inside of our program
         return path;
     const QString relative = folder.relativeFilePath(path);
     return relative.startsWith(QStringLiteral("../../../../")) ? path : relative;
 }
-QString fromFile(const QDir &folder, const QString &path) { return path.isEmpty() ? path : QDir::cleanPath(folder.absoluteFilePath(path)); }
+QString fromFile(const QDir &folder, const QString &path) { return path.isEmpty() || path.startsWith(QStringLiteral(":/")) ? path : QDir::cleanPath(folder.absoluteFilePath(path)); }
 
 // What is remembered for each ELF is in maps.
 QVariant ofElf(const char *name, const QString &elf) { return QSettings().value(key(name)).toMap().value(elf); }

@@ -278,6 +278,8 @@ void CoreDebug::reset(bool stop)
 {
     m_resets++;
     m_hold = m_guardHold = false; // until it is through
+    if (m_mem.restartChip())
+        m_prepared = false;
     prepare();
     m_atReset = false;
     guardReset(stop && m_catchingResets);

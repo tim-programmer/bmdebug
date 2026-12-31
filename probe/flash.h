@@ -8,6 +8,7 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <span>
 #include <string>
 #include <vector>
@@ -21,6 +22,7 @@ struct FlashAlgorithm {
     Bytes code;                         // to go anywhere in RAM, including its variables
     uint32_t staticBase = 0;            // these are offsets into it
     uint32_t init = 0, uninit = 0, eraseSector = 0, programPage = 0;
+    std::optional<uint32_t> map; // in our own ones: to be called before the flash is read
     uint32_t pageSize = 0, programMs = 0, eraseMs = 0;
     uint8_t empty = 0xFF; // what erased memory reads as
     struct Sectors {

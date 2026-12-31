@@ -141,7 +141,14 @@ void MemAp::reconnect()
     try {
         openPort();
     } catch (const BusStuck &e) {
-        throw BusStuck(e.what() + condition());
+        const std::string text = e.what() + condition();
+        if (!m_rp2350)
+            throw BusStuck(text);
+        logProblem("The chip's bus is stuck, so it gets a complete reset: " + text);
+        restartChip();
+        write32(0xE000ED0C, 0x05FA0004); // AIRCR: now from the start, without waiting for a debugger
+        pauseFor(std::chrono::milliseconds(50));
+        openPort();
     } catch (const CoreOff &) {
         throw;
     } catch (const std::exception &e) {
@@ -192,19 +199,48 @@ bool MemAp::callRp2040()
     return true;
 }
 
-// On an RP2040 or RP2350, a reset of core 0 does not reach core 1. A program that starts core 1 would wait forever, as that does
-// not listen until it is back in the boot ROM. Switching it off and on gets it there, as the Pico SDK does it, too.
+// On an RP2040, a reset of core 0 does not reach core 1. A program that starts core 1 would wait forever, as that does not
+// listen until it is back in the boot ROM. Switching it off and on gets it there, as the Pico SDK does it, too.
 void MemAp::stopOthers()
 {
-    constexpr uint32_t kSet = 0x2000, kClear = 0x3000;
-    if ((!m_target.value_or(0) && !m_rp2350) || m_core)
+    constexpr uint32_t kOff = 0x40010004, kSet = 0x2000, kClear = 0x3000, kCore1 = 1u << 16; // PSM: FRCE_OFF
+    if (!m_target.value_or(0) || m_core)
         return;
-    const uint32_t off = m_rp2350 ? 0x40018004 : 0x40010004, core1 = 1u << (m_rp2350 ? 24 : 16); // PSM: FRCE_OFF
-    write32(off + kSet, core1);
-    for (int i = 0; !(read32(off) & core1); i++)
+    write32(kOff + kSet, kCore1);
+    for (int i = 0; !(read32(kOff) & kCore1); i++)
         if (i == 100)
             throw std::runtime_error("core 1 could not be reset");
-    write32(off + kClear, core1);
+    write32(kOff + kClear, kCore1);
+}
+
+// On an RP2350 it is not only core 1 that goes on after a reset of core 0, but also DMA, USB and the watchdog. Then the program
+// can fail as it starts, or the chip's bus gets stuck. The port meant for rescue resets all of it.
+bool MemAp::restartChip()
+{
+    constexpr uint32_t kRescuePort = 0x80000, kRestart = 1u << 31, kChipReset = 0x4010002C, kPassword = 0x5AFEu << 16, kRescued = 1u << 4;
+    if (!m_rp2350)
+        return false;
+    for (const uint32_t what : {0x1Fu, 0x1Eu}) // give up on whatever is under way, then clear the errors
+        try {
+            writeReg(DP_ABORT, what);
+        } catch (const std::exception &) {
+        }
+    writeReg(DP_SELECT, kRescuePort);
+    writeReg(AP_CSW, kRestart); // register 0, here the control
+    pauseFor(std::chrono::milliseconds(2));
+    writeReg(AP_CSW, 0);
+    const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+    for (;;)
+        try {
+            pauseFor(std::chrono::milliseconds(5));
+            openPort();
+            break;
+        } catch (const std::exception &) {
+            if (std::chrono::steady_clock::now() > end)
+                throw;
+        }
+    write32(kChipReset, kPassword | kRescued); // or the boot ROM would wait there instead of starting the program
+    return true;
 }
 
 // The chip may sleep until it is woken.

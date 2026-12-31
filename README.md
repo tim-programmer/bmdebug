@@ -108,7 +108,7 @@ variable for **Use in an expression**. It can take any variables that can be plo
 **Program** (Ctrl+P) writes the open ELF to the target and starts it. If the program is made for
 flash, the first time asks which chip is on the board. The way to write its flash comes from the
 chip maker's CMSIS pack: either one that pyOCD installed (`pyocd pack install mcxn947`) or a
-`.pack` file you open. The app downloads nothing.
+`.pack` file you open. The app downloads nothing. For the RP2350, which has no pack, the app brings its own.
 
 - Only sectors that differ are erased and written, and the rest of those sectors is kept. Then
   everything is read back and compared. On the MCXN947, 267 KB took 5.6 s, and 1.4 s when it was
@@ -125,7 +125,8 @@ chip maker's CMSIS pack: either one that pyOCD installed (`pyocd pack install mc
 - Through a GDB server it works too, and needs no pack: the server writes the flash, as with GDB's `load`. It has to be started
   for the right chip. See `docs/debugging.md`. No other GDB may be connected through Serve GDB.
 - Protection settings, option bytes and the like are not touched.
-- Tested only on the FRDM-MCXN947 with its onboard probe, in internal flash.
+- Tested on the FRDM-MCXN947 with its onboard probe, in internal flash, and on a Pico and a Pico 2 through a Pico running `debugprobe`.
+  On the Pico 2, 800 KB took 27 s, and 9 s when it was there already.
 
 Otherwise, the window and the sampler do not reset, halt or load anything unless you ask. (Most
 GDB servers halt the core for a moment when something connects.) They write only to switch on the core's cycle counter, which gives the sample times, and to

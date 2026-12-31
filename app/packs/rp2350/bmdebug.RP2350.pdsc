@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Part of bmdebug, for a chip that no CMSIS pack covers yet -->
+<package schemaVersion="1.7.7">
+  <vendor>bmdebug</vendor>
+  <name>RP2350</name>
+  <devices>
+    <family Dfamily="RP2350" Dvendor="Raspberry Pi:0">
+      <device Dname="RP2350">
+        <memory name="SRAM" access="rwx" start="0x20000000" size="0x80000"/>
+        <algorithm name="routines.FLM" start="0x10000000" size="0x01000000" default="1"/>
+      </device>
+    </family>
+  </devices>
+</package>
