@@ -151,7 +151,13 @@ Checked on both cores of the FRDM-MCXN947, with `poc/cores`. On an RP2040, which
 for each core on the same wires, checked with `poc/rp2040` through a Pico running `debugprobe`, not through a J-Link. Its breakpoints only
 work below 0x20000000, so not in a program that runs from RAM. Raspberry Pi's pack, `RP2xxx_DFP`, has what it takes
 to program its flash. A reset of its core 0 alone would leave core 1 running, and a program of the Pico SDK would then wait for core 1
-forever, so the app resets both. Not tried: other chips, such as the RP2350, nRF5340 or STM32H7.
+forever, so the app resets both.
+
+An RP2350 was checked in the same way, on its Arm cores, with a program in RAM (`make -C poc/rp2040 CHIP=rp2350`). There is no CMSIS pack for it yet, so
+the app cannot program its flash. It is also reset with both cores. A program that a debugger starts in RAM, without the boot ROM, has
+to set up coprocessor 7 before it can start core 1: see `start()` in `poc/rp2040/main.c`. Not tried: its RISC-V cores, which are not supported.
+
+Not tried either: other chips, such as the nRF5340 or STM32H7.
 
 ## Several programs in one target
 

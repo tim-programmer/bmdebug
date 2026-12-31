@@ -1,4 +1,4 @@
-/* A program for both cores of an RP2040, as one ELF, the way the Pico SDK makes them.
+/* A program for both cores of an RP2040 or an RP2350, as one ELF, the way the Pico SDK makes them.
  *
  * Runs from SRAM, so loading it never touches flash. No SDK. The clock is the board's 12 MHz crystal. */
 #include <stdint.h>
@@ -10,20 +10,30 @@
 #define SCB_VTOR     REG(0xE000ED08u)
 #define NVIC_ICER    REG(0xE000E180u)
 #define NVIC_ICPR    REG(0xE000E280u)
-#define XOSC_CTRL    REG(0x40024000u)
-#define XOSC_STATUS  REG(0x40024004u)
-#define CLK_REF_CTRL REG(0x40008030u)
-#define CLK_REF_SEL  REG(0x40008038u)
-#define CLK_SYS_CTRL REG(0x4000803Cu)
-#define CLK_SYS_SEL  REG(0x40008044u)
+#ifdef RP2350
+#define XOSC         0x40048000u
+#define CLOCKS       0x40010000u
+#define PSM          0x40018000u
+#define PSM_PROC1    (1u << 24)
+#else
+#define XOSC         0x40024000u
+#define CLOCKS       0x40008000u
+#define PSM          0x40010000u
+#define PSM_PROC1    (1u << 16)
+#endif
+#define XOSC_CTRL    REG(XOSC)
+#define XOSC_STATUS  REG(XOSC + 4u)
+#define CLK_REF_CTRL REG(CLOCKS + 0x30u)
+#define CLK_REF_SEL  REG(CLOCKS + 0x38u)
+#define CLK_SYS_CTRL REG(CLOCKS + 0x3Cu)
+#define CLK_SYS_SEL  REG(CLOCKS + 0x44u)
 #define SIO_CPUID    REG(0xD0000000u)
 #define FIFO_ST      REG(0xD0000050u)
 #define FIFO_WR      REG(0xD0000054u)
 #define FIFO_RD      REG(0xD0000058u)
-#define PSM_FRCE_OFF_SET REG(0x40010004u + 0x2000u)
-#define PSM_FRCE_OFF_CLR REG(0x40010004u + 0x3000u)
-#define PSM_FRCE_OFF REG(0x40010004u)
-#define PSM_PROC1    (1u << 16)
+#define PSM_FRCE_OFF_SET REG(PSM + 0x2004u)
+#define PSM_FRCE_OFF_CLR REG(PSM + 0x3004u)
+#define PSM_FRCE_OFF REG(PSM + 4u)
 
 #define CORE_HZ 12000000u
 
@@ -109,8 +119,23 @@ __attribute__((noreturn, used)) static void start(void)
     for (uint32_t *p = &__bss_start__; p < &__bss_end__; p++) *p = 0;
     NVIC_ICER = 0xFFFFFFFFu; /* drop anything the previous program left on */
     NVIC_ICPR = 0xFFFFFFFFu;
+#ifdef RP2350
+    REG(0xE000E184u) = 0xFFFFFFFFu;
+    REG(0xE000E284u) = 0xFFFFFFFFu;
+#endif
     SCB_VTOR = (uint32_t)g_vectors;
     __asm volatile("dsb\n isb");
+#ifdef RP2350
+    /* Core 1 only listens once both of these are set. The boot ROM does that, but does not run if a debugger starts this. */
+    REG(0xE000ED88u) |= 3u << 14; /* access to coprocessor 7 */
+    __asm volatile("dsb\n isb\n"
+                   "mrc p7, #1, APSR_nzcv, c0, c0, #0\n"
+                   "bmi 1f\n"
+                   "mcrr p7, #8, %0, %0, c0\n"
+                   "mcrr p7, #8, %0, %0, c1\n"
+                   "sev\n"
+                   "1:" : : "r"(0x5A17u) : "cc");
+#endif
     clock_12mhz();
     start_tick(1000);
     stop_core1();
@@ -133,6 +158,9 @@ __attribute__((naked, noreturn)) void Reset_Handler(void)
         "cpsid i\n"
         "movs r0, #0\n"
         "msr control, r0\n"
+#ifdef RP2350
+        "msr msplim, r0\n" /* the boot ROM leaves one behind */
+#endif
         "isb\n"
         "ldr r0, =__stack_top__\n"
         "msr msp, r0\n"

@@ -1,5 +1,5 @@
-// Both cores of an RP2040, which share the wires to the probe. Loads poc/rp2040 into its RAM; flash is not touched.
-// Usage: rp2040_test RP2040_ELF [PROBE_SERIAL [jlink]]
+// Both cores of an RP2040, which share the wires to the probe, or of an RP2350. Loads poc/rp2040 into its RAM; flash is not touched.
+// Usage: rp2040_test RP2040_OR_RP2350_ELF [PROBE_SERIAL [jlink]]
 #include "probe/connection.h"
 #include "probe/elf_symbols.h"
 #include "probe/flash.h"
@@ -52,6 +52,7 @@ int main(int argc, char **argv)
         const auto variables = readVariables(argv[1]);
         const uint32_t ticks = variables.at("g_ticks").address, beats = variables.at("g_beats").address, hold = variables.at("g_hold").address;
         uint32_t square = 0;
+        bool m33 = false; // an RP2350
         for (const auto &f : readFunctions(argv[1]))
             if (f.name == "square")
                 square = f.address & ~1u;
@@ -59,6 +60,7 @@ int main(int argc, char **argv)
             const auto c = connect(first);
             std::printf("      %s, %s\n", c->name().c_str(), c->details().c_str());
             CHECK(c->core().number() == 0);
+            m33 = (c->memory().read32(0xE000ED00) >> 4 & 0xFFF) == 0xD21;
             ProgramProgress progress;
             programTarget(c->memory(), c->core(), {}, readImage(argv[1]), AfterProgram::Run, progress);
             pause(100);
@@ -69,7 +71,7 @@ int main(int argc, char **argv)
             const auto c = connect(second);
             Memory &m = c->memory();
             RunControl &core = c->core();
-            CHECK(core.number() == 1 && core.state() == State::Running && !core.hasFpu());
+            CHECK(core.number() == 1 && core.state() == State::Running && core.hasFpu() == m33);
             core.halt();
             CHECK(core.state() == State::Halted && core.reason() == Reason::Request);
             CHECK(!counts(m, beats) && counts(m, ticks)); // core 0 goes on
@@ -85,7 +87,14 @@ int main(int argc, char **argv)
             } catch (const std::exception &e) {
                 refused = e.what();
             }
-            CHECK(refused.find("only has breakpoints below 0x20000000") != std::string::npos);
+            if (m33) {
+                CHECK(refused.empty() && (pause(50), core.state() == State::Halted) && core.readRegister(15) == square && core.reason() == Reason::Breakpoint);
+                core.clearBreakpoint(square);
+                core.resume();
+                CHECK(counts(m, beats));
+            } else {
+                CHECK(refused.find("only has breakpoints below 0x20000000") != std::string::npos);
+            }
             std::string gone; // when core 1 is switched off its debug port is, too, and maybe before the write is answered
             try {
                 m.write32(hold, 300);
@@ -94,7 +103,7 @@ int main(int argc, char **argv)
             } catch (const std::exception &e) {
                 gone = e.what();
             }
-            CHECK(gone.find("no answer from the target") != std::string::npos);
+            CHECK(m33 ? gone.empty() : gone.find("no answer from the target") != std::string::npos); // the other one's port stays
             pause(400);
             CHECK(core.recover());
             CHECK(core.state() == State::Running && counts(m, beats));
@@ -155,7 +164,7 @@ int main(int argc, char **argv)
         {
             const auto c = connect(second); // a reset of the chip puts it back into the boot ROM
             c->core().reset(true);
-            CHECK(c->core().state() == State::Halted && c->core().readRegister(15) < 0x4000);
+            CHECK(c->core().state() == State::Halted && c->core().readRegister(15) < 0x8000);
             c->core().detach();
         }
     } catch (const std::exception &e) {

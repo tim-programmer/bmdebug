@@ -73,6 +73,7 @@ private:
     bool callRp2040();
     bool findShared();
     std::optional<uint32_t> m_target; // for wake()
+    bool m_rp2350 = false;
     void openPort();
     Port findPort();
     bool hasCore(Port &port);
