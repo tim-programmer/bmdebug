@@ -525,12 +525,15 @@ private:
     bool m_scriptText = false; // and reads the RTT output
     bool m_scriptEvents = false; // and wants events
     std::vector<probe::Variable> m_scriptVariables; // that it records
+    std::vector<probe::Variable> m_scriptTraced;    // writes to these as well
     std::optional<probe::AfterProgram> m_programAfter;    // what it wants instead of the user's choice
     std::optional<probe::ProgramResult> m_programResult; // of the last time, if that went well
     void setUpScripts();
     void endScripts();
     void giveSamples(const probe::LiveSampler::Batch &batch);
     void giveEvents(const std::vector<probe::TargetEvent> &events);
+    void giveWrites(const std::vector<probe::LiveSampler::SwoData::Write> &writes);
+    std::vector<probe::SwoConfig::Traced> tracedWith(const std::vector<probe::Variable> &others) const; // and what is plotted
     void collectSamples();
     void letGoOfGdb();
     void saveSettings();

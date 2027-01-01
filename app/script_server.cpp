@@ -121,6 +121,11 @@ struct ScriptServer::Session : ScriptWindow {
     LiveSampler &sampler() override { return window.sampler(); }
     std::vector<LiveSampler::Batch> samples() override { return window.samples(); }
     std::vector<TargetEvent> events() override { return window.events(); }
+    std::vector<LiveSampler::SwoData::Write> written() override { return window.written(); }
+    void traceWrites(const std::vector<Variable> &variables) override
+    {
+        inWindow([this, variables] { window.traceWrites(variables); });
+    }
     Opened open(const QString &elf) override
     {
         return inWindow([this, elf] { return window.open(elf); });

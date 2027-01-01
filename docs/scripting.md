@@ -90,6 +90,7 @@ A program made for RAM is gone after a reset: use `board.program()` instead of `
 | Plot | `plot(names...)`, `unplot(names...)`, only with `window()` |
 | Record | `record(names, seconds)`, or `with t.recording(names) as r:` to do other things meanwhile |
 | Recording | `r["name"]`, `r.time`, `len(r)`, `r.rate`, `r.lost`, `r.restarts`, `r.save_csv(path)` |
+| Writes | `record_writes(names, seconds)`, or `with t.recording_writes(names) as w:`, through SWO: `w["name"]`, `w.time["name"]`, `len(w)`, `w.lost`, `w.partial`, `w.restarts` |
 | Time | `profile(seconds)` for the functions, `load(seconds)` for tasks (FreeRTOS, ThreadX, RTX5, Zephyr) and interrupts, `tasks()`; `with t.profiling() as p:` and `with t.measuring_load() as l:` to do other things meanwhile |
 | Events | `trace(seconds)`, or `with t.tracing() as e:`, from a program with SEGGER SystemView: `e.interrupts`, `e.tasks`, `e.timers`, `e.marks`, `e.runs`, `e.stretches`, `e.notes`, `e.lost` |
 | Wait | `wait_until("g_state == 3", timeout)` |
@@ -108,6 +109,13 @@ A program made for RAM is gone after a reset: use `board.program()` instead of `
   `e.lost` is 0. `e.runs` lists who had the core from when to when, and `e.stretches` what the program marked itself. To see values along
   with that, record them at the same time: `with t.recording("speed") as r, t.tracing() as e: ...`. `e.start - r.start` is how much later
   the times of the trace begin. It works on a Cortex-M0+ too, if the firmware makes its own time stamps; `e.own_clock` is true then.
+- **Every write** to up to four variables comes from the chip itself through SWO, without a change to the firmware. So a test can tell that a
+  state machine took the right way, even through states that lasted a microsecond: `w = t.record_writes("g_state", 1)`, then `list(w["g_state"])` and
+  `w.time["g_state"]`. Nothing was missed as long as `w.lost` is 0. To see all from a reset on, start the recording while the core is halted:
+  `t.reset(halt=True)`, and then `with t.recording_writes("g_state") as w: t.resume(); time.sleep(1)`. It goes on for about 50 ms after the block.
+  Times between two writes are right to 0.3 µs, but to 0.1 ms only in the first 0.1 s after a halt.
+  SWO has to be wired to the probe, and has its limits: see `docs/debugging.md`. `record_writes` takes `baud=`, `registers=` and `trace_mhz=` for it,
+  while a window uses those from its Target menu, and need not have SWO on.
 - **Cores:** `core=1` is the second core of a chip, with the ELF that runs there. Until another core has started it, its state is "held in
   reset", and nothing can be read. `program()` needs core 0. A window uses the core that is chosen there.
 - **Chips:** `chip` is not needed for a program in RAM, for most GDB servers, or if the window has programmed that ELF before.
@@ -123,7 +131,7 @@ A program made for RAM is gone after a reset: use `board.program()` instead of `
   is taken, and then goes on.
 - **A struct is read while the program runs**, so its members can be from different moments. Halt first if that matters.
 - **Short events can be missed:** `wait_until` looks about every millisecond or two, not at every change. A recording is quicker, and a
-  watchpoint misses nothing.
+  watchpoint or `record_writes` misses nothing.
 - **Lost samples are counted**, in `r.lost`. A recording holds 30 million numbers at most.
 - **One at a time:** a probe can only be used by one program, so press Disconnect in the window before `connect()`, or use `window()`.
 

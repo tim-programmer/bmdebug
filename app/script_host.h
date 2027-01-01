@@ -42,6 +42,9 @@ public:
     // SystemView's events are collected for events() while this is on. Returns what the window knew so far.
     virtual EventLog takeEvents(bool on) = 0;
     virtual std::vector<probe::TargetEvent> events() = 0;
+    // Has the chip send each write to these as well, until it gets an empty list, and collects them for written().
+    virtual void traceWrites(const std::vector<probe::Variable> &variables) = 0;
+    virtual std::vector<probe::LiveSampler::SwoData::Write> written() = 0;
     virtual void takeText(bool on) = 0; // RTT output is read by the script, and not by the window
     virtual void showText(int channel, const probe::Bytes &text) = 0;
     virtual void plot(const QString &name, bool on) = 0;
@@ -79,6 +82,15 @@ private:
         unsigned restarts = 0; // as it was at the start
     };
 
+    struct Writes {
+        std::vector<probe::Variable> variables;
+        std::vector<std::vector<double>> times, values; // for each
+        uint64_t partial = 0; // writes to only a part of one
+        uint64_t left = 0;    // there was no room for
+        uint64_t missing = 0; // as it was at the start
+        unsigned restarts = 0; // the same
+    };
+
     QJsonValue carryOut(const QString &what, const QJsonObject &r);
     QJsonValue connect(const QJsonObject &r);
     QJsonValue program(const QJsonObject &r);
@@ -94,6 +106,10 @@ private:
     void takeEvents(); // for the trace
     void endTrace();
     QJsonValue stopTrace();
+    void startWrites(const QJsonObject &r);
+    void takeWrites();
+    void endWrites();
+    QJsonValue stopWrites();
     QJsonObject profileOf(const Recording &rec) const;
     QJsonObject loadOf(const Recording &rec);
     std::unique_ptr<probe::Rtos> readTasks(bool stacks); // `stacks`: takes the time to search those. Throws if there are none
@@ -123,6 +139,7 @@ private:
     std::unique_ptr<probe::SourceLines> m_lines;
     std::optional<Recording> m_recording;
     std::optional<Trace> m_trace; // can go on at the same time
+    std::optional<Writes> m_writes; // as well
     bool m_open = false, m_server = false, m_faults = false;
 
     bool m_text = false; // it is being collected

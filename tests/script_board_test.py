@@ -68,6 +68,45 @@ def board(window):
         yield t
 
 
+def test_every_write(t):
+    with t.recording("g_counter") as r, t.recording_writes(["g_counter", "g_sine"]) as w:
+        time.sleep(0.5)
+    counts, when = list(w["g_counter"]), list(w.time["g_counter"])
+    assert w.lost == w.partial == w.restarts == 0 and len(w) == len(counts) + len(w["g_sine"])
+    assert 4900 < len(counts) < 7000 and abs(len(w["g_sine"]) - len(counts)) < 3
+    assert counts == list(range(int(counts[0]), int(counts[0]) + len(counts)))  # none missing
+    assert max(abs(b - a - 1e-4) for a, b in zip(when, when[1:])) < 2e-6
+    assert all(-1 <= v <= 1 for v in w["g_sine"]) and max(w["g_sine"]) > 0.9
+    # The same moments as in the samples.
+    at = {n: s + w.start - r.start for n, s in zip(counts, when)}
+    late = [s - at[n] for n, s in zip(r["g_counter"], r.time) if n in at]
+    assert len(late) > 1000 and -1.5e-3 < min(late) and max(late) < 1.6e-3
+    assert repr(w).startswith("<Writes: ")
+
+
+def test_writes_from_a_halted_start(t):
+    t.halt()
+    before = t["g_counter"]
+    with t.recording_writes("g_counter") as w:
+        assert t["g_counter"] == before
+        t.resume()
+        time.sleep(0.1)
+    assert list(w["g_counter"])[:3] == [before + 1, before + 2, before + 3] and w.lost == 0
+
+
+def test_writes_that_cannot_be_recorded(t):
+    for names, why in (([], "say which"), ("g_counter + 1", "Expressions do not"), ("nothing", "no variable"), ("g_motor", "only to a number"),
+                       (["g_counter"] * 2, "twice"), (["g_counter", "g_sine", "g_tick_hz", "g_cycles_per_tick", "g_sine_ticks"], "4 variables")):
+        with pytest.raises(bmdebug.Error, match=re.escape(why)):
+            t.record_writes(names, 0.01)
+    with pytest.raises(bmdebug.Error, match="own settings" if WINDOW else "(?i)speed"):
+        t.record_writes("g_counter", 0.01, baud=7_000_000)
+    for name in ("g_cycles_per_tick", "g_sine_ticks", "g_tick_hz"):  # which the program never writes
+        t.watchpoint(name)
+        t.clear_watchpoint(name)
+    assert len(t.record_writes("g_counter", 0.05)) > 400  # and it works again
+
+
 @pytest.fixture
 def t(board):
     yield board
@@ -488,6 +527,15 @@ def test_flash():
         t.reset()
         assert t["g_counter"] < before
         t.wait_until("g_counter > 1000")
+        # All of it from the start, where it is cleared first.
+        t.reset(halt=True)
+        with t.recording_writes("g_counter") as w:
+            t.resume()
+            t.wait_until("g_counter > 500")
+        counts, when = list(w["g_counter"]), w.time["g_counter"]
+        first = counts.index(1)
+        assert counts[first:] == list(range(1, len(counts) - first + 1)) and len(counts) > 500 and not any(counts[:first]) and w.lost == 0
+        assert abs(when[first + 500] - when[first] - 0.05) < 5e-4
 
 
 @pytest.mark.skipif(bool(WINDOW), reason="the window stays connected")

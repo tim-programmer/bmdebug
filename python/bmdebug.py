@@ -532,6 +532,51 @@ class Trace:
         return f"<Trace: {self.events} events in {self.seconds:.3f} s, {self.lost} lost, idle {self.idle:.1%}>"
 
 
+class Writes:
+    """Every write to some variables, as the chip reported it through SWO. w["name"] are the values, in order, and
+    w.time["name"] when each was written, in seconds from the first write to any of them. Both are arrays of float.
+
+    lost       how often some went missing. If it is 0, nothing did
+    partial    writes to only a part of a variable, such as one byte of four, which are left out
+    restarts   resets of the target during the recording
+    start      when the first was, as in a Recording: w.start - r.start is how much later than that
+    """
+    _asks = "writes", "written"
+
+    def __init__(self, names, **how):
+        self.names = list(names)
+        self.time = {n: array.array("d") for n in self.names}
+        self.start = 0.0
+        self.lost = self.partial = self.restarts = 0
+        self._how = {key: value for key, value in how.items() if value is not None}
+        self._values = {n: array.array("d") for n in self.names}
+
+    def _start(self):
+        return {"names": self.names, **self._how}
+
+    def _fill(self, result):
+        self.start = result["start"]
+        for name, (times, values) in zip(self.names, result["columns"]):
+            self.time[name] = array.array("d", (t - self.start for t in _numbers(times)))
+            self._values[name] = _numbers(values)
+        self.lost, self.partial, self.restarts = result["lost"], result["partial"], result["restarts"]
+
+    def __getitem__(self, name):
+        return self._values[name]
+
+    def __contains__(self, name):
+        return name in self._values
+
+    def __iter__(self):
+        return iter(self.names)
+
+    def __len__(self):
+        return sum(map(len, self._values.values()))
+
+    def __repr__(self):
+        return "<Writes: " + ", ".join(f"{len(v)} to {n}" for n, v in self._values.items()) + f", lost {self.lost}>"
+
+
 class _Running:
     def __init__(self, target, recording):
         self._target = target
@@ -696,6 +741,23 @@ class Target:
         with self.recording(names) as r:
             time.sleep(seconds)
         return r
+
+    def recording_writes(self, names, *, baud=None, registers=None, trace_mhz=None):
+        """Has the chip report each write to up to four variables while the block runs: with t.recording_writes("state") as w: ...
+        w is filled at its end. That needs the chip's SWO pin wired to the probe, and variables of 1, 2 or 4 bytes.
+
+        The rest is not for window(), which has settings of its own for it:
+        baud        4,000,000 if you give none
+        registers   what to write to route the pin and its clock, if the chip is not known: "0x40000268 = 0", one to a line
+        trace_mhz   the trace clock that results from that
+        """
+        return _Running(self, Writes([names] if isinstance(names, str) else names, baud=baud, registers=registers, trace_mhz=trace_mhz))
+
+    def record_writes(self, names, seconds, **how):
+        """Every write to up to four variables for some time, however short a value lasted. See recording_writes()."""
+        with self.recording_writes(names, **how) as w:
+            time.sleep(seconds)
+        return w
 
     def profiling(self):
         """Finds out where the time goes while the block runs: with t.profiling() as p: ..."""

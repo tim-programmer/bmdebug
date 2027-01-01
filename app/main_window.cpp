@@ -3368,18 +3368,29 @@ QString MainWindow::swoNote(const probe::LiveSampler::Status &status) const
     return {};
 }
 
+std::vector<probe::SwoConfig::Traced> MainWindow::tracedWith(const std::vector<probe::Variable> &others) const
+{
+    std::vector<probe::SwoConfig::Traced> all;
+    for (const auto *list : {swoOn() ? &m_traced : nullptr, &others})
+        for (const auto &v : list ? *list : std::vector<probe::Variable>())
+            if (const probe::SwoConfig::Traced t{v.address, uint32_t(probe::typeSize(v.type))}; std::find(all.begin(), all.end(), t) == all.end())
+                all.push_back(t);
+    return all;
+}
+
 void MainWindow::updateSwo(const probe::LiveSampler::Status &status)
 {
     std::optional<probe::SwoConfig> wanted;
     const auto &program = runningProgramData();
     const bool sysview = program.rttAddress && program.find("_SYSVIEW_Globals.LastTxTimeStamp");
-    if (swoOn()) {
+    if (swoOn() || !m_scriptTraced.empty()) {
         try {
             wanted = m_swo.config();
-            wanted->profile = !m_profileDock->isHidden() && reads(TrafficPanel::Profile);
-            wanted->interrupts = !m_eventDock->isHidden() && !sysview && reads(TrafficPanel::Events);
-            for (const auto &v : m_recording ? std::vector<probe::Variable>() : m_traced)
-                wanted->traced.push_back({v.address, uint32_t(probe::typeSize(v.type))});
+            wanted->text = swoOn();
+            wanted->profile = swoOn() && !m_profileDock->isHidden() && reads(TrafficPanel::Profile);
+            wanted->interrupts = swoOn() && !m_eventDock->isHidden() && !sysview && reads(TrafficPanel::Events);
+            if (!m_recording)
+                wanted->traced = tracedWith(m_scriptTraced);
         } catch (const std::exception &e) { // only from a file that somebody else wrote
             probe::logProblem(QStringLiteral("No SWO: %1").arg(QString::fromUtf8(e.what())).toStdString());
             m_swo.on = false;
@@ -3408,6 +3419,7 @@ void MainWindow::updateSwo(const probe::LiveSampler::Status &status)
     }
     const auto got = m_sampler.pollSwo();
     addWrites(got.writes);
+    giveWrites(got.writes);
     for (const auto &t : got.texts)
         m_terminal->appendSwo(t.port, t.bytes, t.time);
     if (m_terminal->channel() >= TerminalPanel::kSwo)

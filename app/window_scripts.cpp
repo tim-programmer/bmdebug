@@ -23,6 +23,7 @@ struct MainWindow::Scripts final : ScriptWindow {
     std::vector<probe::LiveSampler::Batch> batches;
     size_t waiting = 0;
     std::vector<probe::TargetEvent> found;
+    std::vector<probe::LiveSampler::SwoData::Write> writes;
     ScriptServer server{*this}; // last, as its thread uses all this
 
     explicit Scripts(MainWindow &window) : w(window) { }
@@ -81,6 +82,8 @@ struct MainWindow::Scripts final : ScriptWindow {
     void release() override
     {
         w.m_scripted = w.m_scriptText = w.m_scriptEvents = false;
+        w.m_scriptTraced.clear();
+        w.updateSwo(w.m_sampler.status());
         sample({});
         w.m_rtt.reset();
         w.m_attachTried = false;
@@ -151,6 +154,26 @@ struct MainWindow::Scripts final : ScriptWindow {
         return log;
     }
 
+    std::vector<probe::LiveSampler::SwoData::Write> written() override // from the script's thread
+    {
+        const std::lock_guard lock(mutex);
+        return std::exchange(writes, {});
+    }
+    void add(const std::vector<probe::LiveSampler::SwoData::Write> &all)
+    {
+        const std::lock_guard lock(mutex);
+        if (writes.size() + all.size() < kMost / 4)
+            writes.insert(writes.end(), all.begin(), all.end());
+    }
+    void traceWrites(const std::vector<probe::Variable> &variables) override
+    {
+        w.updateSwo(w.m_sampler.status()); // to the very end
+        if (const size_t all = w.tracedWith(variables).size(); !variables.empty() && all > probe::SwoConfig::kMostTraced)
+            fail(tr("the chip can only record writes to %1 variables at once, and the window plots some already").arg(probe::SwoConfig::kMostTraced));
+        w.m_scriptTraced = variables;
+        w.updateSwo(w.m_sampler.status());
+    }
+
     void takeText(bool on) override { w.m_scriptText = on; }
     void showText(int channel, const probe::Bytes &text) override
     {
@@ -212,6 +235,12 @@ void MainWindow::giveSamples(const probe::LiveSampler::Batch &batch)
 {
     if (!m_scriptVariables.empty() && m_scripts)
         m_scripts->add(batch);
+}
+
+void MainWindow::giveWrites(const std::vector<probe::LiveSampler::SwoData::Write> &writes)
+{
+    if (!m_scriptTraced.empty() && m_scripts && !writes.empty())
+        m_scripts->add(writes);
 }
 
 void MainWindow::giveEvents(const std::vector<probe::TargetEvent> &events)

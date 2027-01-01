@@ -196,8 +196,9 @@ void ScriptHost::close()
 {
     m_recording.reset();
     if (!m_window) // which does it in release()
-        endTrace();
+        endTrace(), endWrites();
     m_trace.reset();
+    m_writes.reset();
     m_text = false;
     m_channels.reset();
     m_collected.clear();
@@ -436,6 +437,12 @@ QJsonValue ScriptHost::carryOut(const QString &what, const QJsonObject &r)
     }
     if (what == "traced")
         return stopTrace();
+    if (what == "writes") {
+        startWrites(r);
+        return {};
+    }
+    if (what == "written")
+        return stopWrites();
     if (what == "text")
         return takeText(r);
     if (what == "send") {
@@ -1017,6 +1024,158 @@ void ScriptHost::startTrace()
     m_trace->log.startOver();
 }
 
+void ScriptHost::startWrites(const QJsonObject &r)
+{
+    using S = LiveSampler::Status::Swo;
+    if (m_writes)
+        fail(QStringLiteral("writes are being recorded already"));
+    Writes writes;
+    SwoConfig config;
+    for (const auto &n : r["names"].toArray()) {
+        const QString name = n.toString();
+        const auto v = elf().find(name.toStdString());
+        const size_t size = v ? typeSize(v->type) : 0;
+        if (!v)
+            fail(elf().node(name.toStdString()) ? QStringLiteral("writes to \"%1\" cannot be recorded, only to a number of 1, 2 or 4 bytes").arg(name)
+                                                : QStringLiteral("there is no variable \"%1\". Expressions do not work here").arg(name));
+        if (size > 4 || v->bitSize || v->address % size)
+            fail(QStringLiteral("writes to \"%1\" cannot be recorded, only to an aligned variable of 1, 2 or 4 bytes that is not a bit-field").arg(name));
+        if (std::any_of(writes.variables.begin(), writes.variables.end(), [&](const Variable &o) { return o.address == v->address; }))
+            fail(QStringLiteral("\"%1\" is there twice").arg(name));
+        writes.variables.push_back(*v);
+        config.traced.push_back({v->address, uint32_t(size)});
+    }
+    if (writes.variables.empty())
+        fail(QStringLiteral("say which variables"));
+    if (writes.variables.size() > SwoConfig::kMostTraced)
+        fail(QStringLiteral("the chip can only do that for %1 variables at once").arg(SwoConfig::kMostTraced));
+    writes.times.resize(writes.variables.size());
+    writes.values = writes.times;
+    if (m_window) {
+        if (r.contains(QLatin1String("baud")) || r.contains(QLatin1String("registers")) || r.contains(QLatin1String("trace_mhz")))
+            fail(QStringLiteral("the window has its own settings for SWO, in its Target menu"));
+        (void)m_window->written();
+        m_window->traceWrites(writes.variables);
+    } else {
+        config.text = false;
+        config.baud = uint32_t(r["baud"].toDouble(config.baud));
+        config.writes = parseWrites(r["registers"].toString().toStdString());
+        config.traceHz = uint32_t(r["trace_mhz"].toDouble() * 1e6 + 0.5);
+        (void)m_sampler.pollSwo();
+        m_sampler.setSwo(config);
+    }
+    m_writes = std::move(writes);
+    // The block only begins once nothing can be missed any more. The chip says something now and then even if nothing is written,
+    // unless it is halted, or its clock stands still while it sleeps.
+    const auto end = Clock::now() + std::chrono::seconds(5);
+    std::optional<uint64_t> bytes;
+    std::optional<Clock::time_point> came;
+    for (;;) {
+        const auto s = m_sampler.status();
+        QString problem;
+        if (s.state != State::Running) {
+            m_writes.reset();
+            throw ScriptError("connection", QString::fromStdString(s.error));
+        }
+        if (s.swoSettled && s.swo == S::Failed)
+            problem = QStringLiteral("no SWO: %1").arg(QString::fromStdString(s.swoError));
+        else if (s.swoSettled && !s.swoWritesError.empty())
+            problem = QStringLiteral("writes cannot be recorded: %1").arg(QString::fromStdString(s.swoWritesError));
+        else if (s.swoSettled && s.swo == S::Running) {
+            if (!bytes)
+                bytes = s.swoBytes;
+            if (s.core == RunControl::State::Halted)
+                break;
+            if (!came && s.swoBytes > *bytes)
+                came = Clock::now();
+            // With next to nothing to send, it can't get steady.
+            if (came && (s.swoSteady || Clock::now() - *came > std::chrono::milliseconds(300)))
+                break;
+        }
+        if (problem.isEmpty() && Clock::now() > end) {
+            if (bytes && s.core == RunControl::State::Sleeping)
+                break;
+            problem = QStringLiteral("nothing comes through SWO. Is the pin connected to the probe?");
+        }
+        if (!problem.isEmpty()) {
+            endWrites();
+            m_writes.reset();
+            fail(problem);
+        }
+        wait(2);
+    }
+    const auto s = m_sampler.status();
+    if (s.core != RunControl::State::Halted) { // the chip began with one variable after the other
+        if (m_window)
+            m_window->traceWrites(m_writes->variables); // it passes on what has come
+        takeWrites();
+        for (auto *all : {&m_writes->times, &m_writes->values})
+            for (auto &v : *all)
+                v.clear();
+        m_writes->partial = 0;
+    }
+    m_writes->missing = s.swoOverflows + s.swoLost;
+    m_writes->restarts = s.restarts;
+}
+
+void ScriptHost::takeWrites()
+{
+    if (!m_writes)
+        return;
+    Writes &all = *m_writes;
+    for (const auto &w : m_window ? m_window->written() : m_sampler.pollSwo().writes)
+        for (size_t i = 0; i < all.variables.size(); i++) {
+            Variable v = all.variables[i];
+            if (v.address != w.address)
+                continue;
+            if (w.size < typeSize(v.type)) { // which part is not told
+                all.partial++;
+                continue;
+            }
+            if (all.times[i].size() * 2 * all.times.size() >= kMostSamples) {
+                all.left++;
+                continue;
+            }
+            v.address &= w.size - 1; // in what was written, which can be more
+            all.times[i].push_back(w.time);
+            all.values[i].push_back(decodeWord(v, w.value));
+        }
+}
+
+void ScriptHost::endWrites()
+{
+    if (!m_writes)
+        return;
+    if (m_window)
+        m_window->traceWrites({});
+    else
+        m_sampler.setSwo(std::nullopt);
+}
+
+QJsonValue ScriptHost::stopWrites()
+{
+    if (!m_writes)
+        fail(QStringLiteral("no writes are being recorded"));
+    wait(50); // what was written until now is on its way
+    const auto status = m_sampler.status();
+    endWrites();
+    takeWrites();
+    const Writes all = std::move(*m_writes);
+    m_writes.reset();
+    if (status.state != State::Running)
+        throw ScriptError("connection", QString::fromStdString(status.error));
+    double start = std::numeric_limits<double>::infinity();
+    for (const auto &t : all.times)
+        if (!t.empty())
+            start = std::min(start, t.front());
+    QJsonArray columns;
+    for (size_t i = 0; i < all.times.size(); i++)
+        columns.append(QJsonArray{packed(all.times[i]), packed(all.values[i])});
+    const uint64_t missing = status.swoOverflows + status.swoLost;
+    return QJsonObject{{"start", std::isfinite(start) ? start : 0}, {"columns", columns}, {"lost", qint64(all.left + (missing > all.missing ? missing - all.missing : 0))},
+                       {"partial", qint64(all.partial)}, {"restarts", qint64(status.restarts - all.restarts)}};
+}
+
 void ScriptHost::takeEvents()
 {
     if (m_trace)
@@ -1346,6 +1505,7 @@ void ScriptHost::idle()
         return;
     takeSamples();
     takeEvents();
+    takeWrites();
     if (m_text && Clock::now() - m_lastText > std::chrono::milliseconds(50) && m_sampler.status().state == State::Running) {
         try {
             takeRtt();
