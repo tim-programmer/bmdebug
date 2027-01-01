@@ -80,6 +80,8 @@ public:
         uint64_t swoOverflows = 0; // times that the chip had too much to say
         uint64_t swoLost = 0;      // times that bytes were missing or made no sense
         std::string swoWritesError; // why SwoConfig::traced is not sent, if so
+        bool swoSteady = false;    // its times are exact: a moment after it was set up, or the core ran on
+        bool swoSettled = true;     // setSwo() has taken effect, or failed
         double swoSamples = 0;     // of the program counter, per second, as set up
 
         uint64_t dropped = 0;         // samples thrown away because poll() was not called
@@ -198,7 +200,7 @@ private:
     std::shared_ptr<const StreamSource> m_stream;
     std::shared_ptr<const EventSource> m_events;
     std::vector<TargetEvent> m_found;
-    std::shared_ptr<const SwoConfig> m_swoWanted;
+    std::shared_ptr<const SwoConfig> m_swoWanted, m_swoSetUp; // the latter: the last one that was tried
     SwoData m_swoData;
     bool m_foundTooMany = false;
     std::deque<std::shared_ptr<Job>> m_jobs;

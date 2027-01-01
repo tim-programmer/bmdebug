@@ -2,6 +2,7 @@
 #include "probe/jlink.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <sstream>
@@ -37,8 +38,18 @@ public:
         const uint32_t actual = reply.size() < 5 ? 0 : uint32_t(reply[1] | reply[2] << 8 | reply[3] << 16) | uint32_t(reply[4]) << 24;
         if (!actual)
             throw std::runtime_error("the probe cannot receive SWO at " + std::to_string(baud) + " baud");
+        m_room = 0;
+        const uint8_t size[] = {0x00, 0xFD}; // of its buffer, if it tells
+        if (const Bytes r = m_link.command(size); r.size() >= 6 && r[1] == 4)
+            m_room = r[2] | r[3] << 8 | r[4] << 16 | size_t(r[5]) << 24;
+        // It takes in blocks of some bytes, so it stops a little earlier: the MCU-Link up to 37 bytes, of 4096.
+        m_room = m_room > 512 ? m_room - 128 : 0;
         m_link.commandOk(on);
         m_on = true;
+        m_lost = false;
+        m_read = Clock::now();
+        // Not in less time than this can it have become full.
+        m_fills = std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(0.9 * double(m_room) * 10 / actual));
         return actual;
     }
     void stop() override
@@ -52,6 +63,8 @@ public:
         Data data;
         if (!m_on)
             return data;
+        bool told = false;
+        const bool late = m_room && Clock::now() - m_read >= m_fills;
         const size_t most = std::min<size_t>(m_link.packetSize() - 4, 0xFFFF);
         const Bytes request{0x1C, uint8_t(most), uint8_t(most >> 8)};
         // As many at once as it took the last time, and never forever.
@@ -63,7 +76,7 @@ public:
                 if (r.size() < 4)
                     throw std::runtime_error("unexpected reply to CMSIS-DAP command 28");
                 const size_t n = std::min<size_t>(r[2] | r[3] << 8, r.size() - 4);
-                data.lost = data.lost || (r[1] & 0xC0); // a bad byte, or its buffer was full
+                told = told || (r[1] & 0xC0); // a bad byte, or its buffer was full
                 data.bytes.insert(data.bytes.end(), r.begin() + 4, r.begin() + 4 + std::ptrdiff_t(n));
                 used += n > 0;
                 full = n == most;
@@ -72,13 +85,28 @@ public:
             if (!full)
                 break;
         }
+        // Once its buffer is full, a probe drops the rest, and may not say so. What came first is whole.
+        // What came after that can have more holes, as it was still nearly full.
+        data.lost = std::exchange(m_lost, false);
+        if (late && data.bytes.size() >= m_room) {
+            data.bytes.resize(m_room);
+            m_lost = true;
+        } else if (told) { // nobody knows where
+            data.bytes.clear();
+            m_lost = true;
+        }
+        m_read = Clock::now();
         return data;
     }
 
 private:
     DapLink &m_link;
+    using Clock = std::chrono::steady_clock;
     bool m_on = false;
-    size_t m_wanted = 1;
+    size_t m_wanted = 1, m_room = 0; // the latter: bytes that surely fit into its buffer, or 0
+    Clock::time_point m_read; // the last time
+    Clock::duration m_fills{};
+    bool m_lost = false; // to be told with the next bytes
 };
 
 

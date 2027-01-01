@@ -239,6 +239,26 @@ int main(int argc, char **argv)
     };
     writes(1, true);
     writes(4, false);
+    if (argc < 3) { // nobody fetches it for longer than the probe has room for
+        sampler.call([&](Memory &, RunControl &) { std::this_thread::sleep_for(std::chrono::milliseconds(60)); });
+        run(3);
+        size_t count = 0, gaps = 0, wrong = 0, missing = 0;
+        uint32_t last = 0;
+        for (const auto &w : all.writes)
+            if (w.address == counter->address) {
+                if (count++ && w.value != last + 1) {
+                    gaps++;
+                    if (w.value <= last || w.value - last > 30000) // within these 3 s
+                        wrong++;
+                    else
+                        missing += w.value - last - 1;
+                }
+                last = w.value;
+            }
+        s = status();
+        std::printf("      %zu writes, %zu missing in %zu gaps, %zu wrong, %d losses\n", count, missing, gaps, wrong, int(s.swoLost));
+        CHECK(count > 5000 && gaps == 1 && missing > 300 && wrong == 0 && s.swoLost >= 1);
+    }
     // They take the watchpoints, and do not count as a reason to halt. A reset keeps them.
     sampler.call([&](Memory &, RunControl &c) {
         bool full = false;
