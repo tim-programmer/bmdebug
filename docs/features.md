@@ -44,7 +44,7 @@ All asked for on 2026-12-29, in this order:
 
 ## Later, in no order yet
 
-- **More of SWO**: through SEGGER's GDB server and a J-Link, and each write to up to four variables with its time.
+- **More of SWO**: through SEGGER's GDB server, a J-Link that is wired for it to try it with, and each write to up to four variables with its time.
 
 ## Not planned
 

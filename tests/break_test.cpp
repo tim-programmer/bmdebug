@@ -284,7 +284,7 @@ int main(int argc, char **argv)
     CHECK(file.open(QIODevice::ReadOnly));
     const QStringList text2 = QString::fromUtf8(file.readAll()).split('\n');
     for (int i = 0; i < text2.size(); i++)
-        if (text2[i].contains("static void clock_48mhz"))
+        if (text2[i].contains("static void core_clock"))
             from = i + 2;
     for (int line = from; added < 10 && line < from + 60; line++)
         if (lines.contains(line)) {

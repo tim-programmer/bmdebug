@@ -1,4 +1,5 @@
 #include "probe/swo.h"
+#include "probe/jlink.h"
 
 #include <algorithm>
 #include <cmath>
@@ -112,6 +113,14 @@ Chip prepare(Memory &m, double coreHz)
             return {"MCX N", coreHz * (bus + 1) / ((divider & 0xFF) + 1)};
         }
     }
+    // FICR's part number: 0x00054B15 and the like for the older ones, 0x054BC20A for an nRF54LM20A.
+    if (const auto chip = part == 0xD21 ? tryRead(m, 0x00FFC31C) : std::nullopt; chip && (*chip >> 8 == 0x54B || *chip >> 12 == 0x54BC)) {
+        constexpr uint32_t TAD_ENABLE = 0x50053500, TRACEPORTSPEED = 0x50053518, P2_PIN_CNF7 = 0x5005049C;
+        m.write32(TAD_ENABLE, 1);
+        m.write32(P2_PIN_CNF7, 1u | 3u << 8 | 3u << 10); // an output with an extra strong drive
+        m.write32(TRACEPORTSPEED, 1);                     // half the core's clock
+        return {"nRF54L, on P2.07", coreHz / 2};
+    }
     if (part == 0xC24) {
         if (const auto chip = tryRead(m, 0x10000100); chip && *chip == 0x52840) { // FICR
             constexpr uint32_t TRACECONFIG = 0x4000055C, P1_PIN_CNF0 = 0x50000A00;
@@ -127,11 +136,13 @@ Chip prepare(Memory &m, double coreHz)
 
 std::unique_ptr<SwoPort> swoPort(DapLink &link)
 {
+    if (auto *jlink = dynamic_cast<JLink *>(&link))
+        return jlink->swo();
     const uint8_t query[] = {0x00, 0xF0}; // its capabilities
     try {
         if (const Bytes r = link.command(query); r.size() >= 3 && r[1] >= 1 && (r[2] & 4))
             return std::make_unique<DapSwo>(link);
-    } catch (const std::exception &) { } // a J-Link, for which this is imitated
+    } catch (const std::exception &) { } // it does not know that
     return nullptr;
 }
 

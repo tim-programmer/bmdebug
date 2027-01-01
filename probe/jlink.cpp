@@ -1,14 +1,19 @@
 #include "probe/jlink.h"
+#include "probe/log.h"
 #include "probe/usb_probe.h"
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
+#include <utility>
 
 namespace probe {
 namespace {
 
 constexpr uint16_t kSegger = 0x1366; // USB vendor
 constexpr unsigned kTimeoutMs = 5000; // what the J-Link itself allows for a command
+
+constexpr uint32_t kSwoBuffer = 32768; // in the J-Link
 
 enum Command : uint8_t {
     SetSpeed = 0x05,
@@ -19,11 +24,14 @@ enum Command : uint8_t {
     ResetLow = 0xDC,
     ResetHigh = 0xDD,
     GetCaps = 0xE8,
+    Swo = 0xEB,
 };
-constexpr unsigned kCanGetSpeeds = 9, kCanSelectInterface = 17; // bits of GetCaps
+constexpr unsigned kCanGetSpeeds = 9, kCanSelectInterface = 17, kCanSwo = 23; // bits of GetCaps
+enum SwoCommand : uint8_t { SwoStart = 0x64, SwoStop = 0x65, SwoRead = 0x66, SwoSpeeds = 0x6E };
+enum SwoParameter : uint8_t { SwoMode = 1, SwoBaud = 2, SwoReadSize = 3, SwoBuffer = 4 }; // each of 4 bytes
 constexpr uint8_t kSwd = 1, kWhichInterfaces = 0xFF;
 
-uint32_t get32(const Bytes &b) { return b[0] | uint32_t(b[1]) << 8 | uint32_t(b[2]) << 16 | uint32_t(b[3]) << 24; }
+uint32_t get32(const Bytes &b, size_t at = 0) { return b[at] | uint32_t(b[at + 1]) << 8 | uint32_t(b[at + 2]) << 16 | uint32_t(b[at + 3]) << 24; }
 
 std::string withoutZeros(const std::string &serial) { return serial.substr(std::min(serial.find_first_not_of('0'), serial.size())); }
 
@@ -32,11 +40,21 @@ const UsbProbe::Wanted kWanted{
     [](const std::string &its, const std::string &serial) { return !withoutZeros(serial).empty() && withoutZeros(its) == withoutZeros(serial); },
     [](const auto &interface, const std::string &) { return interface.bInterfaceSubClass == 0xFF && interface.bInterfaceProtocol == 0xFF; }};
 
+Bytes swoCommand(SwoCommand what, std::initializer_list<std::pair<SwoParameter, uint32_t>> parameters)
+{
+    Bytes b{Swo, what};
+    for (const auto &[name, v] : parameters)
+        b.insert(b.end(), {4, name, uint8_t(v), uint8_t(v >> 8), uint8_t(v >> 16), uint8_t(v >> 24)});
+    b.push_back(0);
+    return b;
+}
+
 } // namespace
 
 struct JLink::Impl {
     UsbProbe usb;
     uint32_t maxKhz = 50000;
+    bool canSwo = false;
     bool stale = true; // replies may be left that nobody waited for
 
     void send(const Bytes &command)
@@ -55,7 +73,8 @@ struct JLink::Impl {
 
     // Sends a command and reads its reply, which can come in several pieces. An empty packet may
     // follow one that fills its last packet, and then only shows up at the next read.
-    Bytes ask(const Bytes &command, size_t size)
+    // `sized`: that is only the head, with the size of the rest in its second word.
+    Bytes ask(const Bytes &command, size_t size, bool sized = false)
     {
         send(command);
         stale = true; // unless this goes well
@@ -69,6 +88,9 @@ struct JLink::Impl {
             const size_t room = (size - got + packet - 1) / packet * packet;
             checkUsb(libusb_bulk_transfer(usb.handle, usb.in, reply.data() + got, int(room), &n, kTimeoutMs), "USB read from the J-Link");
             got += size_t(n);
+            if (sized && size == 8 && got >= size) // the length of the rest
+                size += std::min<size_t>(get32(reply, 4), kSwoBuffer);
+            reply.resize(std::max(reply.size(), size + packet));
             if (n == 0 && std::chrono::steady_clock::now() > end)
                 throw std::runtime_error("the J-Link does not answer");
         }
@@ -91,6 +113,7 @@ JLink::JLink(const std::string &serial) : d(std::make_unique<Impl>())
     const uint32_t can = get32(d->ask({GetCaps}, 4));
     if (!(can >> kCanSelectInterface & 1) || !(get32(d->ask({SelectInterface, kWhichInterfaces}, 4)) >> kSwd & 1))
         throw std::runtime_error("this J-Link does not support SWD");
+    d->canSwo = can >> kCanSwo & 1;
     d->ask({SelectInterface, kSwd}, 4); // answers with the one before
     if (can >> kCanGetSpeeds & 1) {
         const Bytes speeds = d->ask({GetSpeeds}, 6);
@@ -141,6 +164,57 @@ void JLink::setSpeed(uint32_t hz)
     const uint32_t khz = std::clamp<uint32_t>(hz / 1000, 5, std::max(d->maxKhz, 5u));
     d->send({SetSpeed, uint8_t(khz), uint8_t(khz >> 8)});
 }
+
+class JLink::Receiver final : public SwoPort {
+public:
+    explicit Receiver(Impl &d) : m_d(d) { }
+    ~Receiver() override
+    {
+        try {
+            stop();
+        } catch (const std::exception &) { } // it may be gone
+    }
+
+    uint32_t start(uint32_t baud) override
+    {
+        stop();
+        const Bytes r = m_d.ask(swoCommand(SwoSpeeds, {{SwoMode, 0}}), 28);
+        const uint32_t hz = get32(r, 8), least = std::max(1u, get32(r, 12)), most = std::max(least, get32(r, 16));
+        // The chip fits itself to this one, so it may be a little off what was asked for.
+        if (baud > hz / least) {
+            log("This J-Link receives SWO at " + std::to_string(hz / least / 1000) + " kbaud at most");
+            baud = hz / least;
+        }
+        const uint32_t divider = std::clamp((hz + baud / 2) / std::max(1u, baud), least, most), actual = hz / divider;
+        if (std::abs(double(actual) / baud - 1) > 0.1)
+            throw std::runtime_error("this J-Link cannot receive SWO at " + std::to_string(baud) + " baud. The nearest is " + std::to_string(actual));
+        if (const uint32_t status = get32(m_d.ask(swoCommand(SwoStart, {{SwoMode, 0}, {SwoBaud, actual}, {SwoBuffer, kSwoBuffer}}), 4)))
+            throw std::runtime_error("the J-Link reports error " + std::to_string(int32_t(status)) + " for receiving SWO");
+        m_on = true;
+        return actual;
+    }
+    void stop() override
+    {
+        if (std::exchange(m_on, false))
+            m_d.ask(swoCommand(SwoStop, {}), 4);
+    }
+    Data read() override
+    {
+        Data data;
+        if (!m_on)
+            return data;
+        data.bytes = m_d.ask(swoCommand(SwoRead, {{SwoReadSize, kSwoBuffer}}), 8, true);
+        data.lost = get32(data.bytes) & 1;
+        data.bytes.erase(data.bytes.begin(), data.bytes.begin() + 8);
+        return data;
+    }
+
+private:
+    Impl &m_d;
+    bool m_on = false;
+};
+
+std::unique_ptr<SwoPort> JLink::swo() { return d->canSwo ? std::make_unique<Receiver>(*d) : nullptr; }
 
 void JLink::holdReset(bool on) { d->send({on ? ResetLow : ResetHigh}); }
 

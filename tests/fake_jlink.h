@@ -1,6 +1,6 @@
 // Puts imitation J-Links on the USB bus of this program, next to the real devices: fake_jlink.cpp
 // takes the place of the libusb functions that are used for them. They follow SEGGER's manual to
-// the letter, and complain about whatever it does not allow.
+// the letter, and complain about whatever it does not allow. SWO is not in there: see probe/jlink.h.
 #pragma once
 #include "probe/memory.h"
 
@@ -24,6 +24,9 @@ struct FakeJLink {
     std::function<probe::Bytes(const probe::Bytes &drive, const probe::Bytes &out, size_t bits)> shift;
     std::function<void(uint32_t khz)> speed = [](uint32_t) {};
     std::function<void(bool low)> reset = [](bool) {};
+    probe::Bytes swo;           // received, and not fetched yet
+    uint32_t swoStatus = 0;     // of each answer about SWO
+    uint32_t swoHz = 0, swoBuffer = 0; // 0: not receiving
 
     // What happened
     std::vector<std::string> complaints;

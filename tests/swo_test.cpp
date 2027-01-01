@@ -1,5 +1,6 @@
 // SWO on the board, whose probe has to be able to receive it, without the window.
-// Usage: swo_test ELF, which has to run. BMDEBUG_PROBE: serial number of the probe.
+// Usage: swo_test ELF [jlink or HOST:PORT [CYCLES]], which has to run. Otherwise through a CMSIS-DAP probe.
+// CYCLES: of the core per tick, 4800 if left out. BMDEBUG_PROBE: serial number of the probe.
 #include "probe/elf_symbols.h"
 #include "probe/live_sampler.h"
 #include "probe/log.h"
@@ -40,6 +41,13 @@ int main(int argc, char **argv)
     LiveSampler::Config config;
     if (const char *serial = std::getenv("BMDEBUG_PROBE"))
         config.endpoint.serial = serial;
+    if (const std::string how = argc > 2 ? argv[2] : ""; how == "jlink") {
+        config.endpoint.kind = Endpoint::Kind::JLink;
+    } else if (const auto colon = how.find(':'); colon != std::string::npos) {
+        config.endpoint.kind = Endpoint::Kind::GdbServer;
+        config.endpoint.host = how.substr(0, colon);
+        config.endpoint.port = uint16_t(std::atoi(how.c_str() + colon + 1));
+    }
     std::vector<double> rows;
     LiveSampler::SwoData all;
     const auto run = [&](double seconds) {
@@ -130,7 +138,7 @@ int main(int argc, char **argv)
     inside /= samples;
 
     std::puts("-- interrupts");
-    const double period = 4800 / s.coreHz;
+    const double period = (argc > 3 ? std::atof(argv[3]) : 4800) / s.coreHz;
     for (const bool profile : {false, true}) { // at the same time, neither must disturb the other
         sampler.setSwo(SwoConfig{.baud = profile ? 4'000'000u : 2'000'000u, .text = false, .profile = profile, .interrupts = true});
         run(0.5);
@@ -157,7 +165,7 @@ int main(int argc, char **argv)
                 ticks++;
             }
         std::printf("      %zu ticks, and the time between two is off by at most %.2f us\n", ticks, 1e6 * wrong);
-        CHECK(ticks > 19000 && ticks < 21000 && wrong < 50e-6);
+        CHECK(std::abs(double(ticks) * period / 2 - 1) < 0.05 && wrong < 50e-6); // in two seconds
     }
 
     std::puts("-- halting, and a reset in between");
@@ -188,9 +196,9 @@ int main(int argc, char **argv)
     CHECK(sampler.status().swo == S::Swo::Off && all.counters.empty());
     sampler.call([](Memory &m, RunControl &) { CHECK((m.read32(0xE0000E80) & 1) == 0 && (m.read32(0xE0001000) & 0x11000) == 0); });
     std::puts("-- a speed that cannot be made");
-    sampler.setSwo(SwoConfig{.baud = 7'000'000});
+    sampler.setSwo(SwoConfig{.baud = 7'000'000}); // a J-Link may take its own fastest instead
     run(0.3);
-    CHECK(sampler.status().swo == S::Swo::Failed && sampler.status().swoError.find("nearest") != std::string::npos);
+    CHECK(config.endpoint.kind == Endpoint::Kind::JLink || (sampler.status().swo == S::Swo::Failed && sampler.status().swoError.find("nearest") != std::string::npos));
     sampler.stop();
     std::printf("%d failure(s)\n", failures);
     return failures > 0;

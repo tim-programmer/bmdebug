@@ -64,7 +64,7 @@ SwoDialog::SwoDialog(const SwoSettings &settings, QWidget *parent) : QDialog(par
     m_chip = new QComboBox;
     m_chip->addItem(tr("As is known for the chip"));
     m_chip->addItem(tr("By these registers"));
-    m_chip->setToolTip(tr("Each chip has its own way of connecting the pin and the trace clock. The app knows that of the MCX N and the nRF52840.\n"
+    m_chip->setToolTip(tr("Each chip has its own way of connecting the pin and the trace clock. The app knows that of the MCX N, the nRF54L series and the nRF52840.\n"
                           "Others may need nothing, or the firmware can do it"));
     m_writes = new QPlainTextEdit(settings.writes);
     m_writes->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));

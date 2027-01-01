@@ -89,6 +89,50 @@ void FakeJLink::command(const Bytes &c)
         if (size(1))
             reset(c[0] == 0xDC);
         break;
+    case 0xEB: {
+        // Parameters of a length, a number and that many bytes, up to a length of 0.
+        std::map<unsigned, uint32_t> given;
+        size_t at = 2;
+        while (at + 6 <= c.size() && c[at] == 4) {
+            given[c[at + 1]] = c[at + 2] | uint32_t(c[at + 3]) << 8 | uint32_t(c[at + 4]) << 16 | uint32_t(c[at + 5]) << 24;
+            at += 6;
+        }
+        if (at + 1 != c.size() || c[at] != 0)
+            return complaints.push_back("wrong parameters for SWO");
+        const auto words = [&](std::initializer_list<uint32_t> values) {
+            Bytes b;
+            for (const uint32_t v : values)
+                for (const uint8_t byte : word(v))
+                    b.push_back(byte);
+            return b;
+        };
+        switch (c[1]) {
+        case 0x64:
+            if (given.size() != 3 || given[1] != 0 || !given[2] || !given[4])
+                complaints.push_back("SWO started without all it needs");
+            if (!swoStatus) {
+                swoHz = given[2];
+                swoBuffer = given[4];
+            }
+            reply(word(swoStatus));
+            break;
+        case 0x65:
+            swoHz = 0;
+            reply(word(0));
+            break;
+        case 0x66: {
+            const size_t n = std::min<size_t>(given[3], swo.size());
+            Bytes b = words({swoStatus, uint32_t(n)});
+            b.insert(b.end(), swo.begin(), swo.begin() + long(n));
+            swo.erase(swo.begin(), swo.begin() + long(n));
+            reply(b);
+            break;
+        }
+        case 0x6E: reply(words({28, 0, 48'000'000, 8, 0xFFFF, 0, 0})); break; // 6 MHz at most
+        default: complaints.push_back("unknown command for SWO " + std::to_string(c[1]));
+        }
+        break;
+    }
     case 0xE8:
         if (size(1))
             reply(word(caps));

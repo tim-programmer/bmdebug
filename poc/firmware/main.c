@@ -4,6 +4,8 @@
  * the 48 MHz FRO itself, because the clock left after reset depends on how far the
  * boot ROM got (12 MHz was measured after a debugger reset-and-halt).
  *
+ * With NRF54L defined, for Nordic's nRF54L series instead, at 64 MHz and 2 kHz.
+ *
  * Every SysTick (TICK_HZ) the ISR increments g_counter, then sets g_sine to
  * sin(2*pi * (g_counter % SINE_TICKS) / SINE_TICKS). The host can therefore
  * check one variable against the other as well as against the cycle counter.
@@ -17,8 +19,13 @@
 #include "SEGGER_RTT.h"
 #endif
 
+#ifdef NRF54L
+#define CORE_HZ    64000000u
+#define TICK_HZ    2000u /* so that all of it fits through SWO at 1 Mbaud, the most of its J-Link */
+#else
 #define CORE_HZ    48000000u
 #define TICK_HZ    10000u
+#endif
 #define SINE_TICKS 1000u /* 10 Hz at 10 kHz */
 
 #define REG(a)      (*(volatile uint32_t *)(a))
@@ -107,13 +114,13 @@ static void audio_block(void)
 }
 
 /* Text through RTT buffer 0: a line now and then, and an echo of what comes in. */
-/* "swo 0000005000\n" every 5000 ticks through the ITM, if a debugger has switched it on: four bytes
+/* "swo 0000005000\n" twice a second through the ITM, if a debugger has switched it on: four bytes
  * per tick, and only if there is room, so nothing ever waits. */
 static void swo_output(uint32_t n)
 {
     static union { char text[16]; uint32_t words[4]; } line = {"swo 0000000000\n"};
     if (!(*(volatile uint32_t *)0xE0000E80u & 1u)) return; /* ITM_TCR */
-    const uint32_t i = n % 5000u;
+    const uint32_t i = n % (TICK_HZ / 2u);
     if (i >= 4) return;
     if (i == 0)
         for (uint32_t k = 13, v = n; k > 3; k--, v /= 10u) line.text[k] = (char)('0' + v % 10u);
@@ -185,13 +192,20 @@ void Fault_Handler(void)
 
 extern void (*const g_vectors[])(void);
 
+#ifdef NRF54L
+static void core_clock(void)
+{
+    REG(0x50120800u) = 3; /* OSCILLATORS PLL.FREQ: 64 MHz */
+    while ((REG(0x50120804u) & 3u) != 3u) { }
+}
+#else
 static void select_clock(uint32_t source)
 {
     SCG_RCCR = source << 24;
     while (((SCG_CSR >> 24) & 0xFu) != source) { }
 }
 
-static void clock_48mhz(void)
+static void core_clock(void)
 {
     select_clock(2);                 /* SIRC 12 MHz while FIRC is reconfigured */
     SCG_FIRCCSR &= ~(1u << 23);      /* unlock */
@@ -201,6 +215,7 @@ static void clock_48mhz(void)
     while (!(SCG_FIRCCSR & (1u << 24))) { } /* FIRCVLD */
     select_clock(3);                 /* FIRC */
 }
+#endif
 
 __attribute__((noreturn, used)) static void start(void)
 {
@@ -218,7 +233,7 @@ __attribute__((noreturn, used)) static void start(void)
     SCB_CPACR |= 0xFu << 20; /* FPU on */
     __asm volatile("dsb\n isb");
 
-    clock_48mhz();
+    core_clock();
     for (int r = 0; r < 2; r++)
         for (int c = 0; c < 3; c++) g_grid[r][c] = (uint8_t)(r * 10 + c);
 

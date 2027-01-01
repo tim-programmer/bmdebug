@@ -358,6 +358,45 @@ int main()
     CHECK(has(opening([](auto &f) { f.busy = true; }), "is another debugger using it"));
     CHECK(has(opening([](auto &f) { f.otherInterface = true; }), "no J-Link found"));
 
+    std::puts("-- SWO");
+    for (const bool empties : {true, false}) {
+        FakeJLink s;
+        s.shift = shift;
+        s.emptyPackets = empties;
+        fakeJLinks = {&s};
+        JLink link;
+        const auto port = link.swo();
+        CHECK(port && port->read().bytes.empty()); // not started
+        CHECK(port->start(4'000'000) == 4'000'000 && s.swoHz == 4'000'000);
+        CHECK(port->start(10'000'000) == 6'000'000 && s.swoHz == 6'000'000); // the most it can
+        CHECK(port->start(115'200) == 115'107); // 48 MHz / 417
+        bool right = true;
+        for (const size_t n : {0u, 1u, 55u, 56u, 57u, 64u, 120u, 5000u, 32768u}) { // with the head, 56 fill a packet
+            Bytes sent;
+            for (size_t i = 0; i < n; i++)
+                sent.push_back(uint8_t(i * 7 + n));
+            s.swo = sent;
+            const auto got = port->read();
+            const uint8_t read[] = {0x05, 0, 1, 0x2};
+            right = right && got.bytes == sent && !got.lost && link.command(read).size() == 7; // and SWD goes on
+        }
+        CHECK(right);
+        s.swo = {1, 2};
+        s.swoStatus = 1;
+        CHECK(port->read().lost && has(failure([&] { port->start(1'000'000); }), "error 1 for receiving SWO"));
+        s.swoStatus = 0;
+        port->start(1'000'000);
+        port->stop();
+        CHECK(s.swoHz == 0 && s.complaints.empty());
+    }
+    {
+        FakeJLink old;
+        old.shift = shift;
+        old.caps &= ~(1u << 23);
+        fakeJLinks = {&old};
+        CHECK(!JLink().swo());
+    }
+
     std::puts("-- trouble later on");
     FakeJLink f;
     f.shift = shift;
