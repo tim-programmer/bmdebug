@@ -495,7 +495,7 @@ void PlotWidget::drawEvents(QPainter &p, const QRectF &area, const std::vector<d
         drawShares(p, bar.adjusted(0, bar.height() * 0.7, 0, 0), waits[r], base, mix(base, ink, 0.45));
         drawShares(p, bar, has[r], base,
                    kind == What::Interrupt ? color(1, palette()) : kind == What::Mark ? color(2, palette())
-                   : kind == What::Idle || kind == What::Scheduler ? mix(base, ink, 0.35) : accent);
+                   : kind == What::Idle || kind == What::Scheduler || kind == What::Threads ? mix(base, ink, 0.35) : accent);
     }
     const auto across = [&](const std::vector<float> &share, Qt::BrushStyle style) {
         for (size_t x = 0; x < columns; x++) {

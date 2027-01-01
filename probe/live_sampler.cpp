@@ -90,6 +90,63 @@ double measureClock(Memory &mem, RunControl &core, bool &sleeps)
 
 } // namespace
 
+// What goes on with SWO, on the thread.
+struct LiveSampler::Swo {
+    std::shared_ptr<const SwoConfig> config;
+    SwoPort *port = nullptr; // null if it failed
+    SwoSetup setup = {};
+    SwoDecoder decoder = {};
+    double hz = 0; // of its time stamps
+    unsigned resets = 0; // the chip's side is gone after one
+    // The chip only tells the time between packets. A packet can't come before it was sent, so how the two clocks
+    // relate is known from the quickest one lately.
+    std::optional<double> offset = {};
+    bool doubtful = true; // time stamps may be missing
+    double soonest = 1e9, since = 0, last = 0;
+    uint64_t bytes = 0, overflows = 0, lost = 0;
+    double nextChange = 0;
+
+    double at(uint64_t cycles, double now)
+    {
+        last = std::min(now, std::max(last, double(cycles) / hz + offset.value_or(now)));
+        return last;
+    }
+    void arrived(double now)
+    {
+        const double could = now - double(decoder.cycles()) / hz;
+        if (!offset || could < *offset) // that was quicker, or time stamps are missing
+            offset = could;
+        soonest = std::min(soonest, could);
+        if (now - since > (doubtful ? 0.1 : 1)) {
+            if (doubtful || soonest - *offset > 0.02) // it has fallen behind, as after a halt
+                offset = soonest;
+            doubtful = false;
+            soonest = 1e9;
+            since = now;
+        }
+    }
+};
+
+LiveSampler::LiveSampler() = default;
+LiveSampler::~LiveSampler() { stop(); }
+
+void LiveSampler::setSwo(std::optional<SwoConfig> config)
+{
+    {
+        const std::lock_guard lock(m_mutex);
+        if (m_swoWanted ? config && *m_swoWanted == *config : !config)
+            return;
+        m_swoWanted = config ? std::make_shared<const SwoConfig>(std::move(*config)) : nullptr;
+    }
+    m_wake.notify_all();
+}
+
+LiveSampler::SwoData LiveSampler::pollSwo()
+{
+    const std::lock_guard lock(m_mutex);
+    return std::exchange(m_swoData, {});
+}
+
 void LiveSampler::programLoaded(bool others)
 {
     const std::lock_guard lock(m_mutex);
@@ -153,6 +210,7 @@ void LiveSampler::start(Config config)
         m_found.clear();
         m_foundTooMany = false;
         m_queued = 0;
+        m_swoData = {};
     }
     clearErrands();
     m_thread = std::thread([this, c = std::move(config)] { run(c); });
@@ -555,8 +613,151 @@ void LiveSampler::queue(std::vector<Batch> &batches, const VariableList &vars, c
     m_queued += rows.size();
 }
 
+// Follows what is wanted, and what a reset has undone.
+void LiveSampler::setUpSwo(Connection &connection, const TimeLine &time)
+{
+    Memory &mem = connection.memory();
+    RunControl &core = connection.core();
+    std::shared_ptr<const SwoConfig> wanted;
+    {
+        const std::lock_guard lock(m_mutex);
+        wanted = m_swoWanted;
+    }
+    const unsigned resets = core.resets() + core.restarts();
+    if (wanted == (m_swo ? m_swo->config : nullptr) && (!m_swo || m_swo->resets == resets))
+        return;
+    const bool again = m_swo && m_swo->config == wanted;
+    if (!again && m_swo && m_swo->port) {
+        m_swo->setup.undo(mem);
+        m_swo->port->stop();
+    }
+    std::string error;
+    if (!wanted) {
+        m_swo.reset();
+    } else {
+        if (!again)
+            m_swo = std::make_unique<Swo>(wanted);
+        m_swo->resets = resets;
+        m_swo->hz = time.hz > 0 ? time.hz : 1e9;
+        m_swo->offset.reset();
+        m_swo->doubtful = true;
+        try {
+            SwoPort *port = connection.swo();
+            if (!port)
+                throw std::runtime_error("this connection cannot receive SWO");
+            if (core.number() != 0)
+                throw std::runtime_error("only core 0 can send SWO so far");
+            const uint32_t baud = port->start(wanted->baud);
+            m_swo->decoder = {};
+            log(m_swo->setup.apply(mem, *wanted, baud, time.hz));
+            m_swo->port = port;
+        } catch (const std::exception &e) {
+            error = e.what();
+            mem.clearErrors();
+            mem.read32(CPUID); // throws if it is the connection that failed
+            m_swo->port = nullptr;
+            logProblem("No SWO: " + error);
+        }
+    }
+    const std::lock_guard lock(m_mutex);
+    m_status.swo = !wanted ? Status::Swo::Off : m_swo->port ? Status::Swo::Running : Status::Swo::Failed;
+    m_status.swoError = error;
+    m_status.swoSamples = m_swo ? m_swo->setup.samples() : 0;
+    if (!again)
+        m_status.swoBytes = m_status.swoOverflows = m_status.swoLost = 0;
+}
+
+void LiveSampler::readSwo(Memory &mem, TimeLine &time)
+{
+    if (!m_swo || !m_swo->port)
+        return;
+    Swo &swo = *m_swo;
+    if (const double now = time.host(); now >= swo.nextChange) {
+        swo.setup.vary(mem);
+        swo.nextChange = now + 0.02;
+    }
+    const auto got = swo.port->read();
+    if (got.lost)
+        swo.decoder.lost();
+    if (got.bytes.empty())
+        return;
+    std::vector<SwoItem> items;
+    const uint64_t before = swo.decoder.cycles();
+    swo.decoder.feed(got.bytes, items);
+    swo.bytes += got.bytes.size();
+    // This is the moment by which all of it had been sent.
+    const double now = time.hz > 0 ? time.at(mem.read32(CYCCNT)) : time.host();
+    if (std::any_of(items.begin(), items.end(), [](const SwoItem &i) { return i.kind == SwoItem::Kind::Overflow || i.kind == SwoItem::Kind::Lost; })) {
+        swo.doubtful = true;
+        swo.soonest = 1e9;
+        swo.since = now;
+    }
+    if (swo.decoder.cycles() != before)
+        swo.arrived(now);
+    SwoData data;
+    using Kind = SwoItem::Kind;
+    using Event = TargetEvent::Kind;
+    for (const auto &i : items) {
+        const double t = swo.at(i.cycles, now);
+        switch (i.kind) {
+        case Kind::Text: {
+            if (data.texts.empty() || data.texts.back().port != i.id)
+                data.texts.push_back({i.id, t, {}});
+            for (int b = 0; b < i.size; b++)
+                data.texts.back().bytes.push_back(uint8_t(i.value >> (8 * b)));
+            break;
+        }
+        case Kind::Pc:
+            if (i.value < 0xF0000000) // or it is just returning from an interrupt
+                data.counters.insert(data.counters.end(), {t, double(i.value)});
+            break;
+        case Kind::Asleep: break;
+        case Kind::Enter: data.events.push_back({.kind = Event::InterruptEnter, .id = i.id, .cycles = uint32_t(i.cycles), .time = t}); break;
+        case Kind::Exit: data.events.push_back({.kind = Event::InterruptExit, .id = i.id, .cycles = uint32_t(i.cycles), .time = t}); break;
+        case Kind::Return:
+            if (!i.id)
+                data.events.push_back({.kind = Event::Threads, .cycles = uint32_t(i.cycles), .time = t});
+            break;
+        case Kind::Overflow: swo.overflows++; break;
+        case Kind::Lost: swo.lost++; break;
+        }
+        if ((i.kind == Kind::Overflow || i.kind == Kind::Lost) && swo.config->interrupts)
+            data.events.push_back({.time = t});
+    }
+    const std::lock_guard lock(m_mutex);
+    m_status.swoBytes = swo.bytes;
+    m_status.swoOverflows = swo.overflows;
+    m_status.swoLost = swo.lost;
+    constexpr size_t kMost = 1'000'000; // pollSwo() is not called
+    if (m_swoData.counters.size() + m_swoData.texts.size() + m_swoData.events.size() > kMost)
+        return;
+    const auto add = [](auto &to, auto &from) { to.insert(to.end(), std::make_move_iterator(from.begin()), std::make_move_iterator(from.end())); };
+    add(m_swoData.texts, data.texts);
+    add(m_swoData.counters, data.counters);
+    add(m_swoData.events, data.events);
+}
+
+// The core was just halted, or goes on.
+void LiveSampler::pauseSwo(Memory &mem, TimeLine &time, bool halted)
+{
+    if (!m_swo || !m_swo->port)
+        return;
+    if (halted) {
+        readSwo(mem, time); // the last of it
+    } else {
+        m_swo->offset.reset();
+        m_swo->doubtful = true;
+    }
+    if (m_swo->config->interrupts) {
+        const double t = std::max(m_swo->last, halted ? time.now : time.host());
+        const std::lock_guard lock(m_mutex);
+        m_swoData.events.push_back({.kind = halted ? TargetEvent::Kind::Paused : TargetEvent::Kind::Resumed, .time = t});
+    }
+}
+
 void LiveSampler::sample(Connection &connection)
 {
+    m_swo.reset(); // of the last connection
     TimeLine time{status().coreHz};
     time.resets = connection.core().resets() + connection.core().restarts();
     double lastError = -10, lastRestart = 0; // connecting may have seen one
@@ -609,19 +810,20 @@ void LiveSampler::sampleUntilError(Connection &connection, TimeLine &time)
     unsigned resets = core.resets(), restarts = status().restarts;
     time.check();
     double lastJob = -10; // a debugger tends to ask for many things in a row
+    const auto swoWaits = [&] { return m_swoWanted != (m_swo ? m_swo->config : nullptr); }; // with m_mutex held
     for (;;) {
         // Is there anything to do for a debugger?
         std::deque<std::shared_ptr<Job>> jobs;
         {
             std::unique_lock lock(m_mutex);
             const auto due = [&] { return m_events != (events ? events->source : nullptr) || (events && events->error.empty()); };
-            double idle = 0.02;
+            double idle = m_swo && m_swo->port ? 0.002 : 0.02;
             if (!halted)
                 for (const auto &r : m_refreshers)
                     idle = std::min(idle, r.wait());
             if (halted || !live || (m_variables->empty() && !m_stream && !source && !due()))
                 m_wake.wait_for(lock, std::chrono::duration<double>(idle), [&] {
-                    return m_stop || !m_jobs.empty() || (!halted && live && (!m_variables->empty() || m_stream || due()));
+                    return m_stop || !m_jobs.empty() || (!halted && live && (!m_variables->empty() || m_stream || due() || swoWaits()));
                 });
             if (m_stop) {
                 const bool leave = m_leaveHalted;
@@ -629,6 +831,14 @@ void LiveSampler::sampleUntilError(Connection &connection, TimeLine &time)
                 if (events && live) { // so that the firmware does not go on with it for nobody
                     try {
                         events->reader.askToStop(mem);
+                    } catch (const std::exception &) {
+                        mem.clearErrors();
+                    }
+                }
+                if (m_swo && m_swo->port && live) {
+                    try {
+                        m_swo->setup.undo(mem);
+                        m_swo->port->stop();
                     } catch (const std::exception &) {
                         mem.clearErrors();
                     }
@@ -706,6 +916,8 @@ void LiveSampler::sampleUntilError(Connection &connection, TimeLine &time)
                 m_status.haltReason = reason;
                 m_status.pc = pc;
             }
+            if (!halted)
+                pauseSwo(mem, time, true);
             halted = true;
             finishErrands(mem);
             continue;
@@ -716,6 +928,7 @@ void LiveSampler::sampleUntilError(Connection &connection, TimeLine &time)
         }
         if (std::exchange(halted, false)) {
             // The cycle counter stood still, so rejoin the time line by the host's clock.
+            pauseSwo(mem, time, false);
             time.interrupted = true;
             time.seen = -10;
             time.check();
@@ -757,6 +970,11 @@ void LiveSampler::sampleUntilError(Connection &connection, TimeLine &time)
                 m_status.programMismatch = false;
                 log("Since the reset, the target runs this ELF");
             }
+        }
+
+        if (live && !held) {
+            setUpSwo(connection, time);
+            readSwo(mem, time);
         }
 
         VariableList vars;
@@ -834,8 +1052,11 @@ bool LiveSampler::sampleFast(Memory &mem, const VariableList &vars, TimeLine &ti
     std::vector<double> rows;
     double lastArrival = std::max(time.now, time.host());
     const double began = time.host();
+    const bool swo = m_swo && m_swo->port;
+    bool more = false; // only stopped for SWO
+    double lastSwo = began;
     bool standstill = false;
-    mem.repeat(addresses, [&](std::span<const uint32_t> raw) {
+    const auto take = [&](std::span<const uint32_t> raw) {
         rows.clear();
         const size_t samples = raw.size() / width;
         const double arrival = time.host();
@@ -887,9 +1108,18 @@ bool LiveSampler::sampleFast(Memory &mem, const VariableList &vars, TimeLine &ti
         queue(m_batches, vars, rows);
         standstill = standstill || time.drifted();
         // Without a cycle counter, go and look for a halt now and then.
-        return !m_stop && m_variables == vars && !m_stream && (m_events != nullptr) == (m_status.events == Status::Events::Failed) && m_jobs.empty() && !standstill &&
+        const bool on = !m_stop && m_variables == vars && !m_stream && m_swoWanted == (m_swo ? m_swo->config : nullptr) && (m_events != nullptr) == (m_status.events == Status::Events::Failed) && m_jobs.empty() && !standstill &&
                ((base && !prompt) || arrival - began < 0.1);
-    }, prompt, &m_errands);
+        more = on && swo && arrival - lastSwo > 0.004; // the probe's buffer is small
+        return on && !more;
+    };
+    do {
+        if (std::exchange(more, false)) {
+            readSwo(mem, time);
+            lastSwo = lastArrival = time.host();
+        }
+        mem.repeat(addresses, take, prompt || swo, &m_errands); // or what is under way fills its buffer meanwhile
+    } while (more);
     if (wasReset)
         core.noteRestart();
     return standstill;
@@ -929,6 +1159,7 @@ void LiveSampler::sampleWithStream(Memory &mem, RunControl &core, const Variable
     std::vector<double> rows, streamRows;
     std::vector<uint8_t> data;
     for (;;) {
+        readSwo(mem, time);
         if (reader && !reader->isOpen() && !failed && time.host() >= nextTry) {
             nextTry = time.host() + 0.1;
             std::string error;
@@ -1116,7 +1347,7 @@ void LiveSampler::sampleWithStream(Memory &mem, RunControl &core, const Variable
                 m_status.events = !events->error.empty() ? Status::Events::Failed : !events->reader.isOpen() ? Status::Events::Waiting
                                 : events->reader.silent() ? Status::Events::Silent : Status::Events::Running;
             }
-            if (m_stop || m_variables != vars || m_stream != source || m_events != (events ? events->source : nullptr) || !m_jobs.empty()) {
+            if (m_stop || m_variables != vars || m_stream != source || m_events != (events ? events->source : nullptr) || m_swoWanted != (m_swo ? m_swo->config : nullptr) || !m_jobs.empty()) {
                 if (m_stream == source && channels)
                     queue(m_streamBatches, channels, streamRows);
                 return;

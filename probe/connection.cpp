@@ -6,6 +6,7 @@
 #include "probe/jlink.h"
 #include "probe/mem_ap.h"
 #include "probe/pause.h"
+#include "probe/swo.h"
 
 #include <chrono>
 #include <cstdio>
@@ -21,6 +22,12 @@ public:
     Memory &memory() override { return m_memory; }
     RunControl &core() override { return m_core; }
     bool unlocked() const override { return m_unlocked; }
+    SwoPort *swo() override
+    {
+        if (!std::exchange(m_askedSwo, true))
+            m_swo = swoPort(*m_link);
+        return m_swo.get();
+    }
     std::string details() const override
     {
         char text[80];
@@ -33,6 +40,8 @@ private:
     MemAp m_memory;
     bool m_unlocked;
     CoreDebug m_core;
+    bool m_askedSwo = false;
+    std::unique_ptr<SwoPort> m_swo;
 };
 
 } // namespace

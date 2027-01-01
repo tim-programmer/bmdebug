@@ -23,6 +23,7 @@ TerminalPanel::TerminalPanel(QWidget *parent) : QWidget(parent)
     m_channel->setToolTip(tr("Which of the firmware's buffers to show"));
     connect(m_channel, &QComboBox::currentIndexChanged, this, [this] {
         m_filter.reset();
+        showKept();
         emit channelChanged();
     });
     m_times = new QCheckBox(tr("Times"));
@@ -74,7 +75,48 @@ TerminalPanel::TerminalPanel(QWidget *parent) : QWidget(parent)
 
 void TerminalPanel::setChannels(const probe::RttChannels *channels)
 {
+    m_channels = channels ? std::optional(*channels) : std::nullopt;
+    fillChannels();
+}
+
+void TerminalPanel::setSwo(bool on)
+{
+    if (on == m_hasSwo)
+        return;
+    m_hasSwo = on;
+    m_swo.clear();
+    if (on)
+        m_swo[0];
+    fillChannels();
+}
+
+void TerminalPanel::appendSwo(uint32_t port, const probe::Bytes &bytes, double seconds)
+{
+    if (!m_hasSwo)
+        return;
+    const bool isNew = !m_swo.contains(port);
+    auto &kept = m_swo[port];
+    if (isNew)
+        fillChannels();
+    if (channel() == kSwo + int(port))
+        return append(bytes, seconds);
+    constexpr size_t kMost = 5000;
+    if (kept.size() >= kMost)
+        kept.erase(kept.begin(), kept.begin() + kMost / 2);
+    kept.push_back({bytes, seconds});
+}
+
+void TerminalPanel::showKept()
+{
+    if (const auto it = m_swo.find(uint32_t(channel() - kSwo)); channel() >= kSwo && it != m_swo.end())
+        for (const auto &k : std::exchange(it->second, {}))
+            append(k.bytes, k.seconds);
+}
+
+void TerminalPanel::fillChannels()
+{
     const int before = channel();
+    const auto *channels = m_channels ? &*m_channels : nullptr;
     {
         const QSignalBlocker block(m_channel);
         m_channel->clear();
@@ -82,6 +124,8 @@ void TerminalPanel::setChannels(const probe::RttChannels *channels)
             for (size_t i = 0; i < channels->up.size(); i++)
                 if (const auto &b = channels->up[i]; b.size)
                     m_channel->addItem(b.name.empty() ? tr("Buffer %1").arg(i) : QStringLiteral("%1: %2").arg(i).arg(QString::fromStdString(b.name)), int(i));
+        for (const auto &[port, kept] : m_swo)
+            m_channel->addItem(port ? tr("SWO, port %1").arg(port) : tr("SWO"), kSwo + int(port));
         m_channel->setCurrentIndex(std::max(0, m_channel->findData(before)));
     }
     m_channel->setEnabled(m_channel->count() > 1);
@@ -90,8 +134,11 @@ void TerminalPanel::setChannels(const probe::RttChannels *channels)
         for (const auto &b : channels->down)
             room = room || b.size;
     m_input->setEnabled(room);
-    if (channel() != before)
+    if (channel() != before) {
+        m_filter.reset();
+        showKept();
         emit channelChanged();
+    }
 }
 
 void TerminalPanel::setNote(const QString &text)

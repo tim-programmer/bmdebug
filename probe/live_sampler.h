@@ -2,6 +2,7 @@
 #pragma once
 #include "probe/connection.h"
 #include "probe/stream.h"
+#include "probe/swo.h"
 #include "probe/sysview.h"
 #include "probe/variables.h"
 #include "probe/watcher.h"
@@ -73,6 +74,13 @@ public:
         uint64_t eventBytes = 0; // received so far
         uint32_t eventBuffer = 0; // its size in bytes
 
+        enum class Swo { Off, Running, Failed } swo = Swo::Off;
+        std::string swoError;
+        uint64_t swoBytes = 0;     // received so far
+        uint64_t swoOverflows = 0; // times that the chip had too much to say
+        uint64_t swoLost = 0;      // times that bytes were missing or made no sense
+        double swoSamples = 0;     // of the program counter, per second, as set up
+
         uint64_t dropped = 0;         // samples thrown away because poll() was not called
     };
 
@@ -82,8 +90,8 @@ public:
         std::vector<double> rows;
     };
 
-    LiveSampler() = default;
-    ~LiveSampler() { stop(); }
+    LiveSampler();
+    ~LiveSampler();
     LiveSampler(const LiveSampler &) = delete;
     LiveSampler &operator=(const LiveSampler &) = delete;
 
@@ -100,6 +108,20 @@ public:
     void setStream(std::optional<StreamSource> source);
     // Has the firmware record events, and collects them. Writes to its SystemView buffers.
     void setEvents(std::optional<EventSource> source);
+
+    // Receives what the chip sends by itself. Changes debug registers for that.
+    void setSwo(std::optional<SwoConfig> config);
+    struct SwoData {
+        struct Text {
+            uint32_t port;
+            double time;
+            Bytes bytes;
+        };
+        std::vector<Text> texts;
+        std::vector<double> counters;      // of the program: time and address, over and over
+        std::vector<TargetEvent> events;   // interrupts
+    };
+    SwoData pollSwo(); // on the time line of the samples
 
     // Runs `f` on the sampling thread, between samples, and waits for it. Rethrows what `f`
     // throws, and throws if there is no connection. Sampling pauses while the core is
@@ -137,6 +159,11 @@ private:
     void sampleUntilError(Connection &connection, TimeLine &time);
     void finish(State state, const std::string &error);
     struct Events;
+    struct Swo;
+    void setUpSwo(Connection &connection, const TimeLine &time);
+    void readSwo(Memory &mem, TimeLine &time);
+    void pauseSwo(Memory &mem, TimeLine &time, bool halted);
+    std::unique_ptr<Swo> m_swo; // for the thread
     bool sampleFast(Memory &mem, const VariableList &vars, TimeLine &time, RunControl &core, bool prompt);
     std::function<void(Memory &)> m_started; // for when another core has started this one
     // With a stream, events, or both.
@@ -163,6 +190,8 @@ private:
     std::shared_ptr<const StreamSource> m_stream;
     std::shared_ptr<const EventSource> m_events;
     std::vector<TargetEvent> m_found;
+    std::shared_ptr<const SwoConfig> m_swoWanted;
+    SwoData m_swoData;
     bool m_foundTooMany = false;
     std::deque<std::shared_ptr<Job>> m_jobs;
     bool m_stop = false, m_leaveHalted = false;

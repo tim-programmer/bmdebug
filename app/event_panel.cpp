@@ -121,7 +121,7 @@ void EventPanel::show(const EventLog &log)
         const double load = known > 0 ? s.total / known : 0;
         put(Load, load, QStringLiteral("%1%").arg(100 * load, 0, 'f', 1));
         item->setData(Load, kFill, load);
-        const bool idle = what == What::Idle || what == What::Scheduler;
+        const bool idle = what == What::Idle || what == What::Scheduler || what == What::Threads;
         put(Longest, s.longest, s.longest > 0 && !idle ? durationText(s.longest) : QString());
         put(Wait, s.longestWait, s.longestWait > 0 ? durationText(s.longestWait) : QString());
         if (s.longest > 0)

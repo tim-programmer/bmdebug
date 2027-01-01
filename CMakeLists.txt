@@ -22,7 +22,7 @@ find_package(Threads REQUIRED)
 add_library(probe STATIC probe/cmsis_dap.cpp probe/mem_ap.cpp probe/elf_file.cpp probe/elf_symbols.cpp probe/dwarf_file.cpp
             probe/variables.cpp probe/values.cpp probe/watcher.cpp probe/rtos.cpp probe/freertos.cpp probe/threadx.cpp probe/rtx.cpp probe/zephyr.cpp probe/faults.cpp probe/saved_context.cpp probe/flash.cpp probe/definitions.cpp probe/stages.cpp probe/live_sampler.cpp probe/stream.cpp probe/rtt.cpp probe/sysview.cpp
             probe/core_debug.cpp probe/gdb_server.cpp probe/gdb_remote.cpp probe/swd_bits.cpp probe/tcp_socket.cpp probe/pause.cpp
-            probe/jlink.cpp probe/usb_probe.cpp probe/connection.cpp probe/core_file.cpp probe/source_lines.cpp probe/code_index.cpp probe/code_exits.cpp probe/log.cpp)
+            probe/jlink.cpp probe/usb_probe.cpp probe/connection.cpp probe/core_file.cpp probe/source_lines.cpp probe/code_index.cpp probe/code_exits.cpp probe/log.cpp probe/swo.cpp)
 target_include_directories(probe PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(probe PRIVATE PkgConfig::LIBUSB PkgConfig::LIBDWARF PUBLIC Threads::Threads)
 if(WIN32)
@@ -45,7 +45,7 @@ add_executable(bmdebug-cli tools/bmdebug_cli.cpp)
 target_link_libraries(bmdebug-cli PRIVATE core)
 # For chips that no CMSIS pack covers.
 qt_add_resources(core packs PREFIX /bmdebug BASE app FILES app/packs/rp2350/bmdebug.RP2350.pdsc app/packs/rp2350/routines.FLM)
-add_library(gui STATIC app/recording.cpp app/event_panel.cpp app/plot_widget.cpp app/variable_model.cpp app/variable_panel.cpp app/task_panel.cpp app/measure.cpp app/path_map.cpp app/path_dialog.cpp app/registers.cpp app/register_panel.cpp app/terminal_panel.cpp app/profile_panel.cpp app/probe_box.cpp app/memory_panel.cpp app/disassembly_panel.cpp app/instructions.cpp app/fault_dialog.cpp app/fault_view.cpp app/cpu_panel.cpp app/programs.cpp app/snapshots.cpp app/projects.cpp app/main_area.cpp app/code_lists.cpp app/script_server.cpp app/window_scripts.cpp app/chip_dialog.cpp app/log_panel.cpp app/traffic_panel.cpp app/icons.cpp app/new_project_dialog.cpp app/expression_list.cpp app/xy_widget.cpp app/breakpoint_panel.cpp app/spectrum.cpp app/csv.cpp
+add_library(gui STATIC app/recording.cpp app/event_panel.cpp app/plot_widget.cpp app/variable_model.cpp app/variable_panel.cpp app/task_panel.cpp app/measure.cpp app/path_map.cpp app/path_dialog.cpp app/registers.cpp app/register_panel.cpp app/terminal_panel.cpp app/profile_panel.cpp app/probe_box.cpp app/memory_panel.cpp app/disassembly_panel.cpp app/instructions.cpp app/fault_dialog.cpp app/swo_dialog.cpp app/fault_view.cpp app/cpu_panel.cpp app/programs.cpp app/snapshots.cpp app/projects.cpp app/main_area.cpp app/code_lists.cpp app/script_server.cpp app/window_scripts.cpp app/chip_dialog.cpp app/log_panel.cpp app/traffic_panel.cpp app/icons.cpp app/new_project_dialog.cpp app/expression_list.cpp app/xy_widget.cpp app/breakpoint_panel.cpp app/spectrum.cpp app/csv.cpp
             app/spectrum_widget.cpp app/main_window.cpp app/mi.cpp app/gdb_session.cpp app/source_view.cpp
             app/debugger.cpp)
 target_include_directories(gui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
@@ -151,6 +151,10 @@ if(Python3_FOUND AND NOT CMAKE_CROSSCOMPILING)
 endif()
 set_tests_properties(paths jlink choice project PROPERTIES TIMEOUT 300)
 # Needs the board running the PoC program, so it is not registered with ctest.
+add_executable(swo_test tests/swo_test.cpp)
+target_link_libraries(swo_test PRIVATE probe)
+add_executable(swo_window_test tests/swo_window_test.cpp)
+target_link_libraries(swo_window_test PRIVATE gui Qt6::Test)
 add_executable(board_test tests/board_test.cpp)
 target_link_libraries(board_test PRIVATE gui Qt6::Test)
 # The same checks over each kind of connection. Also needs the board.

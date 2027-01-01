@@ -1075,6 +1075,7 @@ QJsonValue ScriptHost::stopTrace()
             case What::Idle: kind = "idle"; break;
             case What::Scheduler: kind = "scheduler"; break;
             case What::Mark: kind = "mark"; break;
+            case What::Threads: kind = "threads"; break;
             }
             QJsonObject o{{"kind", kind}, {"name", log.name(k)}};
             if (const auto s = log.stats().find(k); s != log.stats().end()) {

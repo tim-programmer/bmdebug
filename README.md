@@ -212,6 +212,10 @@ can switch each of them off to leave more for the rest.
 
 *Terminal* shows text that the firmware prints through SEGGER RTT, and sends it what you type.
 
+### SWO
+
+With a probe that can receive it, text, the profile and interrupts can also come from the chip by itself: see **SWO** in `docs/debugging.md`.
+
 ### Snapshots
 
 *Snapshot* saves what the halted target holds, for instance after a crash. Open the file later to look at variables,
@@ -406,6 +410,11 @@ A program of over 250 KB as a fourth argument also tests cancelling:
 `expression_test` checks plots of expressions against the variables in them:
 
     QT_QPA_PLATFORM=offscreen build/expression_test poc/firmware/build/poc.elf /tmp
+
+`swo_test` checks text, samples and interrupts through SWO, and their times, and `swo_window_test` the same in the window. The probe has to support it:
+
+    build/swo_test poc/firmware/build/poc.elf
+    QT_QPA_PLATFORM=offscreen build/swo_window_test poc/firmware/build/poc.elf /tmp
 
 `event_test` checks the events of `poc/events` against that program's own record. It needs the FreeRTOS kernel and SEGGER's target sources:
 

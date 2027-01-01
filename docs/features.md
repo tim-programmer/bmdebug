@@ -29,6 +29,7 @@ of them was tried out. What the app can do already is in `README.md` and `docs/d
 - **A choice of core** on chips with several, one at a time: see `docs/debugging.md`.
 - **Our own J-Link support instead of libjaylink**, which is GPL. It works with real J-Links on Windows, but the tests here only have an imitation: see `docs/debugging.md`.
 - **Instructions between the lines** of the source, a **window that explains faults**, and **what it stops at by itself** among the breakpoints: see `docs/debugging.md`.
+- **SWO** with CMSIS-DAP probes: text, profile and interrupts that the chip sends by itself. See `docs/debugging.md`.
 - **Installing with CMake**, and a package for Arch Linux: see `README.md`.
 - **Colours for Alloy and Jai** in the source view, defined in `app/syntax`.
 
@@ -43,7 +44,7 @@ All asked for on 2026-12-29, in this order:
 
 ## Later, in no order yet
 
-- **SWO**: exact times, and output without polling. Needs a probe that supports it and the pin wired.
+- **More of SWO**: through SEGGER's GDB server and a J-Link, and each write to up to four variables with its time.
 
 ## Not planned
 

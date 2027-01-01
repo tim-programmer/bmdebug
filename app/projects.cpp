@@ -125,6 +125,7 @@ QJsonObject MainWindow::projectOf(const QDir &folder, const QStringList &program
     o["connection"] = QJsonObject{{"kind", kindName}, {"probe", QString::fromStdString(m_probe->id())}, {"probeName", m_probe->name()}, {"gdbServer", m_address->text()},
                                   {"swdHz", m_clock->currentData().toInt()}, {"core", m_core->currentData().toInt()}, {"serveGdb", m_gdb != nullptr}, {"haltAtResets", m_catchResets->isChecked()},
                                   {"haltAtFaults", m_catchFaults->isChecked()}};
+    o["swo"] = QJsonObject{{"on", m_swo.on}, {"baud", double(m_swo.baud)}, {"byHand", m_swo.byHand}, {"registers", m_swo.writes}, {"traceMHz", m_swo.traceMHz}};
     if (const auto c = chip())
         o["chip"] = QJsonObject{{"name", c->name}, {"vendor", c->vendor}, {"pack", toFile(folder, c->pack)}};
     if (const QString svd = svdFile(); !svd.isEmpty())
@@ -342,6 +343,8 @@ bool MainWindow::openProject(const QString &path)
     m_catchResets->setChecked(connection["haltAtResets"].toBool());
     m_catchFaults->setChecked(connection["haltAtFaults"].toBool(true));
     m_serve->setChecked(connection["serveGdb"].toBool());
+    const QJsonObject swo = o["swo"].toObject();
+    setSwo({swo["on"].toBool(), uint32_t(swo["baud"].toDouble(4e6)), swo["byHand"].toBool(), swo["registers"].toString(), swo["traceMHz"].toDouble()});
     const QJsonObject programming = o["programming"].toObject(), spectrum = o["spectrum"].toObject(), stream = o["stream"].toObject(),
                       terminal = o["terminal"].toObject(), window = o["window"].toObject();
     m_stopAtMain->setChecked(programming["stopAtMain"].toBool());

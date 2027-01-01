@@ -22,6 +22,7 @@
 #include "app/task_panel.h"
 #include "app/variable_panel.h"
 #include "probe/faults.h"
+#include "probe/log.h"
 
 #include <QRegularExpression>
 #include <QPointer>
@@ -884,6 +885,7 @@ void MainWindow::setUpMenus(QAction *openAction, QMenu *programMenu)
     connect(target, &QMenu::aboutToShow, this, [this, pack] { pack->setVisible(!svdFile().isEmpty()); });
     target->addSeparator();
     target->addActions({m_serve, m_allowScripts});
+    target->addAction(tr("SWO…"), this, &MainWindow::askSwo)->setToolTip(tr("Receives what the chip sends by itself: text, samples for the profile, and interrupts"));
     auto *whenHalted = target->addMenu(tr("On disconnecting while halted"));
     whenHalted->menuAction()->setObjectName(QStringLiteral("whenHaltedMenu"));
     auto *choices = new QActionGroup(whenHalted);
@@ -1262,6 +1264,11 @@ CodePlace MainWindow::placeOf(uint32_t address) const
 void MainWindow::updateProfile()
 {
     const bool on = !m_profileDock->isHidden();
+    if (const bool swo = on && swoProfile(); swo != m_swoProfile) {
+        m_swoProfile = swo;
+        if (!m_codeHistory.variables().empty())
+            applySelection();
+    }
     if (on == m_codeHistory.variables().empty()) {
         m_codeHistory.setVariables(on ? std::vector{Profile::counter()} : std::vector<probe::Variable>());
         applySelection();
@@ -1438,7 +1445,8 @@ void MainWindow::applySelection()
     add(TrafficPanel::Timeline, m_taskHistory.variables());
     if (!m_taskHistory.variables().empty() && m_tasks->interrupts())
         add(TrafficPanel::Timeline, {kActive});
-    add(TrafficPanel::Profile, m_codeHistory.variables());
+    if (!m_swoProfile)
+        add(TrafficPanel::Profile, m_codeHistory.variables());
     add(TrafficPanel::Script, m_scriptVariables);
     if (!sampled.empty() && !m_others.empty()) // tells with each sample which program it is from
         add(TrafficPanel::Other, {kVectors});
@@ -1739,6 +1747,8 @@ void MainWindow::updateEvents()
         m_eventLog.add(events);
     if (m_scriptEvents)
         giveEvents(events);
+    if (on && possible)
+        m_swoEvents = false;
     m_plot->setEvents(on && !m_eventLog.runs().empty() ? &m_eventLog : nullptr);
     if (!on || (m_eventTimer.isValid() && m_eventTimer.elapsed() < 250))
         return;
@@ -1748,7 +1758,8 @@ void MainWindow::updateEvents()
     using S = probe::LiveSampler::Status::Events;
     m_eventPanel->setNote(
         m_elfPath.isEmpty() ? QString()
-        : !possible ? tr("This program does not use SEGGER SystemView, or its SEGGER_SYSVIEW.c was compiled without -g.")
+        : m_swoEvents && status.state == State::Running ? (swoNote(status).isEmpty() ? tr("%L1 interrupts through SWO").arg(m_eventLog.events() / 2) + (m_eventLog.lost() ? tr(", and %L1 times some were lost. A faster SWO would help").arg(status.swoOverflows + status.swoLost) : QString()) : swoNote(status))
+        : !possible ? tr("This program does not use SEGGER SystemView, or its SEGGER_SYSVIEW.c was compiled without -g. With SWO (in the Target menu), interrupts can be seen without it.")
         : m_recording && m_eventLog.events() ? tr("%L1 events before the snapshot").arg(m_eventLog.events()) + (m_eventLog.lost() ? tr(", %L1 lost").arg(m_eventLog.lost()) : QString())
         : m_recording || status.recorded ? tr("This snapshot was saved without events.")
         : status.state != State::Running ? (m_eventLog.events() ? tr("%L1 events").arg(m_eventLog.events()) : tr("Not connected."))
@@ -1804,11 +1815,12 @@ void MainWindow::addRttWords(std::vector<uint32_t> &words) const
     if (m_terminalDock->isHidden())
         return;
     if (!at) {
-        m_terminal->setNote(tr("This program does not use SEGGER RTT."));
+        if (!m_swo.on)
+            m_terminal->setNote(tr("This program does not use SEGGER RTT. If it prints through ITM, switch SWO on in the Target menu."));
         return;
     }
     words.push_back(at);
-    if (m_rtt && m_rttAt == at && m_terminal->channel() >= 0) {
+    if (m_rtt && m_rttAt == at && m_terminal->channel() >= 0 && m_terminal->channel() < TerminalPanel::kSwo) {
         const uint32_t written = m_rtt->up[size_t(m_terminal->channel())].written();
         words.insert(words.end(), {written, written + 4});
     }
@@ -1853,6 +1865,8 @@ void MainWindow::checkRtt(const probe::Snapshot &snapshot)
         return;
     }
     const int channel = m_terminal->channel();
+    if (channel >= TerminalPanel::kSwo)
+        return;
     if (channel < 0) {
         m_terminal->setNote(tr("The firmware has no RTT buffer for output."));
         return;
@@ -2547,7 +2561,8 @@ void MainWindow::collectSamples()
             markInterrupts(*batch.variables, rows, tasks[tasks.size() > 1 ? std::min<size_t>(m_sampler.core(), tasks.size() - 1) : 0], kActive);
             m_taskHistory.append(*batch.variables, rows);
         }
-        m_codeHistory.append(*batch.variables, batch.rows);
+        if (!m_swoProfile)
+            m_codeHistory.append(*batch.variables, batch.rows);
         auto variables = *batch.variables;
         addResults(m_expressions, variables, batch.rows);
         m_polled += batch.rows.size() / (variables.size() + 1);
@@ -2626,6 +2641,7 @@ void MainWindow::tick()
     updateFault(status);
     updateTrigger();
     updateLoad();
+    updateSwo(status);
     updateProfile();
     updateEvents();
     updateTraffic(status);
@@ -3172,4 +3188,66 @@ void MainWindow::showStatus(const probe::LiveSampler::Status &status)
         warnings << (status.restarts == 1 ? tr("⚠ The target was reset at %1 s, but not from here").arg(status.restartTimes.back(), 0, 'f', 1)
                                           : tr("⚠ The target was reset %L1 times, but not from here. Last at %2 s").arg(status.restarts).arg(status.restartTimes.back(), 0, 'f', 1));
     m_warning->setText(warnings.join(QStringLiteral("   ")));
+}
+
+void MainWindow::askSwo()
+{
+    SwoDialog dialog(m_swo, this);
+    if (dialog.exec() == QDialog::Accepted)
+        setSwo(dialog.settings());
+}
+
+void MainWindow::setSwo(const SwoSettings &settings)
+{
+    m_swo = settings;
+    m_swo.save();
+    m_swoSilent.invalidate();
+}
+
+QString MainWindow::swoNote(const probe::LiveSampler::Status &status) const
+{
+    using S = probe::LiveSampler::Status::Swo;
+    if (!m_swo.on || status.state != State::Running || status.recorded)
+        return {};
+    if (status.swo == S::Failed)
+        return tr("No SWO: %1.").arg(QString::fromStdString(status.swoError));
+    if (status.swo == S::Running && m_swoSilent.isValid() && m_swoSilent.elapsed() > 2000)
+        return tr("Nothing comes through SWO. Is the pin connected to the probe? The log tells how it was set up.");
+    return {};
+}
+
+void MainWindow::updateSwo(const probe::LiveSampler::Status &status)
+{
+    std::optional<probe::SwoConfig> wanted;
+    const auto &program = runningProgramData();
+    const bool sysview = program.rttAddress && program.find("_SYSVIEW_Globals.LastTxTimeStamp");
+    if (m_swo.on) {
+        try {
+            wanted = m_swo.config();
+            wanted->profile = !m_profileDock->isHidden() && reads(TrafficPanel::Profile);
+            wanted->interrupts = !m_eventDock->isHidden() && !sysview && reads(TrafficPanel::Events);
+        } catch (const std::exception &e) { // only from a file that somebody else wrote
+            probe::logProblem(QStringLiteral("No SWO: %1").arg(QString::fromUtf8(e.what())).toStdString());
+            m_swo.on = false;
+        }
+    }
+    m_sampler.setSwo(wanted);
+    m_swoEvents = wanted && wanted->interrupts;
+    m_terminal->setSwo(m_swo.on);
+
+    // With the interrupts or samples on, there is always something. The synchronisation comes anyway.
+    if (status.swo != probe::LiveSampler::Status::Swo::Running || status.core != probe::RunControl::State::Running || std::exchange(m_swoSeen, status.swoBytes) != status.swoBytes)
+        m_swoSilent.invalidate();
+    else if (!m_swoSilent.isValid())
+        m_swoSilent.start();
+
+    const auto got = m_sampler.pollSwo();
+    for (const auto &t : got.texts)
+        m_terminal->appendSwo(t.port, t.bytes, t.time);
+    if (m_terminal->channel() >= TerminalPanel::kSwo)
+        m_terminal->setNote(swoNote(status));
+    if (m_swoProfile && !got.counters.empty() && !m_codeHistory.variables().empty())
+        m_codeHistory.append({Profile::counter()}, got.counters);
+    if (m_swoEvents)
+        m_eventLog.add(got.events);
 }

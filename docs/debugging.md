@@ -301,6 +301,29 @@ buffers through the ELF, so the control block has to be a variable of SEGGER's n
 - Colours and other control codes are left out, and SEGGER's virtual terminals are shown as one.
 - A buffer that is being plotted as a stream is not read here. Two buffers at once work.
 
+## SWO
+
+Cortex-M3, M4, M7, M33 and the like can send by themselves, through one pin, what is going on. **SWO…** in the Target menu switches it on:
+
+- **Text** that the firmware writes to the ITM, for instance with `ITM_SendChar()`, comes in the Terminal as the channel **SWO**. Other stimulus
+  ports that send something get a channel each.
+- **The profile** then uses samples that the chip sends, so none have to be read in between those for the plots. Their interval changes all the time,
+  as samples at an even pace would always catch a timer's interrupt at the same few places.
+- **Events** shows when each interrupt began and ended, to the cycle, without anything in the firmware. What is not in an interrupt is one row, since
+  the chip knows nothing of tasks. If the program has SystemView, that is used instead.
+
+It needs a CMSIS-DAP probe that can receive SWO as a UART, such as the MCU-Link, and the pin wired to it. debugprobe on a Pico cannot, and J-Links and
+GDB servers are not supported so far. Nor are the Cortex-M0, M0+ and M23, which have no SWO, and the second core of a chip.
+
+- On the MCXN947, with interrupts 10,000 times a second and 7,400 samples a second, nothing was lost at 4 and 8 Mbaud, and plots
+  still had 16,000 samples a second, of 17,900 without. 12 Mbaud was too fast for the MCU-Link.
+- If there is more to say than the pin can carry, the chip drops some, and Events says so. Shortly before that, times get late: at 2 Mbaud, the same
+  interrupts seemed to take 24% of the time instead of 15% with the profile open too. Alone they were right.
+- When text was sent is known to about a millisecond. From one interrupt to the next, times are exact.
+- Each chip has its own way of connecting the pin and the trace clock. The app knows that of the MCX N and the nRF52840 (not tested), and only changes
+  those registers while SWO is on. For others, either the firmware does it, or **By these registers** takes what to write, one to a line, and the trace
+  clock. The log tells what was set up.
+
 ## Profile
 
 *Profile* (Alt+5) shows which functions take the time, without any change to the firmware. While it is open, each

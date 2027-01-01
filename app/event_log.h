@@ -11,7 +11,7 @@
 
 class EventLog {
 public:
-    enum class What : uint8_t { Unknown, Paused, Interrupt, Task, Timer, Idle, Scheduler, Mark };
+    enum class What : uint8_t { Unknown, Paused, Interrupt, Task, Timer, Idle, Scheduler, Mark, Threads }; // snapshots have these numbers
     using Key = uint64_t; // what, and which
     static Key key(What what, uint32_t id = 0) { return uint64_t(what) << 32 | id; }
     static What what(Key k) { return What(k >> 32); }

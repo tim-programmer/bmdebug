@@ -92,7 +92,7 @@ bool EventLog::read(QDataStream &s)
     };
     const auto anyKey = [&] {
         const Key k = whole();
-        good = good && k >> 32 <= uint64_t(What::Mark);
+        good = good && k >> 32 <= uint64_t(What::Threads);
         return k;
     };
     const auto each = [&](size_t most, auto one) {
@@ -234,7 +234,7 @@ void EventLog::add(const std::vector<probe::TargetEvent> &events)
 {
     for (const auto &e : events) {
         const double t = e.time;
-        m_events += e.kind != Kind::Lost && e.kind != Kind::Paused && e.kind != Kind::Resumed;
+        m_events += e.kind != Kind::Lost && e.kind != Kind::Threads && e.kind != Kind::Paused && e.kind != Kind::Resumed;
         const auto note = [&](Note::Level level, QString text) {
             m_notesGone += m_notes.size() == kMostNotes;
             put(m_notes, {level, t, std::move(text)}, kMostNotes);
@@ -273,6 +273,10 @@ void EventLog::add(const std::vector<probe::TargetEvent> &events)
             m_stack.clear();
             m_scheduling = false;
             setBase(e.kind == Kind::Idle ? key(What::Idle) : task, t);
+            break;
+        case Kind::Threads:
+            m_stack.clear();
+            setBase(key(What::Threads), t);
             break;
         case Kind::TaskStops: setBase(key(What::Scheduler), t); break;
         case Kind::TaskReady:
@@ -360,6 +364,7 @@ QString EventLog::name(Key k) const
     case What::Scheduler: return QObject::tr("scheduler");
     case What::Mark: return QObject::tr("Mark %1").arg(id(k));
     case What::Paused: return QObject::tr("halted");
+    case What::Threads: return QObject::tr("no interrupt");
     case What::Unknown: break;
     }
     return QObject::tr("unknown");

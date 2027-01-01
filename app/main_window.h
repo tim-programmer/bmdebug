@@ -7,6 +7,7 @@
 #include "probe/faults.h"
 #include "probe/rtt.h"
 #include "app/profile.h"
+#include "app/swo_dialog.h"
 #include "probe/core_file.h"
 #include "app/task_load.h"
 #include "probe/stages.h"
@@ -73,6 +74,7 @@ public:
     QString shownProgram() const { return m_shown ? m_shown->path : m_elfPath; }
     // The program whose code the core is in, as far as that is known.
     QString runningProgram() const { return m_running; }
+    void setSwo(const SwoSettings &settings);
     FaultDialog *faultDialog() const { return m_faultDialog; }
     void setCatchFaults(bool on) { m_catchFaults->setChecked(on); } // halt at faults, while GDB is there
     void setCatchResets(bool on); // halt when something else resets the target
@@ -230,6 +232,10 @@ private:
     QString faultText() const;
     void showBuiltIns(); // in the breakpoints window
     void setUpFaults();
+    void askSwo();
+    void updateSwo(const probe::LiveSampler::Status &status);
+    QString swoNote(const probe::LiveSampler::Status &status) const; // empty: all is well
+    bool swoProfile() const { return m_swo.on && m_sampler.status().swo == probe::LiveSampler::Status::Swo::Running && m_sampler.status().swoSamples > 0; }
     void updateFault(const probe::LiveSampler::Status &status);
     void showFault(const probe::FaultReport &report, bool withGdb, bool lockedUp);
     QString haltText(const probe::LiveSampler::Status &status);
@@ -458,6 +464,11 @@ private:
     QElapsedTimer m_tasksTimer, m_loadTimer, m_countTimer;
     std::set<uint32_t> m_ran;             // tasks that ran at all, for the timeline
     std::map<uint32_t, probe::RtosTask> m_seen; // as last known, even if they are gone
+    SwoSettings m_swo = SwoSettings::load();
+    bool m_swoProfile = false; // so the program counter need not be read
+    bool m_swoEvents = false;  // they come from there, as the firmware does not use SystemView
+    QElapsedTimer m_swoSilent; // since there was something
+    uint64_t m_swoSeen = 0;
     FaultDialog *m_faultDialog;
     QAction *m_explainFault;
     QElapsedTimer m_faultSince;    // valid while there is a fault

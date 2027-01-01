@@ -4,6 +4,8 @@
 
 #include <QStringDecoder>
 #include <QWidget>
+#include <map>
+#include <optional>
 
 class QCheckBox;
 class QComboBox;
@@ -17,6 +19,10 @@ public:
     explicit TerminalPanel(QWidget *parent = nullptr);
 
     void setChannels(const probe::RttChannels *channels); // null: none to be had
+    // With SWO, each of the firmware's stimulus ports that sends something is a channel too.
+    static constexpr int kSwo = 1000; // the channel of port 0
+    void setSwo(bool on);
+    void appendSwo(uint32_t port, const probe::Bytes &bytes, double seconds); // kept for later if it is not shown
     void setNote(const QString &text); // empty: none
     // `text` came in `seconds` after the start of the measurement.
     void append(const probe::Bytes &bytes, double seconds);
@@ -43,6 +49,15 @@ private:
     QLineEdit *m_input;
     QCheckBox *m_times;
     QLabel *m_note;
+    void fillChannels();
+    void showKept();
+    struct Kept {
+        probe::Bytes bytes;
+        double seconds;
+    };
+    std::map<uint32_t, std::vector<Kept>> m_swo; // by port
+    bool m_hasSwo = false;
+    std::optional<probe::RttChannels> m_channels;
     probe::RttFilter m_filter;
     QStringDecoder m_decoder{QStringDecoder::Utf8};
     bool m_lineStart = true;

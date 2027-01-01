@@ -2,13 +2,17 @@
 #include "app/breakpoint_panel.h"
 #include "app/fault_dialog.h"
 #include "app/source_view.h"
+#include "app/swo_dialog.h"
+#include "app/terminal_panel.h"
 
 #include <QApplication>
+#include <QPlainTextEdit>
 #include <QPushButton>
 #include <QSignalSpy>
 #include <QTest>
 #include <QTextBlock>
 #include <QTreeWidget>
+#include <cstring>
 
 class WidgetTest : public QObject {
     Q_OBJECT
@@ -91,6 +95,40 @@ private slots:
         panel.show({});
         QCOMPARE(text(), "Any fault- Reset+ ");
         QVERIFY(toggled.size() == 1);
+    }
+
+    void swoDialog()
+    {
+        SwoDialog dialog({true, 3'000'000, false, "", 0});
+        QVERIFY(dialog.settings().on && dialog.settings().baud == 3'000'000 && dialog.okButton()->isEnabled() && dialog.settings().config().writes.empty());
+        SwoDialog wrong({true, 2'000'000, true, "0x10 = 1\nnonsense", 16});
+        QVERIFY(!wrong.okButton()->isEnabled());
+        wrong.findChild<QPlainTextEdit *>()->setPlainText("0x10 = 1");
+        QVERIFY(wrong.okButton()->isEnabled());
+        const auto c = wrong.settings().config();
+        QVERIFY(c.traceHz == 16'000'000 && c.writes.size() == 1);
+    }
+
+    void swoInTerminal()
+    {
+        TerminalPanel t;
+        const auto bytes = [](const char *s) { return probe::Bytes(s, s + strlen(s)); };
+        t.appendSwo(0, bytes("no"), 0); // it is off
+        QCOMPARE(t.channel(), -1);
+        t.setSwo(true);
+        QCOMPARE(t.channel(), TerminalPanel::kSwo);
+        t.appendSwo(0, bytes("one\n"), 0);
+        t.appendSwo(3, bytes("three\n"), 0);
+        QCOMPARE(t.output()->toPlainText(), "one\n");
+        probe::RttChannels rtt; // comes up, and the choice stays
+        rtt.up.resize(1);
+        rtt.up[0].size = 100;
+        t.setChannels(&rtt);
+        QCOMPARE(t.channel(), TerminalPanel::kSwo);
+        t.select(TerminalPanel::kSwo + 3);
+        QCOMPARE(t.output()->toPlainText(), "one\nthree\n");
+        t.setSwo(false);
+        QCOMPARE(t.channel(), 0);
     }
 
     void faultDialog()

@@ -29,6 +29,7 @@
 #include "probe/mem_ap.h"
 #include "probe/swd_bits.h"
 #include "probe/source_lines.h"
+#include "probe/swo.h"
 #include "app/profile.h"
 #include "probe/stages.h"
 #include "probe/rtos.h"
@@ -2089,6 +2090,62 @@ private slots:
         QVERIFY(all[0].address == 0x10000 && all[0].function == "helper" && all[0].code == "03 4a" && all[0].text.startsWith("ldr\tr2"));
         QVERIFY(all[1].address == 0x10004 && all[1].function == "A<int>::f(std::vector<int>)");
         QVERIFY(all[2].function.isEmpty() && all[2].text == "bx\tlr");
+    }
+
+    void swoPackets()
+    {
+        using Kind = probe::SwoItem::Kind;
+        // As the MCXN947 sent them: samples of the program counter, "abc!" and the tick's interrupt.
+        const probe::Bytes bytes{0x17, 0xb8, 0x01, 0x02, 0x20, 0xc0, 0xff, 0x3f, 0x03, 0x61, 0x62, 0x63, 0x21, 0xc0, 0xe4, 0x03, 0x0e, 0x0f, 0x10, 0xc0, 0x9a, 0x21,
+                                 0x0e, 0x0f, 0x20, 0x0e, 0x00, 0x30, 0x30, 0, 0, 0, 0, 0, 0x80, 0x09, 0x58, 0x70, 0x15, 0x00, 0x10};
+        const auto check = [&](const std::vector<probe::SwoItem> &all, uint64_t start) {
+            QCOMPARE(all.size(), 8u);
+            QVERIFY(all[0].kind == Kind::Pc && all[0].value == 0x200201b8 && all[0].cycles == start + 8192);
+            QVERIFY(all[1].kind == Kind::Text && all[1].id == 0 && all[1].size == 4 && all[1].value == 0x21636261 && all[1].cycles == start + 8192 + 485);
+            QVERIFY(all[2].kind == Kind::Enter && all[2].id == 15 && all[2].cycles == start + 8677 + 4251);
+            QVERIFY(all[3].kind == Kind::Exit && all[3].id == 15 && all[4].kind == Kind::Return && all[4].id == 0 && all[4].cycles == start + 12928 + 4);
+            QVERIFY(all[5].kind == Kind::Text && all[5].id == 1 && all[6].kind == Kind::Overflow && all[7].kind == Kind::Asleep && all[7].cycles == start + 12932 + 2);
+        };
+        for (size_t cut = 0; cut <= bytes.size(); cut++) { // anywhere
+            probe::SwoDecoder decoder;
+            std::vector<probe::SwoItem> all;
+            decoder.feed(std::span(bytes).first(cut), all);
+            decoder.feed(std::span(bytes).subspan(cut), all);
+            check(all, 0);
+            QCOMPARE(decoder.skipped(), 0u);
+        }
+        // After a loss it goes on at the next synchronisation, and says so.
+        probe::SwoDecoder decoder;
+        std::vector<probe::SwoItem> all;
+        decoder.lost();
+        decoder.feed(std::span(bytes).subspan(3), all);
+        QVERIFY(all.size() == 4 && all[0].kind == Kind::Lost && all[1].id == 1 && decoder.skipped() > 0);
+        // Nonsense does not stop it, and nor does it pile up without time stamps.
+        probe::SwoDecoder random;
+        all.clear();
+        uint32_t x = 1;
+        probe::Bytes noise(200'000);
+        for (auto &b : noise)
+            b = uint8_t((x = x * 1664525 + 1013904223) >> 24);
+        random.feed(noise, all);
+        probe::SwoDecoder timeless;
+        all.clear();
+        timeless.feed(probe::Bytes(100'000, 0x01), all);
+        QVERIFY(all.size() > 30'000);
+    }
+
+    void swoSettings()
+    {
+        using W = std::vector<std::pair<uint32_t, uint32_t>>;
+        QCOMPARE(probe::parseWrites("0x40000268 = 0x0 # clock\n\n  1024=12\n"), (W{{0x40000268, 0}, {1024, 12}}));
+        for (const char *wrong : {"0x40000268", "0x40000269 = 1", "x = 1", "4 = 1 2", "4 = 0x100000000", "4 = -1"})
+            QVERIFY_THROWS_EXCEPTION(std::runtime_error, probe::parseWrites(wrong));
+        for (const double hz : {12e6, 48e6, 150e6, 600e6})
+            for (const uint32_t baud : {500'000u, 2'000'000u, 8'000'000u}) {
+                const auto [cycles, bits] = probe::SwoSetup::interval(hz, baud, false);
+                QCOMPARE(cycles, (bits >> 9 & 1 ? 1024 : 64) * ((bits >> 1 & 15) + 1));
+                QVERIFY(hz / cycles * 80 <= 0.4 * baud || cycles == 16384);
+            }
     }
 
     void faultBits()

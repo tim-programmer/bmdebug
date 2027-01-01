@@ -30,6 +30,8 @@ public:
     using std::runtime_error::runtime_error;
 };
 
+class SwoPort;
+
 class Connection {
 public:
     virtual ~Connection() = default;
@@ -42,6 +44,8 @@ public:
     virtual bool recorded() const { return false; }
     // Whether Endpoint::mailbox was needed, and worked. The chip was reset then.
     virtual bool unlocked() const { return false; }
+    // For what the chip sends by itself. Null if this connection cannot receive it.
+    virtual SwoPort *swo() { return nullptr; }
     virtual std::string details() const { return {}; } // for the log
 };
 

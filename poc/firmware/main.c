@@ -107,6 +107,20 @@ static void audio_block(void)
 }
 
 /* Text through RTT buffer 0: a line now and then, and an echo of what comes in. */
+/* "swo 0000005000\n" every 5000 ticks through the ITM, if a debugger has switched it on: four bytes
+ * per tick, and only if there is room, so nothing ever waits. */
+static void swo_output(uint32_t n)
+{
+    static union { char text[16]; uint32_t words[4]; } line = {"swo 0000000000\n"};
+    if (!(*(volatile uint32_t *)0xE0000E80u & 1u)) return; /* ITM_TCR */
+    const uint32_t i = n % 5000u;
+    if (i >= 4) return;
+    if (i == 0)
+        for (uint32_t k = 13, v = n; k > 3; k--, v /= 10u) line.text[k] = (char)('0' + v % 10u);
+    volatile uint32_t *port = (volatile uint32_t *)0xE0000000u;
+    if (*port & 1u) *port = line.words[i];
+}
+
 static void text_output(uint32_t n)
 {
 #ifdef HAVE_RTT
@@ -160,6 +174,7 @@ void SysTick_Handler(void)
     }
     if (n % BLOCK_TICKS == 0) audio_block();
     text_output(n);
+    swo_output(n);
 }
 
 /* Distinct loop so a crash is obvious in a debugger. */

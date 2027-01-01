@@ -26,6 +26,7 @@ struct TargetEvent {
         Mark, MarkStart, MarkStop, MarkNamed,
         InterruptNamed,
         Message,      // `value`: 0 for a message, 1 for a warning, 2 for an error
+        Threads,      // whatever is no interrupt goes on, which is all that SWO tells
         Paused, Resumed, // not from the firmware: the core was halted
     };
     Kind kind = Kind::Lost;
