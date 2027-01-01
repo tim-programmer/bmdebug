@@ -147,6 +147,35 @@ int main(int argc, char **argv)
     WAIT(words() > before + 50'000);
     const auto written = w.writes(0).end();
     WAIT(w.writes(0).end() > written + 5000);
+
+    std::puts("-- in a snapshot");
+    w.sampler().call([](Memory &, RunControl &c) { c.halt(); });
+    WAIT(w.status().core == RunControl::State::Halted);
+    QTest::qWait(300);
+    const auto table = [&] {
+        std::vector<std::pair<double, double>> rows;
+        const auto &h = w.writes(0);
+        for (uint64_t i = h.end() - std::min<uint64_t>(h.end(), 5000); i < h.end(); i++)
+            rows.emplace_back(h.time(i), h.value(0, i));
+        return rows;
+    };
+    const auto live = table();
+    const QString file = temp.filePath("writes.core");
+    CHECK(w.saveSnapshot(file));
+    WAIT(!w.savingSnapshot());
+    w.sampler().call([](Memory &, RunControl &c) { c.resume(); });
+    CHECK(w.openSnapshot(file));
+    WAIT(w.status().recorded && w.writes(0).end() >= 5000);
+    CHECK(live.size() == 5000 && table() == live && w.tracedNames() == QStringList("g_counter"));
+    CHECK(w.writes(0).variables().front().name == "g_counter (each write)" && !w.setTraced("g_sine", true, &error) && error.contains("none in this snapshot"));
+    w.plot()->setSpan(0.003);
+    QTest::qWait(300);
+    w.grab().save(shots + "/writes-snapshot.png");
+    CHECK(w.setTraced("g_counter", false) && w.writes(0).variables().empty() && w.setTraced("g_counter", true) && table() == live);
+    w.start(); // the board again, with what was chosen for it
+    WAIT(w.status().state == LiveSampler::State::Running && !w.status().recorded);
+    CHECK(w.tracedNames() == QStringList("g_counter"));
+    WAIT(w.writes(0).end() > 5000);
     CHECK(w.setTraced("g_counter", false) && w.tracedNames().isEmpty());
 
     std::puts("-- off: the profile goes on by reading");

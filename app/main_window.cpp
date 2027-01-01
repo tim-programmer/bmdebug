@@ -3235,7 +3235,9 @@ QStringList MainWindow::tracedNames() const
 
 void MainWindow::askTraced(const QString &path, bool on)
 {
-    if (on && !m_swo.on) {
+    if (on && !m_recording && refuseInSnapshot())
+        return;
+    if (on && !m_recording && !m_swo.on) {
         SwoSettings settings = m_swo;
         settings.on = true;
         SwoDialog dialog(settings, this);
@@ -3265,6 +3267,24 @@ bool MainWindow::setTraced(const QString &path, bool on, QString *error)
         m_writes[m_traced.size() - 1].clear();
         m_traced.erase(known);
         m_writeSlots.erase(m_writeSlots.begin() + i);
+    } else if (known == m_traced.end() && m_recording) {
+        const auto &all = m_recording->writes;
+        const auto t = std::find_if(all.begin(), all.end(), [&](const auto &w) { return w.variables.front().name == (path + eachWrite()).toStdString(); });
+        if (t == all.end())
+            return fail(tr("there are none in this snapshot"));
+        int slot = m_recording->writeSlots[size_t(t - all.begin())];
+        for (const auto *slots_ : {&m_slots, &m_streamSlots, &m_writeSlots})
+            if (std::find(slots_->begin(), slots_->end(), slot) != slots_->end())
+                slot = freeSlot();
+        if (slot < 0 || m_traced.size() == kTraced)
+            return fail(tr("at most %1 lines can be plotted").arg(PlotWidget::kColors));
+        auto &history = m_writes[m_traced.size()];
+        history.setVariables(t->variables);
+        history.setSteps(true);
+        t->fill(history);
+        m_traced.push_back(t->variables.front());
+        m_traced.back().name = path.toStdString();
+        m_writeSlots.push_back(slot);
     } else if (known == m_traced.end()) {
         auto variable = m_program.find(path.toStdString());
         for (const auto &o : m_others)
@@ -3281,7 +3301,7 @@ bool MainWindow::setTraced(const QString &path, bool on, QString *error)
         if (slot < 0)
             return fail(tr("at most %1 lines can be plotted").arg(PlotWidget::kColors));
         probe::Variable lane = *variable;
-        lane.name += tr(" (each write)").toStdString();
+        lane.name += eachWrite().toStdString();
         m_writes[m_traced.size()].setVariables({lane});
         m_writes[m_traced.size()].setSteps(true);
         m_traced.push_back(*variable);
@@ -3351,7 +3371,7 @@ void MainWindow::updateSwo(const probe::LiveSampler::Status &status)
             wanted = m_swo.config();
             wanted->profile = !m_profileDock->isHidden() && reads(TrafficPanel::Profile);
             wanted->interrupts = !m_eventDock->isHidden() && !sysview && reads(TrafficPanel::Events);
-            for (const auto &v : m_traced)
+            for (const auto &v : m_recording ? std::vector<probe::Variable>() : m_traced)
                 wanted->traced.push_back({v.address, uint32_t(probe::typeSize(v.type))});
         } catch (const std::exception &e) { // only from a file that somebody else wrote
             probe::logProblem(QStringLiteral("No SWO: %1").arg(QString::fromUtf8(e.what())).toStdString());
@@ -3368,7 +3388,7 @@ void MainWindow::updateSwo(const probe::LiveSampler::Status &status)
     else if (!m_swoSilent.isValid())
         m_swoSilent.start();
 
-    if (const QString note = m_traced.empty() || status.state != State::Running ? QString()
+    if (const QString note = m_traced.empty() || m_recording || status.state != State::Running ? QString()
                              : !m_swo.on ? tr("Writes are only recorded with SWO on, in the Target menu.")
                              : !swoNote(status).isEmpty() ? swoNote(status)
                              : !status.swoWritesError.empty() ? tr("Writes are not recorded: %1.").arg(QString::fromStdString(status.swoWritesError)) : QString();

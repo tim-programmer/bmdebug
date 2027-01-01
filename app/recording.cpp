@@ -1,4 +1,5 @@
 #include "app/recording.h"
+#include "probe/swo.h"
 
 #include <QDataStream>
 #include <QIODevice>
@@ -126,6 +127,11 @@ QByteArray Recording::pack() const
     s << quint32(counts.size());
     for (auto it = counts.begin(); it != counts.end(); ++it)
         s << quint32(it.key()) << quint64(it.value());
+    s << quint32(writes.size());
+    for (size_t i = 0; i < writes.size(); i++) {
+        writeTable(s, writes[i]);
+        s << qint32(writeSlots[i]);
+    }
     return qCompress(out);
 }
 
@@ -166,6 +172,20 @@ std::optional<Recording> Recording::unpack(const QByteArray &data)
         quint64 times = 0;
         s >> address >> times;
         r.counts[address] = times & 0xFFFFFFFFFFFF; // so that adding them up is safe
+    }
+    if (s.status() == QDataStream::Ok && s.atEnd()) // from before there were writes in it
+        return r;
+    s >> count;
+    if (count > probe::SwoConfig::kMostTraced)
+        return std::nullopt;
+    for (quint32 i = 0; i < count; i++) {
+        qint32 slot = 0;
+        const bool good = readTable(s, r.writes.emplace_back(), 1);
+        s >> slot;
+        const auto taken = [&](const std::vector<int> &slots_) { return std::find(slots_.begin(), slots_.end(), slot) != slots_.end(); };
+        if (!good || r.writes.back().variables.empty() || slot < 0 || slot >= 8 || taken(r.slots_) || taken(r.writeSlots))
+            return std::nullopt;
+        r.writeSlots.push_back(slot);
     }
     if (s.status() != QDataStream::Ok)
         return std::nullopt;

@@ -456,7 +456,7 @@ changed then. **Close** ends that.
   registers that reading may change are skipped, unless *Keep reading it* is on for them. They are read last: if one hangs the chip, the
   snapshot has everything before it and the app says which it was. The core is halted, but timers may go on
   until they are read. Do not tick peripherals that hold keys if you pass the file on.
-- **The last 10 seconds before the halt** are in it: what was plotted, the stream, the tasks' timeline, and the events and the
+- **The last 10 seconds before the halt** are in it: what was plotted, the stream, each write to a variable if that was on, the tasks' timeline, and the events and the
   profile if their panels were open. The table and messages of the events, and the whole profile, cover all the time since the start or **Start over**.
   Opening it shows what was plotted then; your own choice of variables comes back with **Connect**. Only variables that were
   plotted have a past: tick them before the crash. Terminal text that was already read is not kept.

@@ -139,6 +139,9 @@ bool MainWindow::saveSnapshot(const QString &path)
     for (const auto *h : {&m_history, &m_streamHistory, &m_taskHistory, &m_codeHistory})
         if (!h->empty() && !h->variables().empty())
             end = std::max(end, h->time(h->end() - 1));
+    for (const auto &h : m_writes)
+        if (!h.empty())
+            end = std::max(end, h.time(h.end() - 1));
     const double from = end - Recording::kSeconds;
     Recording recording;
     recording.samples = {m_history, from};
@@ -146,6 +149,11 @@ bool MainWindow::saveSnapshot(const QString &path)
         recording.slots_ = m_slots;
     recording.stream = {m_streamHistory, from};
     recording.tasks = {m_taskHistory, from};
+    for (size_t i = 0; i < m_traced.size(); i++)
+        if (Recording::Table t(m_writes[i], from); !t.rows.empty()) {
+            recording.writes.push_back(std::move(t));
+            recording.writeSlots.push_back(m_writeSlots[i]);
+        }
     recording.resets = m_plot->resets();
     if (profile) {
         m_profile.take(m_codeHistory);
@@ -389,6 +397,8 @@ void MainWindow::showRecording(Recording recording)
     m_streamHistory.setVariables({});
     m_profile.restore(m_recording->counts, m_recording->code.rows.size() / 2);
     m_profileTimer.invalidate();
+    for (const auto &t : m_recording->writes)
+        setTraced(QString::fromStdString(t.variables.front().name).remove(eachWrite()), true);
     applySelection(); // fills the plot too
     if (!m_recording->counts.isEmpty())
         m_profileDock->show();
@@ -410,6 +420,7 @@ void MainWindow::leaveRecording()
 {
     if (!m_recording)
         return;
+    clearTraced();
     m_recording.reset();
     m_selected.clear();
     m_expressions.clear();

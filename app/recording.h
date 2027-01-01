@@ -21,10 +21,12 @@ struct Recording {
     std::vector<int> slots_;      // colours of `samples`
     std::vector<double> resets;
     EventLog events;
+    std::vector<Table> writes;     // each write to some variables, in a table each
+    std::vector<int> writeSlots;   // their colours
     Table code; // the program counter, for the profile
     QHash<uint32_t, uint64_t> counts; // of that, also from before
 
-    bool empty() const { return counts.isEmpty() && samples.rows.empty() && stream.rows.empty() && tasks.rows.empty() && events.runs().empty(); }
+    bool empty() const { return counts.isEmpty() && samples.rows.empty() && writes.empty() && stream.rows.empty() && tasks.rows.empty() && events.runs().empty(); }
     QByteArray pack() const;
     // Nothing if it is damaged, or from a newer version. It may come from someone else.
     static std::optional<Recording> unpack(const QByteArray &data);

@@ -3661,6 +3661,11 @@ private slots:
         code.append({Profile::counter()}, std::vector<double>{90, 0x100, 91, 0x102, 92, 0x100});
         r.code = {code, 90.5};
         r.counts = {{0x100, 5}, {0x102, 1}, {0x104, uint64_t(1) << 40}};
+        History written(1 << 10);
+        written.setVariables({v[0]});
+        written.append({v[0]}, std::vector<double>{90, 1, 90.5, 2, 91, 3});
+        r.writes = {{written, 90.2}, {written, 0}};
+        r.writeSlots = {1, 3};
         r.events.forgetBefore(90);
         QVERIFY(r.events.runs().size() == 4 && r.events.runs()[0].begin == 90 && r.events.waits().empty() && r.events.marked().size() == 1);
         const QByteArray packed = r.pack();
@@ -3668,6 +3673,7 @@ private slots:
         QVERIFY(back && back->samples.variables == v && back->slots_ == r.slots_ && back->resets == r.resets && back->stream.rows.empty());
         QVERIFY(back->samples.rows.size() >= 400 && back->samples.rows.size() <= 408 && back->samples.rows.size() == r.samples.rows.size());
         QCOMPARE(std::memcmp(back->samples.rows.data(), r.samples.rows.data(), 8 * r.samples.rows.size()), 0);
+        QVERIFY(back->writes.size() == 2 && back->writeSlots == r.writeSlots && back->writes[0].variables == std::vector{v[0]} && back->writes[0].rows == std::vector<double>({90.5, 2, 91, 3}));
         QVERIFY(back->counts == r.counts && back->code.rows == std::vector<double>({91, 0x102, 92, 0x100}));
         Profile profile([](uint32_t) { return CodePlace{"f", "f.c", 1}; });
         profile.restore(back->counts, 2);
@@ -3693,8 +3699,10 @@ private slots:
         int old = 0;
         QVERIFY(!Recording::unpack({}) && !Recording::unpack(packed.left(packed.size() / 2)) && !Recording::unpack(QByteArray(8, char(0xFF))));
         for (qsizetype i = 0; i < plain.size(); i += 1 + (i > 200 && i < plain.size() - 900) * 37) {
-            if (const auto x = Recording::unpack(qCompress(plain.left(i)))) // as it was before there were profiles
-                QVERIFY(x->counts.isEmpty() && x->code.rows.empty() && x->events.runs().size() == 4 && !old++);
+            if (const auto x = Recording::unpack(qCompress(plain.left(i)))) { // as it was before there were profiles, and then writes
+                QVERIFY(x->counts.isEmpty() == x->code.rows.empty() && x->counts.isEmpty() == !old && x->writes.empty() && x->events.runs().size() == 4);
+                QVERIFY(old++ < 2);
+            }
             for (const int with : {0xFF, 0x80, 0x01}) {
                 QByteArray wrong = plain;
                 wrong[i] = char(wrong[i] ^ with);

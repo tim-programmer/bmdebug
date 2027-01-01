@@ -254,6 +254,7 @@ private:
     bool m_partTold = false;
     QString m_writesNote;
     QStringList m_ownTraced; // the user's choice, while there is a recording
+    static QString eachWrite() { return tr(" (each write)"); } // behind the name of such a line
     void clearTraced();
     void askTraced(const QString &path, bool on);
     void addWrites(const std::vector<probe::LiveSampler::SwoData::Write> &writes);
