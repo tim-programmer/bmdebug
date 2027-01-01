@@ -1,0 +1,170 @@
+// A RISC-V program in the real window: plots, source, steps, call stack and registers. Loads poc/riscv into the RAM of an RP2350, and
+// starts the program in its flash again at the end. Needs a GDB for RISC-V.
+// Usage: riscv_window_test ELF SCREENSHOT_DIR [PROBE_SERIAL], or with BMDEBUG_PROBE set to that
+#include "app/cpu_panel.h"
+#include "app/debugger.h"
+#include "app/main_window.h"
+#include "app/plot_widget.h"
+#include "app/source_view.h"
+#include "probe/cmsis_dap.h"
+#include "probe/connection.h"
+#include "probe/flash.h"
+#include "probe/riscv_memory.h"
+
+#include <QApplication>
+#include <QFile>
+#include <QLabel>
+#include <QSettings>
+#include <QStandardPaths>
+#include <QStatusBar>
+#include <QTest>
+#include <QTreeWidget>
+#include <cstdio>
+
+static int failures = 0;
+#define CHECK(x) ((x) ? void(std::printf("ok    %s\n", #x)) : void((std::printf("FAIL  %s\n", #x), failures++)))
+#define WAIT(x) CHECK(QTest::qWaitFor([&] { return bool(x); }, 5000))
+
+using State = GdbSession::State;
+
+int main(int argc, char **argv)
+{
+    std::setvbuf(stdout, nullptr, _IOLBF, 0);
+    QStandardPaths::setTestModeEnabled(true);
+    QApplication app(argc, argv);
+    QApplication::setOrganizationName("bmdebug-test");
+    QApplication::setApplicationName("bmdebug-riscv-test");
+    if (argc < 3)
+        return std::puts("usage: riscv_window_test ELF SCREENSHOT_DIR"), 2;
+    QSettings().clear();
+    const QString shots = argv[2];
+    std::printf("      GDB: %s\n", qPrintable(GdbSession::findGdb(true)));
+    try {
+        {
+            probe::CmsisDap link;
+            probe::RiscvMemory::restartAs(link, 8'000'000, 3, 3);
+        }
+        {
+            const auto c = probe::connect({});
+            probe::ProgramProgress progress;
+            probe::programTarget(c->memory(), c->core(), {}, probe::readImage(argv[1]), probe::AfterProgram::Run, progress);
+            c->core().detach();
+        }
+        MainWindow w;
+        w.resize(1500, 900);
+        w.show();
+        w.activateWindow();
+        CHECK(QTest::qWaitForWindowActive(&w, 1000));
+        CHECK(w.openElf(argv[1]));
+        CHECK(w.setPlotted("g_counter", true) && w.setPlotted("g_live.half", true));
+        Debugger &d = *w.debugger();
+        GdbSession &gdb = d.gdb();
+        QObject::connect(&d, &Debugger::message, [](const QString &m) { std::printf("      message: %s\n", qPrintable(m)); });
+        const auto status = [&] {
+            QString all;
+            for (auto *l : w.statusBar()->findChildren<QLabel *>())
+                all += l->text();
+            return all;
+        };
+        const auto frame = [&](size_t i) { return i < gdb.frames().size() ? gdb.frames()[i] : GdbSession::Frame(); };
+        const auto halted = [&] { return gdb.state() == State::Halted && !gdb.frames().empty(); };
+        const auto local = [&](const char *name) { return d.locals()->findItems(name, Qt::MatchExactly).value(0); };
+        QTest::keyClick(&w, Qt::Key_F4);
+        WAIT(!gdb.sources().isEmpty());
+        QString path;
+        for (const QString &s : gdb.sources())
+            if (s.endsWith("/main.c"))
+                path = s;
+        QFile f(path);
+        CHECK(f.open(QIODevice::ReadOnly));
+        const QStringList text = QString::fromUtf8(f.readAll()).split('\n');
+        const auto lineOf = [&](const char *part) {
+            for (int i = 0; i < text.size(); i++)
+                if (text[i].contains(part))
+                    return i + 1;
+            return 0;
+        };
+        w.start();
+        WAIT(w.history().end() > 20000);
+        std::printf("      %s\n", qPrintable(status()));
+        CHECK(!status().contains("halted") && w.history().value(0, w.history().end() - 1) > 0);
+
+        // Into a function that calls itself.
+        d.toggleBreakpoint(path, lineOf("return n ? descend"));
+        WAIT(gdb.breakpoints().size() == 1);
+        WAIT(halted());
+        if (gdb.breakpoints().empty())
+            throw std::runtime_error("no breakpoint");
+        CHECK(frame(0).function == "descend" && status().contains("breakpoint at"));
+        QString value;
+        gdb.setCondition(gdb.breakpoints()[0].number, "n == 2");
+        gdb.resume();
+        WAIT(halted() && frame(3).function == "descend" && frame(4).function == "main");
+        WAIT(local("n") && local("n")->text(1) == "2" && local("here"));
+        CHECK(frame(5).function == "start" || gdb.frames().size() == 5);
+        for (const auto &x : gdb.frames())
+            std::printf("      %s line %d\n", qPrintable(x.function), x.line);
+        d.toggleBreakpoint(path, lineOf("return n ? descend"));
+        WAIT(gdb.breakpoints().empty());
+        for (int i = 0; i < 3; i++) { // out of them again
+            const auto depth = gdb.frames().size();
+            QTest::keyClick(&w, Qt::Key_F11, Qt::ShiftModifier);
+            WAIT(halted() && gdb.frames().size() < depth);
+        }
+
+        // Line by line, over a call and into one.
+        const int call = lineOf("        tick(++n);");
+        d.toggleBreakpoint(path, call);
+        gdb.resume();
+        WAIT(halted() && frame(0).line == call);
+        gdb.evaluate("g_counter", [&](const QString &v) { value = v; });
+        WAIT(!value.isEmpty());
+        const int before = value.toInt();
+        value.clear();
+        QTest::keyClick(&w, Qt::Key_F10);
+        WAIT(halted() && frame(0).line > call);
+        gdb.evaluate("g_counter", [&](const QString &v) { value = v; });
+        WAIT(value.toInt() == before + 1);
+        gdb.resume();
+        WAIT(halted() && frame(0).line == call);
+        QTest::keyClick(&w, Qt::Key_F11);
+        WAIT(halted() && frame(0).function == "tick" && frame(1).function == "main");
+        const quint32 at = frame(0).address;
+        gdb.stepInstruction();
+        WAIT(halted() && frame(0).address > at && frame(0).address <= at + 4);
+
+        std::vector<GdbSession::Register> registers;
+        gdb.registers([&](std::vector<GdbSession::Register> all) { registers = std::move(all); });
+        WAIT(registers.size() >= 33);
+        QStringList names;
+        for (const auto &r : registers)
+            names << r.name;
+        std::printf("      %s\n", qPrintable(names.join(' ')));
+        CHECK(names.contains("sp") && names.contains("pc") && names.contains("a0") && names.contains("s11") && names.contains("t6") && names.contains("mcause"));
+        CHECK(CpuPanel::meaning("mcause", 5) == "load access fault" && CpuPanel::meaning("mcause", 0x80000007) == "timer interrupt");
+        QTest::qWait(300);
+        w.grab().save(shots + "/riscv.png");
+
+        d.toggleBreakpoint(path, call);
+        WAIT(gdb.breakpoints().empty());
+        gdb.resume();
+        WAIT(gdb.state() == State::Running);
+        const auto samples = w.history().end();
+        WAIT(w.history().end() > samples + 10000); // the plot goes on
+        QTest::keyClick(&w, Qt::Key_F5, Qt::ShiftModifier);
+        w.stop();
+        QTest::qWait(300);
+    } catch (const std::exception &e) {
+        std::printf("FAIL  %s\n", e.what());
+        failures++;
+    }
+    try {
+        probe::CmsisDap link;
+        probe::RiscvMemory::restartAs(link, 8'000'000, 0, 0);
+    } catch (const std::exception &e) {
+        std::printf("FAIL  back to Arm: %s\n", e.what());
+        failures++;
+    }
+    std::printf("%d failure(s)\n", failures);
+    return failures != 0;
+}

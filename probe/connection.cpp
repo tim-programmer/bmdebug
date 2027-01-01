@@ -6,6 +6,7 @@
 #include "probe/jlink.h"
 #include "probe/mem_ap.h"
 #include "probe/pause.h"
+#include "probe/riscv_debug.h"
 #include "probe/swo.h"
 
 #include <chrono>
@@ -16,7 +17,7 @@ namespace {
 
 class ProbeConnection final : public Connection {
 public:
-    ProbeConnection(std::unique_ptr<DapLink> link, uint32_t swdHz, unsigned core, bool mailbox)
+    ProbeConnection(std::shared_ptr<DapLink> link, uint32_t swdHz, unsigned core, bool mailbox)
         : m_link(std::move(link)), m_memory(*m_link, swdHz, core), m_unlocked(mailbox && m_memory.openMailbox()), m_core(m_memory) { }
     std::string name() const override { return m_link->name(); }
     Memory &memory() override { return m_memory; }
@@ -36,12 +37,31 @@ public:
     }
 
 private:
-    std::unique_ptr<DapLink> m_link;
+    std::shared_ptr<DapLink> m_link;
     MemAp m_memory;
     bool m_unlocked;
     CoreDebug m_core;
     bool m_askedSwo = false;
     std::unique_ptr<SwoPort> m_swo;
+};
+
+class RiscvConnection final : public Connection {
+public:
+    RiscvConnection(std::shared_ptr<DapLink> link, uint32_t swdHz, unsigned core) : m_link(std::move(link)), m_memory(*m_link, swdHz, core), m_core(m_memory) { }
+    std::string name() const override { return m_link->name(); }
+    Memory &memory() override { return m_memory; }
+    RunControl &core() override { return m_core; }
+    std::string details() const override
+    {
+        char text[100];
+        std::snprintf(text, sizeof text, "RISC-V core %u, debug port ID 0x%08x, access port ID 0x%08x", m_memory.core(), m_memory.dpIdr(), m_memory.apIdr());
+        return text;
+    }
+
+private:
+    std::shared_ptr<DapLink> m_link;
+    RiscvMemory m_memory;
+    RiscvDebug m_core;
 };
 
 } // namespace
@@ -55,13 +75,17 @@ std::unique_ptr<Connection> connect(const Endpoint &e)
             throw Unavailable(error.what());
         }
     };
-    const auto open = [&](std::unique_ptr<DapLink> link) {
+    const auto open = [&](std::shared_ptr<DapLink> link) -> std::unique_ptr<Connection> {
         if (e.pinReset) {
             link->holdReset(true);
             pauseFor(std::chrono::milliseconds(20));
             link->holdReset(false);
         }
-        return std::make_unique<ProbeConnection>(std::move(link), e.swdHz, e.core, e.mailbox);
+        try {
+            return std::make_unique<ProbeConnection>(link, e.swdHz, e.core, e.mailbox);
+        } catch (const RiscvCores &) {
+            return std::make_unique<RiscvConnection>(link, e.swdHz, e.core);
+        }
     };
     switch (e.kind) {
     case Endpoint::Kind::JLink:

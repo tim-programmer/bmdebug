@@ -88,9 +88,18 @@ QByteArray contentOf(const QString &path)
 }
 QByteArray hashOf(const QByteArray &content) { return QCryptographicHash::hash(content, QCryptographicHash::Sha256).toHex(); }
 
-std::optional<uint8_t> registerNumber(const QString &name)
+std::optional<uint8_t> registerNumber(const QString &name, bool riscv)
 {
     const QString n = name.toLower();
+    if (riscv) {
+        static const QStringList names = {"zero", "ra", "sp", "gp", "tp", "t0", "t1", "t2", "s0", "s1", "a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7", "s2", "s3", "s4",
+                                          "s5", "s6", "s7", "s8", "s9", "s10", "s11", "t3", "t4", "t5", "t6", "pc", "mstatus", "mcause", "mepc", "mtval", "mtvec", "mie", "mip", "mscratch"};
+        if (const auto i = names.indexOf(n == QLatin1String("fp") ? QStringLiteral("s0") : n); i >= 0)
+            return uint8_t(i);
+        bool numbered = false;
+        const uint i = n.mid(1).toUInt(&numbered);
+        return numbered && n[0] == QLatin1Char('x') && i < 32 ? std::optional(uint8_t(i)) : std::nullopt;
+    }
     static const QStringList named = {"sp", "lr", "pc", "xpsr", "msp", "psp"};
     if (const auto i = named.indexOf(n); i >= 0)
         return uint8_t(13 + i);
@@ -397,10 +406,11 @@ QJsonValue ScriptHost::carryOut(const QString &what, const QJsonObject &r)
         return {};
     }
     if (what == "register") {
-        const auto n = registerNumber(text(r, "name"));
+        const bool riscv = m_sampler.status().riscv;
+        const auto n = registerNumber(text(r, "name"), riscv);
         if (!n)
             fail(QStringLiteral("there is no register \"%1\"").arg(text(r, "name")));
-        const bool isFloat = *n >= 64;
+        const bool isFloat = !riscv && *n >= 64;
         uint32_t v = 0;
         const bool set = r.contains(QLatin1String("value"));
         if (set)
@@ -691,8 +701,10 @@ QJsonObject ScriptHost::state()
         core = c.state();
         if (core == RunControl::State::Halted) {
             reason = c.reason();
-            pc = c.readRegister(15) & ~1u;
+            pc = c.pc();
         }
+        if (c.riscv())
+            return;
         try {
             for (const uint32_t w : words)
                 values.push_back(m.read32(w));
@@ -863,6 +875,8 @@ void ScriptHost::startRecording(const QJsonObject &r)
     };
     std::vector<std::optional<size_t>> plain;
     if (r["kind"] == "profile") {
+        if (m_sampler.status().riscv)
+            fail(QStringLiteral("a RISC-V core does not tell where its program is while it runs, so there is no profile"));
         rec.kind = Recording::Kind::Profile;
         plain.push_back(input(Profile::counter()));
     } else if (r["kind"] == "load") {
@@ -873,7 +887,8 @@ void ScriptHost::startRecording(const QJsonObject &r)
             fail(QStringLiteral("this does not work with this kernel if it runs on several cores"));
         for (const auto &current : cores)
             plain.push_back(input(current));
-        plain.push_back(input({"interrupt", 0xE000ED04, Type::U32})); // ICSR
+        if (!m_sampler.status().riscv)
+            plain.push_back(input({"interrupt", 0xE000ED04, Type::U32})); // ICSR
     }
     for (const auto &n : r["names"].toArray()) {
         const std::string name = n.toString().toStdString();
@@ -1356,16 +1371,18 @@ QJsonValue ScriptHost::tasks()
 
 QJsonObject ScriptHost::loadOf(const Recording &rec)
 {
-    const size_t count = rec.data[0].size(), cores = rec.inputs.size() - 1; // the last one is of the interrupts
+    const bool interruptible = rec.inputs.back().address == 0xE000ED04; // the last one is of the interrupts then
+    const size_t count = rec.data[0].size(), cores = rec.inputs.size() - interruptible;
     std::vector<double> rows;
     rows.reserve(rec.data.size() * count);
     for (size_t i = 0; i < count; i++)
         for (const auto &column : rec.data)
             rows.push_back(column[i]);
     // The register is of the core that we are connected to.
-    markInterrupts(rec.inputs, rows, rec.inputs[cores > 1 ? std::min<size_t>(m_sampler.core(), cores - 1) : 0], rec.inputs[cores]);
+    if (interruptible)
+        markInterrupts(rec.inputs, rows, rec.inputs[cores > 1 ? std::min<size_t>(m_sampler.core(), cores - 1) : 0], rec.inputs[cores]);
     History history(std::bit_ceil(std::max<size_t>(count, 2)));
-    history.setVariables({rec.inputs.begin(), rec.inputs.end() - 1});
+    history.setVariables({rec.inputs.begin(), rec.inputs.begin() + ptrdiff_t(cores)});
     history.append(rec.inputs, rows);
     const auto load = count ? taskLoad(history, rec.data[0].front(), rec.data[0].back()) : std::map<uint32_t, double>();
     if (load.empty())

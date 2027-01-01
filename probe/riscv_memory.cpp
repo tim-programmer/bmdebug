@@ -1,0 +1,556 @@
+#include "probe/riscv_memory.h"
+#include "probe/log.h"
+#include "probe/pause.h"
+
+#include <algorithm>
+#include <chrono>
+#include <deque>
+#include <stdexcept>
+
+namespace probe {
+namespace {
+
+using namespace swd;
+
+// On the RP2350: where its access ports are.
+constexpr uint32_t kArmPort = 0x2000, kModulePort = 0xA000, kRescuePort = 0x80000, kRegisters = 0xD00;
+constexpr uint32_t kArchsel = 0x40120158, kArchselStatus = 0x4012015C;
+constexpr uint32_t kRamStart = 0x20000000, kRamEnd = 0x20082000;
+
+// Registers of the Debug Module.
+constexpr uint32_t DMCONTROL = 0x10, DMSTATUS = 0x11, SBCS = 0x38, SBADDRESS0 = 0x39, SBDATA0 = 0x3C;
+constexpr uint32_t kHalted = 1u << 9, kUnavailable = 1u << 12, kNonexistent = 1u << 14, kWasReset = 1u << 19; // in DMSTATUS
+constexpr uint32_t kResetHalt = 1u << 3, kClearResetHalt = 1u << 2;  // in DMCONTROL
+constexpr uint32_t kErrors = 1u << 22 | 7u << 12, kSize32 = 2u << 17; // in SBCS
+
+// What writing an address, and reading or writing data, sets off.
+constexpr uint32_t kOnAddress = 1u << 20 | kSize32; // the address reads
+constexpr uint32_t kOnData = 1u << 15;              // reading data reads once more
+constexpr uint32_t kNext = 1u << 16;                // each access goes on to the next address
+constexpr uint32_t kRun = kOnAddress | kOnData | kNext, kAgain = kOnAddress | kOnData;
+constexpr uint32_t kWrite = kSize32 | kNext;
+
+constexpr uint32_t kModuleStart = RiscvMemory::moduleAddress(0);
+bool isModule(uint32_t address) { return address >= kModuleStart; }
+
+std::string busError(uint32_t sbcs)
+{
+    static const char *const names[] = {"", "the bus did not answer", "there is nothing at this address", "the address is not aligned", "the chip cannot access this size there",
+                                        "error 5", "error 6", "the chip refused the access"};
+    return sbcs >> 22 & 1 ? "the chip's bus was too slow for the SWD clock" : names[sbcs >> 12 & 7];
+}
+
+} // namespace
+
+// Transfers in the making, in packets that the probe takes. Leaves out what would change nothing.
+class RiscvMemory::Script {
+public:
+    Script(const Setting &setting, size_t packetSize) : m_setting(setting), m_limit(packetSize - 1) { }
+
+    void mode(uint32_t value)
+    {
+        if (m_setting.mode == value)
+            return;
+        setModule(SBCS, value); // and leaves errors there to be seen
+        m_setting.mode = value;
+    }
+    void setModule(uint32_t number, uint32_t value)
+    {
+        at(number);
+        transfer(AP_DRW, value);
+    }
+    void module(uint32_t number)
+    {
+        at(number);
+        transfer(AP_DRW | kRead);
+    }
+    // The mode goes on to the next address, or repeats this one.
+    void address(uint32_t a) { setModule(SBADDRESS0, a); }
+    void data() { module(SBDATA0); }
+    void read(uint32_t a)
+    {
+        mode(kOnAddress);
+        address(a);
+        data();
+    }
+    // Words in a row. Never reads beyond the last one: that could be a register which reading changes, or nothing at all.
+    void read(uint32_t a, uint32_t words)
+    {
+        if (words < 3) {
+            for (uint32_t i = 0; i < words; i++)
+                read(a + 4 * i);
+            return;
+        }
+        mode(kRun);
+        address(a);
+        for (uint32_t i = 0; i + 1 < words; i++)
+            data();
+        mode(kOnAddress);
+        data();
+    }
+
+    std::vector<Bytes> packets;
+    std::vector<size_t> expected; // words in each response
+    const Setting &setting() const { return m_setting; }
+
+private:
+    void at(uint32_t number)
+    {
+        if (m_setting.tar == 4 * number)
+            return;
+        transfer(AP_TAR, 4 * number);
+        m_setting.tar = 4 * number;
+    }
+    void transfer(uint8_t reg, std::optional<uint32_t> value = {})
+    {
+        const size_t bytes_ = value ? 5 : 1;
+        if (packets.empty() || packets.back().size() + bytes_ > m_limit || packets.back()[2] == 255 || (!value && 3 + 4 * (expected.back() + 1) > m_limit)) {
+            packets.push_back({kTransfer, 0, 0});
+            expected.push_back(0);
+        }
+        Bytes &p = packets.back();
+        p.push_back(reg);
+        p[2]++;
+        if (value)
+            put32(p, *value);
+        else
+            expected.back()++;
+    }
+
+    Setting m_setting;
+    size_t m_limit;
+};
+
+RiscvMemory::RiscvMemory(DapLink &dap, uint32_t clockHz, unsigned core) : m_swd(dap), m_dap(dap), m_clockHz(clockHz), m_core(core) { reconnect(); }
+
+RiscvMemory::~RiscvMemory()
+{
+    try {
+        const uint8_t disconnect[] = {0x03};
+        m_dap.commandOk(disconnect);
+    } catch (...) { // nothing useful to do while tearing down
+    }
+}
+
+void RiscvMemory::reconnect()
+{
+    m_swd.connect(m_clockHz);
+    try {
+        m_dap.commandOk(kToSwd);
+        m_dpIdr = m_swd.read(DP_DPIDR);
+    } catch (const std::exception &e) {
+        throw std::runtime_error(std::string("the chip does not answer the probe. Check its power, the wires and the SWD clock (") + e.what() + ")");
+    }
+    openModule();
+}
+
+void RiscvMemory::openModule()
+{
+    m_setting = {};
+    m_swd.powerUp();
+    m_swd.write(DP_SELECT, kModulePort | 0xDF0);
+    m_apIdr = m_swd.read(AP_IDR);
+    m_swd.write(DP_SELECT, kModulePort | kRegisters);
+    m_swd.write(AP_CSW, 0x23000042); // privileged data access, 32-bit, without auto-increment
+    setModule(DMCONTROL, control());
+    setModule(SBCS, kOnAddress | kErrors); // it keeps an error, also from an earlier connection
+    const uint32_t status = module(DMSTATUS);
+    if (status & kNonexistent)
+        throw std::runtime_error("there is no RISC-V core " + std::to_string(m_core));
+    if (status & kUnavailable)
+        throw CoreOff("core " + std::to_string(m_core) + " does not run as a RISC-V core now. Connect again to see what the chip does");
+}
+
+void RiscvMemory::restartChip(bool stop)
+{
+    uint32_t cores = 1u << m_core;
+    try {
+        clearErrors();
+        cores |= read32(kArchselStatus) & 3;
+    } catch (const std::exception &) { // at least this one
+    }
+    m_setting = {};
+    restartAs(m_dap, m_clockHz, cores, stop ? 1u << m_core : 0);
+    const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+    for (;;)
+        try {
+            openModule();
+            return;
+        } catch (const std::exception &) {
+            if (std::chrono::steady_clock::now() > end)
+                throw;
+            pauseFor(std::chrono::milliseconds(5));
+        }
+}
+
+void RiscvMemory::restartAs(DapLink &dap, uint32_t clockHz, uint32_t riscv, uint32_t stop)
+{
+    constexpr uint32_t kRestart = 1u << 31, kChipReset = 0x4010002C, kPassword = 0x5AFEu << 16, kRescued = 1u << 4, kAircr = 0xE000ED0C;
+    DebugPort port(dap);
+    port.connect(clockHz);
+    dap.commandOk(kToSwd);
+    port.read(DP_DPIDR);
+    for (const uint32_t what : {0x1Fu, 0x1Eu}) // give up on whatever is under way, then clear the errors
+        try {
+            port.write(DP_ABORT, what);
+        } catch (const std::exception &) {
+        }
+    port.powerUp();
+    port.write(DP_SELECT, 2);
+    const uint32_t chip = port.read(DP_CTRL_STAT) & 0x0FFFFFFF; // TARGETID, in this bank
+    if (chip != 0x00040927)
+        throw std::runtime_error("this is not an RP2350");
+    // The port meant for rescue resets all of the chip, also DMA, USB and the watchdog. It has Arm cores then, which wait in the boot ROM.
+    port.write(DP_SELECT, kRescuePort);
+    port.write(AP_CSW, kRestart); // register 0, here the control
+    pauseFor(std::chrono::milliseconds(2));
+    port.write(AP_CSW, 0);
+    const auto select = [&](uint32_t at, uint32_t csw) {
+        port.write(DP_SELECT, at | kRegisters);
+        port.write(AP_CSW, csw);
+    };
+    const auto poke = [&](uint32_t address, uint32_t value) {
+        port.write(AP_TAR, address);
+        port.write(AP_DRW, value);
+        port.read(DP_CTRL_STAT); // surfaces a fault
+    };
+    const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+    for (;;)
+        try {
+            pauseFor(std::chrono::milliseconds(5));
+            port.powerUp();
+            select(kArmPort, 0x23000052);
+            poke(kArchsel, riscv);
+            break;
+        } catch (const std::exception &) {
+            if (std::chrono::steady_clock::now() > end)
+                throw;
+        }
+    poke(kChipReset, kPassword | kRescued); // or the boot ROM would go on waiting instead of starting the program
+    select(kModulePort, 0x23000042);
+    poke(4 * DMCONTROL, 1); // switches the module on
+    for (const uint32_t core : {0u, 1u})
+        poke(4 * DMCONTROL, 1 | core << 16 | (stop >> core & 1 ? kResetHalt : kClearResetHalt));
+    // A core looks which kind it is to be as it leaves a reset.
+    for (const unsigned core : {1u, 0u})
+        try {
+            select(kArmPort << core, 0x23000052); // 0x2000, 0x4000
+            poke(kAircr, 0x05FA0004);
+        } catch (const std::exception &) { // the port goes with the Arm core
+            port.clearErrors();
+        }
+    pauseFor(std::chrono::milliseconds(5));
+}
+
+void RiscvMemory::clearErrors()
+{
+    m_setting = {};
+    m_swd.clearErrors();
+    setModule(SBCS, kOnAddress | kErrors);
+}
+
+void RiscvMemory::check() { module(DMSTATUS); }
+
+std::string RiscvMemory::condition()
+{
+    std::string text = ". Debug port ID " + hex(m_dpIdr);
+    try {
+        text += ", status " + hex(m_swd.read(DP_CTRL_STAT)) + ", DMSTATUS " + hex(module(DMSTATUS)) + ", SBCS " + hex(module(SBCS));
+    } catch (const std::exception &) {
+        text += ", status unreadable";
+    }
+    return text;
+}
+
+// Everything that was read.
+std::vector<uint32_t> RiscvMemory::run(const Script &script)
+{
+    m_setting = {}; // until it went well
+    const auto replies = m_dap.commands(script.packets);
+    std::vector<uint32_t> out;
+    for (size_t i = 0; i < replies.size(); i++) {
+        checkTransfer(script.packets[i], replies[i], script.expected[i]);
+        for (size_t w = 0; w < script.expected[i]; w++)
+            out.push_back(get32(&replies[i][3 + 4 * w]));
+    }
+    m_setting = script.setting();
+    return out;
+}
+
+std::vector<uint32_t> RiscvMemory::batch(std::span<const Op> ops)
+{
+    Script script(m_setting, m_dap.packetSize());
+    std::optional<uint32_t> next; // where the last write leaves off
+    bool bus = false;
+    for (const Op &op : ops) {
+        if (op.address & 3)
+            throw std::invalid_argument("addresses must be 32-bit aligned");
+        const bool follows = op.write && next == op.address;
+        next.reset();
+        if (isModule(op.address)) {
+            const uint32_t number = (op.address - kModuleStart) / 4;
+            for (uint32_t i = 0; i < op.words && !op.write; i++)
+                script.module(number + i);
+            if (op.write)
+                script.setModule(number, op.value);
+            continue;
+        }
+        bus = true;
+        if (!op.write) {
+            script.read(op.address, op.words);
+            continue;
+        }
+        script.mode(kWrite);
+        if (!follows)
+            script.address(op.address);
+        script.setModule(SBDATA0, op.value);
+        next = op.address + 4;
+    }
+    // A failed access has no other sign than this.
+    if (bus)
+        script.module(SBCS);
+    auto out = run(script);
+    if (bus) {
+        const uint32_t status = out.back();
+        out.pop_back();
+        if (status & kErrors) {
+            std::string where;
+            if (ops.size() == 1)
+                where = (ops[0].write ? "writing memory at " : "reading memory at ") + hex(ops[0].address) + " failed: ";
+            throw std::runtime_error((where.empty() ? "a memory access failed: " : where) + busError(status));
+        }
+    }
+    return out;
+}
+
+Bytes RiscvMemory::readBytes(uint32_t addr, uint32_t size)
+{
+    if (size == 0)
+        return {};
+    const uint32_t skip = addr & 3;
+    const Op op{addr & ~3u, (skip + size + 3) / 4};
+    const auto words = batch({&op, 1});
+    const auto *p = reinterpret_cast<const uint8_t *>(words.data()) + skip;
+    return Bytes(p, p + size);
+}
+
+uint32_t RiscvMemory::readUnit(uint32_t addr, uint32_t size)
+{
+    if (size == 4)
+        return read32(addr);
+    Script script(m_setting, m_dap.packetSize());
+    script.mode(1u << 20 | (size == 2 ? 1u << 17 : 0));
+    script.address(addr);
+    script.data();
+    script.module(SBCS);
+    const auto raw = run(script);
+    if (raw[1] & kErrors) {
+        clearErrors();
+        throw std::runtime_error("reading memory at " + hex(addr) + " failed: " + busError(raw[1]));
+    }
+    return raw[0] & (size == 1 ? 0xFF : 0xFFFF);
+}
+
+void RiscvMemory::writeUnit(uint32_t addr, uint32_t size, uint32_t value)
+{
+    Script script(m_setting, m_dap.packetSize());
+    script.mode(size == 4 ? kSize32 : size == 2 ? 1u << 17 : 0);
+    script.address(addr);
+    script.setModule(SBDATA0, value);
+    script.module(SBCS);
+    if (const auto raw = run(script); raw[0] & kErrors) {
+        clearErrors();
+        throw std::runtime_error("writing memory at " + hex(addr) + " failed: " + busError(raw[0]));
+    }
+}
+
+void RiscvMemory::writeBytes(uint32_t addr, std::span<const uint8_t> data)
+{
+    const auto edge = [&] {
+        const uint32_t n = data.size() >= 2 && !(addr & 1) ? 2 : 1;
+        writeUnit(addr, n, uint32_t(data[0] | (n > 1 ? data[1] << 8 : 0)));
+        addr += n;
+        data = data.subspan(n);
+    };
+    while (!data.empty() && ((addr & 3) || data.size() < 4))
+        edge();
+    std::vector<Op> ops;
+    for (; data.size() >= 4; addr += 4, data = data.subspan(4))
+        ops.push_back({addr, 1, true, get32(data.data())});
+    if (!ops.empty())
+        batch(ops);
+    while (!data.empty())
+        edge();
+}
+
+void RiscvMemory::write32(uint32_t addr, uint32_t value)
+{
+    if (isModule(addr)) {
+        const Op op{addr, 1, true, value};
+        batch({&op, 1});
+    } else {
+        writeUnit(addr, 4, value);
+    }
+}
+
+void RiscvMemory::repeat(std::span<const uint32_t> addrs, const std::function<bool(std::span<const uint32_t>)> &onSamples, bool prompt, Errands *errands)
+{
+    // Reads that follow on from each other are much quicker, but that reads one word too many. So only in RAM, short of its end.
+    struct Run { uint32_t address; size_t words; };
+    std::vector<Run> runs;
+    for (const uint32_t a : addrs) {
+        if (a & 3)
+            throw std::invalid_argument("addresses must be 32-bit aligned");
+        if (!runs.empty() && a == runs.back().address + 4 * runs.back().words)
+            runs.back().words++;
+        else
+            runs.push_back({a, 1});
+    }
+    const bool safe = std::all_of(runs.begin(), runs.end(), [](const Run &r) { return r.address >= kRamStart && r.address + 4 * r.words < kRamEnd; });
+    const uint32_t mode = safe && runs.size() == 1 && runs[0].words == 1 ? kAgain : safe && runs.size() < addrs.size() ? kRun : kOnAddress;
+    std::vector<Op> ops;
+    for (const Run &r : runs)
+        ops.push_back({r.address, uint32_t(r.words)});
+    batch(ops); // throws at once if there is nothing
+
+    const size_t size = m_dap.packetSize();
+    const auto settle = [&](Script &s) {
+        s.mode(mode);
+        if (mode == kAgain)
+            s.address(addrs[0]);
+    };
+    Script start(m_setting, size);
+    settle(start);
+    if (mode == kAgain)
+        start.data();
+    run(start);
+    const Setting settled{mode == kAgain ? std::optional<uint32_t>(4 * SBDATA0) : std::nullopt, mode};
+    const auto sample = [&](Script &s) {
+        if (mode == kAgain) {
+            s.data();
+            return;
+        }
+        for (const Run &r : runs) {
+            if (mode == kRun) {
+                s.address(r.address);
+                for (size_t i = 0; i < r.words; i++)
+                    s.data();
+            } else {
+                for (size_t i = 0; i < r.words; i++) {
+                    s.address(r.address + uint32_t(4 * i));
+                    s.data();
+                }
+            }
+        }
+    };
+    // One round is as many samples as fit into a packet, or one that takes several.
+    Script round(settled, size);
+    size_t samples = 0;
+    for (const size_t most = prompt ? std::max<size_t>(1, 60 / (4 * addrs.size())) : 1000; samples < most; samples++) {
+        Script more = round;
+        sample(more);
+        if (samples && more.packets.size() > 1)
+            break;
+        round = std::move(more);
+    }
+    // Now and then a look whether all of that worked.
+    const auto other = [&](std::span<const uint32_t> words) {
+        Script s({}, size);
+        for (const uint32_t a : words)
+            isModule(a) ? s.module((a - kModuleStart) / 4) : s.read(a);
+        s.module(SBCS);
+        if (words.empty())
+            s.module(DMSTATUS);
+        settle(s);
+        if (mode == kAgain)
+            s.module(SBDATA0);
+        return s;
+    };
+    const Script look = other({});
+    const size_t limit = [&] { // in transfers, as Errands counts them: two for a word, and one if it follows on
+        const size_t around = look.packets.back().size() + 10;
+        return 2 * (size - 1 > around ? std::max<size_t>(1, (size - 1 - around) / 16) : 1);
+    }();
+
+    enum class Kind { Sample, Look, Errand };
+    struct Sent {
+        Kind kind;
+        Bytes request;
+        size_t words; // in the response
+        size_t asked; // of those, the ones that the errand wanted. For samples, which packet of the round
+        bool last = true;    // of several packets
+    };
+    constexpr int kEvery = 2, kLookEvery = 100; // rounds
+    std::deque<Sent> sent;
+    std::deque<Sent> queue; // packets of an errand that are to go next
+    int since = 0, looked = 0;
+    size_t part = 0;
+    const auto next = [&](Bytes &request) {
+        if (queue.empty() && part == 0) {
+            const auto add = [&](const Script &s, Kind kind, size_t asked) {
+                for (size_t i = 0; i < s.packets.size(); i++)
+                    queue.push_back({kind, s.packets[i], s.expected[i], asked, i + 1 == s.packets.size()});
+            };
+            if (++looked >= kLookEvery) {
+                looked = 0;
+                add(look, Kind::Look, 0);
+            } else if (errands && ++since > kEvery) {
+                if (const auto words = errands->next(limit); !words.empty()) {
+                    since = 0;
+                    add(other(words), Kind::Errand, words.size());
+                }
+            }
+        }
+        if (!queue.empty()) {
+            request = queue.front().request;
+            sent.push_back(std::move(queue.front()));
+            queue.pop_front();
+            return true;
+        }
+        request = round.packets[part];
+        sent.push_back({Kind::Sample, {}, round.expected[part], part, part + 1 == round.packets.size()});
+        part = (part + 1) % round.packets.size();
+        return true;
+    };
+    bool failed = false, stopped = false;
+    std::string problem;
+    std::vector<uint32_t> raw, got;
+    m_setting = {};
+    m_dap.stream(round.packets[0], prompt ? 2 : m_dap.packetCount(), [&](std::span<const uint8_t> response) {
+        const Sent s = std::move(sent.front());
+        sent.pop_front();
+        if (failed || stopped)
+            return false;
+        checkTransfer(s.kind == Kind::Sample ? round.packets[s.asked] : s.request, response, s.words);
+        auto &to = s.kind == Kind::Sample ? raw : got;
+        for (size_t i = 0; i < s.words; i++)
+            to.push_back(get32(&response[3 + 4 * i]));
+        if (!s.last)
+            return true;
+        if (s.kind == Kind::Sample) {
+            stopped = !onSamples(raw);
+            raw.clear();
+            return !stopped;
+        }
+        const uint32_t status = got.at(s.asked);
+        if (status & kErrors) {
+            failed = true;
+            problem = s.kind == Kind::Look ? busError(status) : std::string();
+            return false;
+        }
+        if (s.kind == Kind::Look && (got.at(1) & (kHalted | kWasReset)))
+            stopped = true;
+        if (s.kind == Kind::Errand)
+            errands->done({got.data(), s.asked});
+        got.clear();
+        return !stopped;
+    }, next);
+    if (failed)
+        clearErrors(); // throws if it is the connection that failed
+    if (errands)
+        failed && problem.empty() ? errands->failed() : errands->dropped(); // if any were left
+    if (!problem.empty())
+        throw std::runtime_error("reading the variables failed: " + problem);
+}
+
+} // namespace probe

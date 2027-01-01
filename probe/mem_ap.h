@@ -1,6 +1,6 @@
 // Target memory access through an ADIv5 or ADIv6 MEM-AP over SWD.
 #pragma once
-#include "probe/dap_link.h"
+#include "probe/debug_port.h"
 
 #include <optional>
 
@@ -78,14 +78,16 @@ private:
     std::optional<uint32_t> m_target; // for wake()
     bool m_rp2350 = false;
     void openPort();
+    bool runsRiscv();
     Port findPort();
     bool hasCore(Port &port);
     void listPorts(uint32_t base, int depth, std::vector<uint32_t> &ports);
     Port m_port;
     bool m_known = false, m_v6 = false; // the port was found; the debug port is an ADIv6 one
-    uint32_t readReg(uint8_t reg);
-    void writeReg(uint8_t reg, uint32_t value);
+    uint32_t readReg(uint8_t reg) { return m_swd.read(reg); }
+    void writeReg(uint8_t reg, uint32_t value) { m_swd.write(reg, value); }
 
+    swd::DebugPort m_swd;
     DapLink &m_dap;
     uint32_t m_clockHz;
     unsigned m_core;

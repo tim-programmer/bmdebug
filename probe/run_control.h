@@ -16,6 +16,12 @@ public:
     enum class Reason { None, Request, Step, Breakpoint, Watchpoint, Fault, Reset };
     enum class Access : uint8_t { Read = 1, Write = 2, Any = 3, Trace = 4 }; // Trace: see traceWrites()
 
+    // A RISC-V core instead of a Cortex-M. Its registers have numbers of their own: 0-31 and kRiscvPc, then those of Csr.
+    virtual bool riscv() const { return false; }
+    static constexpr uint8_t kRiscvPc = 32;
+    enum class Csr : uint8_t { Mstatus = 33, Mcause, Mepc, Mtval, Mtvec, Mie, Mip, Mscratch };
+    uint32_t pc() { return readRegister(riscv() ? kRiscvPc : 15) & ~1u; }
+
     virtual State state() = 0;
     // Why the core last halted. For Watchpoint, `address` is the variable's.
     virtual Reason reason(uint32_t *address = nullptr) = 0;
@@ -57,6 +63,7 @@ public:
     virtual void writeRegister(uint8_t number, uint32_t value) = 0;
     virtual bool hasFpu() = 0;
 
+    virtual unsigned breakpoints() { return 0; } // how many there can be, if the core tells that only to us. It is halted
     // Setting one throws if none is free. Clearing an unknown one does nothing.
     virtual void setBreakpoint(uint32_t address) = 0;
     virtual void clearBreakpoint(uint32_t address) = 0;
@@ -77,10 +84,13 @@ public:
     // Removes everything set here, and lets the core run if it is halted.
     virtual void detach() = 0;
 
-    // A word whose bit 17 tells that the core is halted, to read along with other memory.
-    // 0 if there is none, and state() has to be asked.
-    virtual uint32_t haltFlagAddress() const { return 0; }
-    // To be called with that word if bit 25 is set in it, which reading it clears.
+    // A word to read along with other memory. Some of its bits tell that the core is halted, or was reset.
+    // No address if there is none, and state() has to be asked.
+    struct HaltFlag {
+        uint32_t address = 0, halted = 1u << 17, reset = 1u << 25;
+    };
+    virtual HaltFlag haltFlag() const { return {}; }
+    // To be called if the word says that it was reset.
     virtual void noteRestart() { }
 
 protected:

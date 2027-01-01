@@ -122,7 +122,7 @@ void Watcher::finish(Memory &memory)
             done(memory.batch(ops));
         } catch (const std::exception &) {
             memory.clearErrors();
-            memory.read32(0xE000ED00); // CPUID: throws if it is the connection that failed
+            memory.check(); // throws if it is the connection that failed
             failed();
         }
     }

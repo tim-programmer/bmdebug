@@ -37,7 +37,7 @@ CoreDebug::CoreDebug(MemAp &mem) : m_mem(mem)
     }
 }
 
-uint32_t CoreDebug::haltFlagAddress() const { return DHCSR; }
+CoreDebug::HaltFlag CoreDebug::haltFlag() const { return {DHCSR, kHalted, kWasReset}; }
 
 void CoreDebug::control(uint32_t bits) { m_mem.write32(DHCSR, kKey | kDebugEn | bits); }
 

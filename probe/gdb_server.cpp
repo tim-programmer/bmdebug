@@ -54,8 +54,37 @@ std::vector<Reg> registers(bool fpu)
     return regs;
 }
 
+std::vector<Reg> riscvRegisters()
+{
+    static const char *const names[] = {"zero", "ra", "sp", "gp", "tp", "t0", "t1", "t2", "fp", "s1", "a0", "a1", "a2", "a3", "a4", "a5", "a6",
+                                        "a7", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9", "s10", "s11", "t3", "t4", "t5", "t6", "pc"};
+    std::vector<Reg> regs;
+    for (uint8_t i = 0; i <= RunControl::kRiscvPc; i++)
+        regs.push_back({names[i], i, 32, 0});
+    using Csr = RunControl::Csr;
+    for (const auto &[name, number] : {std::pair("mstatus", Csr::Mstatus), {"mcause", Csr::Mcause}, {"mepc", Csr::Mepc}, {"mtval", Csr::Mtval},
+                                       {"mtvec", Csr::Mtvec}, {"mie", Csr::Mie}, {"mip", Csr::Mip}, {"mscratch", Csr::Mscratch}})
+        regs.push_back({name, uint8_t(number), 32, 0});
+    return regs;
+}
+
+std::string riscvXml(const std::vector<Reg> &regs)
+{
+    std::string xml = "<?xml version=\"1.0\"?><!DOCTYPE target SYSTEM \"gdb-target.dtd\"><target version=\"1.0\">"
+                      "<architecture>riscv:rv32</architecture><feature name=\"org.gnu.gdb.riscv.cpu\">";
+    for (size_t i = 0; i < regs.size(); i++) {
+        const std::string name = regs[i].name;
+        if (i == RunControl::kRiscvPc + 1u)
+            xml += "</feature><feature name=\"org.gnu.gdb.riscv.csr\">";
+        xml += "<reg name=\"" + name + "\" bitsize=\"32\"" + (name == "pc" || name == "ra" ? " type=\"code_ptr\"" : name == "sp" || name == "gp" || name == "tp" || name == "fp" ? " type=\"data_ptr\"" : "") + "/>";
+    }
+    return xml + "</feature></target>";
+}
+
 std::string targetXml(const std::vector<Reg> &regs)
 {
+    if (regs.front().name == std::string("zero"))
+        return riscvXml(regs);
     std::string xml = "<?xml version=\"1.0\"?><!DOCTYPE target SYSTEM \"gdb-target.dtd\"><target version=\"1.0\">"
                       "<architecture>arm</architecture><feature name=\"org.gnu.gdb.arm.m-profile\">";
     for (const Reg &r : regs) {
@@ -305,7 +334,7 @@ void Session::findCurrent(Memory &m, RunControl &c)
     m_listed = m_idle = false;
     const uint32_t before = std::exchange(m_current, 1);
     const auto stack = std::exchange(m_interruptedStack, {});
-    if (!m_rtos)
+    if (!m_rtos || c.riscv()) // how kernels keep their tasks' registers there is not known here yet
         return;
     // Outside of interrupts, tasks have the process stack, and what runs before them the main one.
     // The kernel's variables can still be those from before a reset then.
@@ -583,7 +612,7 @@ void Session::goThrough(uint32_t start, uint32_t end)
 bool Session::stepInRange(RunControl &c)
 {
     for (int i = 0; i < 25; i++) {
-        const uint32_t pc = c.readRegister(15) & ~1u;
+        const uint32_t pc = c.pc();
         if (pc < m_range->start || pc >= m_range->end || m_points.contains(pc) || c.state() != State::Halted || c.reason() != Reason::Step)
             return true;
         c.step();
@@ -597,7 +626,7 @@ void Session::runInRange(Memory &m, RunControl &c)
 {
     Range &r = *m_range;
     r.known = false; // unless it works out
-    if (r.end <= r.start || r.end - r.start > 4096)
+    if (c.riscv() || r.end <= r.start || r.end - r.start > 4096)
         return;
     const auto exits = codeExits(r.start, m.readBytes(r.start, r.end - r.start));
     if (!exits)
@@ -622,7 +651,7 @@ void Session::runInRange(Memory &m, RunControl &c)
 bool Session::leftRange(Memory &m, RunControl &c)
 {
     Range &r = *m_range;
-    const uint32_t pc = c.readRegister(15) & ~1u;
+    const uint32_t pc = c.pc();
     if (c.reason() == Reason::Breakpoint && std::find(r.exits.begin(), r.exits.end(), pc) != r.exits.end() &&
         ((c.readRegister(16) & 0x1FF) != r.exception || taskNow(m) != r.task)) { // another task got there, or an interrupt
         c.resume();
@@ -824,7 +853,7 @@ void Session::loop(const std::atomic<bool> &stop, const std::atomic<bool> &leave
             throw std::runtime_error("the core is held in reset, until another core starts it");
         c.halt();
         c.catchFaults(m_catchFaults);
-        m_regs = registers(c.hasFpu());
+        m_regs = c.riscv() ? riscvRegisters() : registers(c.hasFpu());
     });
     while (!stop && !m_done) {
         std::string packet;

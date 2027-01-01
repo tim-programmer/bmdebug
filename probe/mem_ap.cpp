@@ -1,4 +1,5 @@
 #include "probe/mem_ap.h"
+#include "probe/debug_port.h"
 #include "probe/log.h"
 #include "probe/pause.h"
 
@@ -14,105 +15,19 @@
 namespace probe {
 namespace {
 
-// DAP_Transfer request bits: 0 = AP, 1 = read, 2-3 = register address bits A2-A3.
-constexpr uint8_t kAp = 1, kRead = 2;
-constexpr uint8_t DP_ABORT = 0x0, DP_DPIDR = 0x0, DP_CTRL_STAT = 0x4, DP_SELECT = 0x8;
-constexpr uint8_t AP_CSW = kAp | 0x0, AP_TAR = kAp | 0x4, AP_DRW = kAp | 0xC, AP_IDR = kAp | 0xC;
-constexpr uint8_t kTransfer = 0x05;
+using namespace swd;
 constexpr uint32_t kNonSecure = 1u << 30; // in CSW
-
-// Line reset, JTAG-to-SWD select, line reset, idle.
-constexpr uint8_t kToSwd[] = {0x12, 136, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x9E, 0xE7,
-                              0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00};
-
-void put32(Bytes &b, uint32_t v)
-{
-    for (int i = 0; i < 4; i++)
-        b.push_back(uint8_t(v >> (8 * i)));
-}
-
-uint32_t get32(const uint8_t *p)
-{
-    return p[0] | uint32_t(p[1]) << 8 | uint32_t(p[2]) << 16 | uint32_t(p[3]) << 24;
-}
-
-std::string hex(uint32_t v)
-{
-    char text[12];
-    std::snprintf(text, sizeof text, "0x%08x", v);
-    return text;
-}
-
-// What transfer number `n` of a request does, counted from 0.
-std::string describe(std::span<const uint8_t> request, size_t n)
-{
-    std::optional<uint32_t> tar;
-    size_t at = 3;
-    for (size_t i = 0; at < request.size(); i++) {
-        const uint8_t r = request[at++];
-        const bool read = r & kRead;
-        uint32_t value = 0;
-        if (!read && at + 4 <= request.size()) {
-            value = get32(&request[at]);
-            at += 4;
-        }
-        const uint8_t reg = r & 0xD;
-        if (i == n) {
-            if (reg == AP_DRW && tar)
-                return (read ? "reading memory at " : "writing memory at ") + hex(*tar);
-            if (reg == AP_TAR && !read)
-                return "accessing memory at " + hex(value);
-            static const char *const names[] = {"DP ID", "AP CSW", "DP CTRL/STAT", "AP TAR", "DP SELECT", "AP BD", "DP RDBUFF", "AP DRW/IDR"};
-            return (read ? "reading " : "writing ") + std::string(r == DP_ABORT ? "DP ABORT" : names[(r >> 2 & 3) << 1 | (r & kAp)]);
-        }
-        if (reg == AP_TAR && !read)
-            tar = value;
-        else if (reg == AP_DRW && tar)
-            *tar += 4;
-    }
-    return "an SWD transfer";
-}
-
-bool isMemory(uint32_t id) { return (id >> 13 & 0xF) == 8; }
-
-void checkTransfer(std::span<const uint8_t> request, std::span<const uint8_t> r, size_t words)
-{
-    const size_t transfers = request[2];
-    if (r.size() < 3 || r[0] != kTransfer)
-        throw std::runtime_error("malformed DAP_Transfer response");
-    if (r[2] != 1) {
-        const uint8_t ack = r[2] & 7;
-        const bool wait = !(r[2] & 8) && ack == 2;
-        const std::string text = describe(request, r[1]) + " failed: " +
-                                 (r[2] & 8 ? "SWD protocol error" : wait ? "the chip only answers WAIT" : ack == 4 ? "the chip answered FAULT" : "no answer from the target");
-        if (wait)
-            throw BusStuck(text);
-        throw std::runtime_error(text);
-    }
-    if (r[1] != transfers || r.size() < 3 + 4 * words)
-        throw std::runtime_error("short DAP_Transfer response");
-}
 
 } // namespace
 
-MemAp::MemAp(DapLink &dap, uint32_t clockHz, unsigned core) : m_dap(dap), m_clockHz(clockHz), m_core(core)
+MemAp::MemAp(DapLink &dap, uint32_t clockHz, unsigned core) : m_swd(dap), m_dap(dap), m_clockHz(clockHz), m_core(core)
 {
     reconnect();
 }
 
 void MemAp::reconnect()
 {
-    const uint8_t connect[] = {0x02, 1}; // SWD
-    if (m_dap.command(connect)[1] != 1)
-        throw std::runtime_error("probe could not switch to SWD");
-    m_dap.setClock(m_clockHz);
-    // Idle cycles change throughput by a few percent, and the best count depends on the clock.
-    // 2 is what pyOCD uses, and on the MCU-Link was the fastest tried at 8 MHz.
-    const uint8_t config[] = {0x04, 2, 100, 0, 0, 0}; // 2 idle cycles, 100 WAIT retries
-    m_dap.commandOk(config);
-    const uint8_t swd[] = {0x13, 0}; // 1-cycle turnaround
-    m_dap.commandOk(swd);
-
+    m_swd.connect(m_clockHz);
     try {
         if (m_target) {
             wake(*m_target);
@@ -150,6 +65,8 @@ void MemAp::reconnect()
         pauseFor(std::chrono::milliseconds(50));
         openPort();
     } catch (const CoreOff &) {
+        throw;
+    } catch (const RiscvCores &) {
         throw;
     } catch (const std::exception &e) {
         throw std::runtime_error(e.what() + condition());
@@ -297,15 +214,9 @@ std::string MemAp::condition()
 
 void MemAp::openPort()
 {
-    writeReg(DP_ABORT, 0x1E); // clear sticky errors
-    writeReg(DP_SELECT, 0);
-    writeReg(DP_CTRL_STAT, 0x50000000); // request debug and system power
-    for (int i = 0; (readReg(DP_CTRL_STAT) & 0xA0000000) != 0xA0000000; i++) {
-        if (i == 100)
-            throw std::runtime_error("debug port did not power up");
-        pauseFor(std::chrono::milliseconds(1));
-    }
-
+    m_swd.powerUp();
+    if (m_rp2350 && runsRiscv())
+        throw RiscvCores("the chip now runs its RISC-V cores. Connect again");
     if (!m_known) {
         m_port = findPort();
         m_known = true;
@@ -316,6 +227,25 @@ void MemAp::openPort()
         throw std::runtime_error(m_port.name + " is not a memory port (ID " + hex(m_apIdr) + ")");
     writeReg(DP_SELECT, m_port.main);
     writeReg(AP_CSW, m_port.csw);
+}
+
+// An RP2350 has two kinds of cores, and the port of an Arm one that is not in use is switched off. So it is while that is held in
+// reset, and then the module for the RISC-V cores tells which it is.
+bool MemAp::runsRiscv()
+{
+    constexpr uint32_t kArmPort = 0x2000, kModulePort = 0xA000, kRegisters = 0xD00, kEnabled = 1u << 6, kUnavailable = 1u << 12;
+    if (m_core > 1)
+        return false;
+    writeReg(DP_SELECT, (kArmPort << m_core) | kRegisters);
+    if (readReg(AP_CSW) & kEnabled)
+        return false;
+    writeReg(DP_SELECT, kModulePort | kRegisters);
+    writeReg(AP_CSW, 0x23000042);
+    writeReg(AP_TAR, 0x40); // DMCONTROL: switch it on, for this core
+    writeReg(AP_DRW, 1);
+    writeReg(AP_DRW, 1 | m_core << 16);
+    writeReg(AP_TAR, 0x44); // DMSTATUS
+    return !(readReg(AP_DRW) & kUnavailable);
 }
 
 // Whether there is a Cortex-M behind it. Finds out how to access it, too.
@@ -572,21 +502,6 @@ MemAp::~MemAp()
         m_dap.commandOk(disconnect);
     } catch (...) { // nothing useful to do while tearing down
     }
-}
-
-uint32_t MemAp::readReg(uint8_t reg)
-{
-    const uint8_t r[] = {kTransfer, 0, 1, uint8_t(reg | kRead)};
-    const Bytes reply = m_dap.command(r);
-    checkTransfer(r, reply, 1);
-    return get32(&reply[3]);
-}
-
-void MemAp::writeReg(uint8_t reg, uint32_t value)
-{
-    Bytes r{kTransfer, 0, 1, reg};
-    put32(r, value);
-    checkTransfer(r, m_dap.command(r), 0);
 }
 
 uint32_t MemAp::read32(uint32_t addr)

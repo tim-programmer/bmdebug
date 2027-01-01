@@ -48,6 +48,7 @@ public:
     bool timeline() const;
     // Whether to sample with it if an interrupt is active, for a row of its own.
     bool interrupts() const;
+    void setInterruptsKnown(bool on) { m_canInterrupts = on; } // whether the core tells which one it is in
     void setInterrupts(bool on);
     void setInterruptNames(const std::map<uint32_t, QString> &names); // a row for each
     void setTimeline(bool on);
@@ -70,6 +71,7 @@ private:
     void showSummary();
     void showTasks();
 
+    bool m_canInterrupts = true;
     QCheckBox *m_timeline, *m_interrupts;
     std::vector<probe::RtosTask> m_tasks; // without the row for the interrupts
     bool m_interruptLoad = false;         // whether there is some

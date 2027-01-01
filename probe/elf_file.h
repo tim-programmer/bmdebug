@@ -16,6 +16,7 @@ public:
     std::vector<Elf32_Phdr> loads();           // segments of the program
     std::vector<Elf32_Shdr> sections();
     uint64_t size() const { return m_size; }
+    bool riscv() const { return m_header.e_machine == EM_RISCV; }
     void read(uint64_t offset, void *to, uint64_t size);
     template <typename T> std::vector<T> list(uint64_t offset, uint64_t count)
     {

@@ -45,21 +45,12 @@ All asked for on 2026-12-29, in this order:
 
 ## Later, in no order yet
 
-- **RISC-V**, in this order:
-  1. Live plots of the RISC-V cores of the RP2350. Measured on 2027-01-02 with a prototype: the chip reads its memory for the debugger while
-     the cores run, without slowing the program by a measurable amount (under 0.03%) and without a wrong value. With a Pico as the probe
-     and SWD at 16 MHz, in samples/s:
-
-     | Variables | RISC-V | Arm, same chip |
-     |---|---|---|
-     | 1 | 102,000 | 42,600 |
-     | 3 next to each other | 19,100 | 24,800 |
-     | 3 apart | 8,300 | 14,100 |
-     | 6 apart | 4,200 | 6,500 |
-
-     One variable is that quick because its address is only sent once. Arm would gain from that, too.
-  2. Halting, stepping, breakpoints, registers, explained faults and call stacks, with a GDB for RISC-V.
-  3. Other 32-bit chips. Most need JTAG, which the app does not have yet, and a way to program their flash.
+- **More of RISC-V**. Live plots and debugging work on the RP2350's RISC-V cores, see `docs/debugging.md`. In this order:
+  1. Programming its flash, and going on after the chip has changed from Arm to RISC-V cores or back. So far only programs in RAM can be loaded.
+  2. Exact times of samples, by a timer of the chip. Now they are right to about 0.1 ms, which blurs the spectrum of quick signals.
+  3. Faults that are explained, snapshots, and the call stacks of waiting tasks.
+  4. Other 32-bit chips. Most need JTAG, which the app does not have yet, and a way to program their flash.
+- **Quicker plots of a single variable on Arm**, by sending its address only once. On RISC-V that is why one variable is so quick.
 - **More of SWO**: through SEGGER's GDB server, and a J-Link that is wired for it to try it with.
 
 ## Not planned

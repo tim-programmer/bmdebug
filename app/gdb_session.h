@@ -58,7 +58,7 @@ public:
     explicit GdbSession(QObject *parent = nullptr);
     ~GdbSession() override;
 
-    static QString findGdb(); // empty if there is none that knows ARM
+    static QString findGdb(bool riscv = false); // empty if there is none that knows ARM, or RISC-V
 
     struct ProgramFile {
         QString elf;

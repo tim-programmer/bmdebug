@@ -38,8 +38,30 @@ GdbSession::GdbSession(QObject *parent) : QObject(parent)
 
 GdbSession::~GdbSession() { quit(); }
 
-QString GdbSession::findGdb()
+QString GdbSession::findGdb(bool riscv)
 {
+    if (riscv) {
+        const QStringList names{QStringLiteral("riscv-none-elf-gdb"), QStringLiteral("riscv32-unknown-elf-gdb"), QStringLiteral("riscv64-unknown-elf-gdb"), QStringLiteral("riscv32-elf-gdb"),
+                                QStringLiteral("riscv64-elf-gdb"), QStringLiteral("gdb-multiarch")};
+        for (const QString &name : names)
+            if (const QString path = QStandardPaths::findExecutable(name); !path.isEmpty())
+                return path;
+        // Where xPack's compiler and the Pico extension of VS Code put them.
+        QStringList folders;
+        for (const char *place : {"/.local/xpack", "/AppData/Roaming/xPacks/@xpack-dev-tools/riscv-none-elf-gcc", "/.pico-sdk/toolchain"}) {
+            const QDir folder(QDir::homePath() + QLatin1String(place));
+            for (const QString &version : folder.entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name | QDir::Reversed))
+                folders << folder.filePath(version + QStringLiteral("/bin")) << folder.filePath(version + QStringLiteral("/.content/bin"));
+        }
+        for (const QString &name : names)
+            if (const QString path = QStandardPaths::findExecutable(name, folders); !path.isEmpty() && !folders.isEmpty())
+                return path;
+#ifdef Q_OS_LINUX
+        return QStandardPaths::findExecutable(QStringLiteral("gdb")); // Arch's knows all of them, others say so when it starts
+#else
+        return {};
+#endif
+    }
     for (const char *name : {"arm-none-eabi-gdb", "gdb-multiarch"})
         if (const QString path = QStandardPaths::findExecutable(QLatin1String(name)); !path.isEmpty())
             return path;
@@ -615,7 +637,7 @@ void GdbSession::registers(std::function<void(std::vector<Register>)> then, int 
         if (epoch != m_epoch)
             return;
         // S registers show what is in the D registers in a more useful way.
-        static const QRegularExpression wanted(QStringLiteral("^(r\\d+|sp|lr|pc|xpsr|msp|psp|primask|basepri|faultmask|control|s\\d+|fpscr)$"));
+        static const QRegularExpression wanted(QStringLiteral("^(r\\d+|sp|lr|pc|xpsr|msp|psp|primask|basepri|faultmask|control|s\\d+|fpscr|ra|gp|tp|fp|[at]\\d|mstatus|mcause|mepc|mtval|mtvec|mie|mip|mscratch)$"));
         QStringList all, numbers;
         for (const QVariant &n : names.data[QStringLiteral("register-names")].toList()) {
             if (wanted.match(n.toString()).hasMatch())

@@ -36,10 +36,10 @@ public:
     {
         if (data.size() < sizeof(Elf32_Ehdr) || std::memcmp(data.data(), ELFMAG, SELFMAG) != 0 || data[EI_CLASS] != ELFCLASS32 ||
             data[EI_DATA] != ELFDATA2LSB)
-            throw std::runtime_error("not a 32-bit ARM ELF");
+            throw std::runtime_error("not a 32-bit ARM or RISC-V ELF");
         header = get<Elf32_Ehdr>(0);
-        if (header.e_machine != EM_ARM)
-            throw std::runtime_error("not a 32-bit ARM ELF");
+        if (header.e_machine != EM_ARM && header.e_machine != EM_RISCV)
+            throw std::runtime_error("not a 32-bit ARM or RISC-V ELF");
     }
     template <typename T> T get(size_t offset) const
     {
@@ -378,6 +378,7 @@ ProgramImage readImage(const std::string &path)
     const Elf elf(data);
     ProgramImage image;
     image.entry = elf.header.e_entry & ~1u;
+    image.riscv = elf.header.e_machine == EM_RISCV;
     // By section where possible: linkers may put the ELF's own headers in a segment.
     for (const auto &p : elf.loads()) {
         if (p.p_filesz == 0)
@@ -464,6 +465,13 @@ ProgramResult programTarget(Memory &memory, RunControl &core, std::span<const Fl
         }
     }
 
+    if (core.riscv() && ram.size() < image.segments.size())
+        throw std::runtime_error("programming flash does not work yet while the chip runs its RISC-V cores, only programs in RAM do");
+    if (image.riscv && !*image.riscv && core.riscv())
+        throw std::runtime_error("this program is for Arm cores, but the chip runs its RISC-V ones");
+    if (image.riscv && *image.riscv && !core.riscv() && !ram.empty())
+        throw std::runtime_error("this program is for RISC-V cores, but the chip runs its Arm ones");
+
     // Halt before the old program changes clocks and such, as the routines expect a fresh chip.
     const uint32_t vectors = image.segments.front().address;
     // What runs first is at the start of the flash. That can be a bootloader.
@@ -490,7 +498,7 @@ ProgramResult programTarget(Memory &memory, RunControl &core, std::span<const Fl
         try {
             offered.empty() ? core.reset(true) : server->resetByServer();
             // Some servers say that they did it, but the core went on from where it was.
-            fresh = offered.empty() || !core.entry() || (core.readRegister(15) & ~1u) == core.entry();
+            fresh = offered.empty() || !core.entry() || core.pc() == core.entry();
         } catch (const std::exception &) { // NXP's server only does it after writing flash
             if (offered.empty())
                 throw;
@@ -501,7 +509,7 @@ ProgramResult programTarget(Memory &memory, RunControl &core, std::span<const Fl
     const auto holdStill = [&](bool reset) {
         core.halt();
         core.setEntry(0);
-        if (const uint32_t first = firstOf(true))
+        if (const uint32_t first = core.riscv() ? 0 : firstOf(true))
             core.setEntry(first);
         if (reset)
             resetIfPossible();
@@ -549,7 +557,7 @@ ProgramResult programTarget(Memory &memory, RunControl &core, std::span<const Fl
                 s->now = memory.readBytes(s->address, s->size);
             } catch (const std::exception &) { // some flash cannot be read while it is erased
                 memory.clearErrors();
-                memory.read32(0xE000ED00); // throws if it is the connection that failed
+                memory.check(); // throws if it is the connection that failed
                 s->now.assign(s->size, r->algorithm->empty);
                 s->readable = false;
             }
@@ -695,7 +703,9 @@ ProgramResult programTarget(Memory &memory, RunControl &core, std::span<const Fl
 
     if (after != AfterProgram::Halt)
         core.catchFaults(false);
-    if (ram.size() == image.segments.size() || !fresh) { // nothing would start it after a reset, or there was none
+    if (core.riscv()) {
+        core.writeRegister(RunControl::kRiscvPc, image.entry);
+    } else if (ram.size() == image.segments.size() || !fresh) { // nothing would start it after a reset, or there was none
         clearInterrupts(memory);
         memory.write32(VTOR, vectors);
         core.writeRegister(13, memory.read32(vectors));
@@ -710,7 +720,7 @@ ProgramResult programTarget(Memory &memory, RunControl &core, std::span<const Fl
         core.resume();
         return result;
     }
-    if (core.readRegister(15) == stop)
+    if (core.pc() == (stop & ~1u))
         return result;
     core.setBreakpoint(stop);
     core.resume();

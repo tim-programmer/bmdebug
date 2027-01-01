@@ -111,7 +111,7 @@ private:
     void recover()
     {
         m_memory.clearErrors();
-        m_memory.read32(CPUID); // throws if it is the connection that failed
+        m_memory.check(); // throws if it is the connection that failed
     }
     bool readable(uint32_t address)
     {
@@ -291,6 +291,8 @@ CoreFile capture(Memory &memory, RunControl &core, std::span<const Program::Segm
 {
     if (core.state() != RunControl::State::Halted)
         throw std::runtime_error("the core has to be halted for a snapshot");
+    if (core.riscv())
+        throw std::runtime_error("snapshots of RISC-V cores do not work yet");
     CoreFile file;
     file.reason = core.reason(&file.reasonAddress);
     std::vector<uint8_t> numbers;
@@ -354,7 +356,7 @@ size_t captureRegisters(Memory &memory, std::span<const RegisterGroup> groups, C
             throw;
         } catch (const std::exception &) {
             memory.clearErrors();
-            memory.read32(CPUID); // throws if it is the connection that failed
+            memory.check(); // throws if it is the connection that failed
             failed++;
         }
     };

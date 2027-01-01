@@ -1,4 +1,5 @@
 #include "app/debugger.h"
+#include "probe/elf_file.h"
 #include "app/breakpoint_panel.h"
 #include "app/path_dialog.h"
 
@@ -174,14 +175,31 @@ void Debugger::updateElfTime()
     m_source->setElfTime(newest);
 }
 
+static bool isRiscv(const QString &elf)
+{
+    try {
+        return probe::ElfFile(elf.toStdString()).riscv();
+    } catch (const std::exception &) { // whoever opens it says so
+        return false;
+    }
+}
+
+static QString gdbFor(const QString &elf)
+{
+    const bool riscv = isRiscv(elf);
+    const QString configured = QSettings().value(riscv ? QStringLiteral("gdbRiscv") : QStringLiteral("gdb")).toString();
+    return configured.isEmpty() ? GdbSession::findGdb(riscv) : configured;
+}
+
+static QString gdbNames(const QString &elf) { return isRiscv(elf) ? QStringLiteral("riscv-none-elf-gdb or gdb-multiarch") : QStringLiteral("arm-none-eabi-gdb or gdb-multiarch"); }
+
 void Debugger::startGdb()
 {
     if (m_elf.isEmpty())
         return;
-    const QString configured = QSettings().value(QStringLiteral("gdb")).toString();
-    const QString gdb = configured.isEmpty() ? GdbSession::findGdb() : configured;
+    const QString gdb = gdbFor(m_elf);
     if (gdb.isEmpty()) {
-        emit message(tr("Source debugging needs arm-none-eabi-gdb or gdb-multiarch, and neither is installed"));
+        emit message(tr("Source debugging needs %1, and neither is installed").arg(gdbNames(m_elf)));
         return;
     }
     updateElfTime();
@@ -312,9 +330,9 @@ void Debugger::showFunctionInstructions(SourceEdit *edit, int line)
 
 void Debugger::showInstructions(SourceEdit *edit, const std::vector<int> &lines)
 {
-    const QString configured = QSettings().value(QStringLiteral("gdb")).toString(), gdb = configured.isEmpty() ? GdbSession::findGdb() : configured;
+    const QString gdb = gdbFor(m_elf);
     if (gdb.isEmpty()) {
-        emit message(tr("Showing instructions needs arm-none-eabi-gdb or gdb-multiarch, and neither is installed"));
+        emit message(tr("Showing instructions needs %1, and neither is installed").arg(gdbNames(m_elf)));
         return;
     }
     const FileCode &code = codeOf(edit->path());

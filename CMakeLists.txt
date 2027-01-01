@@ -19,7 +19,7 @@ pkg_check_modules(LIBDWARF REQUIRED IMPORTED_TARGET libdwarf>=0.12)
 find_package(Threads REQUIRED)
 
 # Probe and ELF access. No GUI dependency belongs in here.
-add_library(probe STATIC probe/cmsis_dap.cpp probe/mem_ap.cpp probe/elf_file.cpp probe/elf_symbols.cpp probe/dwarf_file.cpp
+add_library(probe STATIC probe/cmsis_dap.cpp probe/debug_port.cpp probe/mem_ap.cpp probe/riscv_memory.cpp probe/riscv_debug.cpp probe/elf_file.cpp probe/elf_symbols.cpp probe/dwarf_file.cpp
             probe/variables.cpp probe/values.cpp probe/watcher.cpp probe/rtos.cpp probe/freertos.cpp probe/threadx.cpp probe/rtx.cpp probe/zephyr.cpp probe/faults.cpp probe/saved_context.cpp probe/flash.cpp probe/definitions.cpp probe/stages.cpp probe/live_sampler.cpp probe/stream.cpp probe/rtt.cpp probe/sysview.cpp
             probe/core_debug.cpp probe/gdb_server.cpp probe/gdb_remote.cpp probe/swd_bits.cpp probe/tcp_socket.cpp probe/pause.cpp
             probe/jlink.cpp probe/usb_probe.cpp probe/connection.cpp probe/core_file.cpp probe/source_lines.cpp probe/code_index.cpp probe/code_exits.cpp probe/log.cpp probe/swo.cpp)
@@ -163,6 +163,8 @@ target_link_libraries(link_test PRIVATE probe PkgConfig::LIBUSB ${CMAKE_DL_LIBS}
 # The source debugger. Needs the board, and an ARM GDB.
 add_executable(debug_test tests/debug_test.cpp)
 target_link_libraries(debug_test PRIVATE gui Qt6::Test)
+add_executable(riscv_window_test tests/riscv_window_test.cpp)
+target_link_libraries(riscv_window_test PRIVATE gui Qt6::Test)
 # Values in the variable tree and the watch list. Needs the board.
 add_executable(value_test tests/value_test.cpp)
 target_link_libraries(value_test PRIVATE gui Qt6::Test)
@@ -178,6 +180,8 @@ target_link_libraries(core_test PRIVATE gui Qt6::Test)
 # Two cores with a debug port each. Needs an RP2040, and loads poc/rp2040 into its RAM.
 add_executable(rp2040_test tests/rp2040_test.cpp)
 target_link_libraries(rp2040_test PRIVATE probe)
+add_executable(riscv_test tests/riscv_test.cpp)
+target_link_libraries(riscv_test PRIVATE probe)
 # The breakpoints window. Needs the board running the PoC program, and an ARM GDB.
 add_executable(break_test tests/break_test.cpp)
 target_link_libraries(break_test PRIVATE gui Qt6::Test)

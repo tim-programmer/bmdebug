@@ -101,6 +101,8 @@ FaultReport readFaultReport(Memory &memory, RunControl &core)
             return std::nullopt;
         }
     };
+    if (core.riscv())
+        throw std::runtime_error("this only explains faults of Cortex-M cores. On a RISC-V one, see mcause, mepc and mtval among its registers");
     FaultReport report;
     auto &r = report.registers;
     r.icsr = memory.read32(ICSR);

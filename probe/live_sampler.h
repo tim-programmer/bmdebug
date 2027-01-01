@@ -47,6 +47,7 @@ public:
         State state = State::Stopped;
         std::string error, connection;
         bool unlocked = false; // see Connection::unlocked()
+        bool riscv = false;    // see RunControl::riscv()
         bool stuck = false; // failed, and only the reset pin will help: see BusStuck
         RunControl::State core = RunControl::State::Running;
         RunControl::Reason haltReason = RunControl::Reason::None;

@@ -23,6 +23,12 @@ public:
     using std::runtime_error::runtime_error;
 };
 
+// The cores that this connection is for are switched off, as the chip runs its RISC-V ones.
+class RiscvCores : public std::runtime_error {
+public:
+    using std::runtime_error::runtime_error;
+};
+
 // The chip has this core, but it does not answer: another core has not started it, or keeps it in reset.
 class CoreOff : public std::runtime_error {
 public:
@@ -67,6 +73,9 @@ public:
                         const std::function<bool(std::span<const uint32_t>)> &onSamples,
                         bool prompt = false, Errands *errands = nullptr) = 0;
 
+    // Whether repeat() returns soon after the core has halted or was reset.
+    virtual bool seesHalts() const { return false; }
+
     // Any address and length. Reads may fetch whole words around what was asked for.
     virtual Bytes readBytes(uint32_t addr, uint32_t size) = 0;
     // Aligned runs of 1, 2 or 4 bytes are written in one access of that size.
@@ -91,6 +100,8 @@ public:
 
     // After a failed access, some connections refuse everything until this is called.
     virtual void clearErrors() { }
+    // Throws if it is the connection that failed, and not just one address.
+    virtual void check() { read32(0xE000ED00); } // CPUID
     // After a failure: more about it for the log, to go after its message. May be empty. Never throws.
     virtual std::string condition() { return {}; }
     // Puts what went back and forth lately into the log, for when something makes no sense.

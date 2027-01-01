@@ -96,7 +96,7 @@ still compares first, has only changed sectors written, keeps the rest of those 
 
 **Source** (F4) shows the source, call stack and local variables. It needs
 `arm-none-eabi-gdb` or `gdb-multiarch`, which the app runs in the background. To use another
-one, set `gdb` in `~/.config/bmdebug/bmdebug.conf` to its path.
+one, set `gdb` in `~/.config/bmdebug/bmdebug.conf` to its path. For a RISC-V program, see [below](#risc-v-cores).
 
 | | |
 |---|---|
@@ -174,9 +174,36 @@ CMSIS pack for it yet, so the app has its own routines for its flash, which call
   it resets the chip in the same way, and the log says so.
 - A program that a debugger starts in RAM, without the boot ROM, has to set up coprocessor 7 before it can start core 1: see `start()` in
   `poc/rp2040/main.c`.
-- Its RISC-V cores are not supported yet: see `docs/features.md`.
+- Its RISC-V cores work as well, see the next section.
 
 Not tried either: other chips, such as the nRF5340 or STM32H7.
+
+## RISC-V cores
+
+So far this is for the RP2350. The app sees by itself which cores the chip runs as it connects. Plots, values, memory, halting, steps,
+breakpoints, registers, the call stack and scripts work as with an Arm core. The chip reads its memory for the debugger while the cores run, which does not
+slow them down. Through a Pico with `debugprobe` and SWD at 16 MHz, while the window reads other values too:
+
+| Plotted | Samples/s |
+|---|---|
+| 1 variable | 77,000 |
+| 4 words next to each other | 13,600 |
+| 4 words apart | 4,400 |
+
+**GDB**: it needs one that knows RISC-V, such as `riscv-none-elf-gdb`, `riscv32-unknown-elf-gdb` or `gdb-multiarch`. The app also looks where xPack and the Pico
+extension of VS Code put theirs. To use another one, set `gdbRiscv` in the same file.
+
+What is different:
+
+- **Times of samples** come from the computer, as the core's cycle counter cannot be read while it runs. They are right to about 0.1 ms.
+- There are 4 breakpoints, and **no watchpoints**. Setting a breakpoint while the core runs halts it for some milliseconds.
+- There is **no profile, no SWO and no interrupt row**, as the cores have nothing to tell that with.
+- **Programming flash does not work yet** while the RISC-V cores run, only loading a program into RAM. If the chip changes from one kind of core to the other, connect again.
+- Faults go to the program's own handler. Once halted, *mcause*, *mepc* and *mtval* among the registers tell about the last one.
+- Snapshots and the call stacks of waiting tasks do not work yet.
+
+Checked with `poc/riscv` in RAM, by `riscv_test` and `riscv_window_test`, on core 0, and core 1 in the boot ROM. Not checked: a RISC-V program that starts from flash, one
+of the Pico SDK, an RTOS, and a J-Link.
 
 ## Several programs in one target
 

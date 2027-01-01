@@ -46,6 +46,7 @@ struct ProgramImage {
     std::vector<Segment> segments; // as loaded, in ascending order
     uint32_t entry = 0;
     uint32_t main = 0; // 0 if there is none
+    std::optional<bool> riscv; // or for Arm; nothing if it is not known
 };
 ProgramImage readImage(const std::string &elf); // throws
 

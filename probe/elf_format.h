@@ -31,7 +31,7 @@ inline constexpr char ELFMAG[] = "\177ELF";
 inline constexpr unsigned SELFMAG = 4;
 inline constexpr unsigned EI_CLASS = 4, EI_DATA = 5, EI_VERSION = 6; // in e_ident
 inline constexpr unsigned char ELFCLASS32 = 1, ELFDATA2LSB = 1, EV_CURRENT = 1;
-inline constexpr uint16_t ET_CORE = 4, EM_ARM = 40, PN_XNUM = 0xFFFF;
+inline constexpr uint16_t ET_CORE = 4, EM_ARM = 40, EM_RISCV = 243, PN_XNUM = 0xFFFF;
 inline constexpr uint32_t EF_ARM_EABI_VER5 = 0x05000000;
 inline constexpr uint32_t PT_LOAD = 1, PT_NOTE = 4;
 inline constexpr uint32_t PF_X = 1, PF_W = 2, PF_R = 4;

@@ -344,7 +344,7 @@ void TaskPanel::setInterruptNames(const std::map<uint32_t, QString> &names)
     showTasks();
 }
 
-bool TaskPanel::interrupts() const { return timeline() && m_interrupts->isChecked(); }
+bool TaskPanel::interrupts() const { return timeline() && m_interrupts->isChecked() && m_canInterrupts; }
 
 void TaskPanel::setInterrupts(bool on) { m_interrupts->setChecked(on); }
 

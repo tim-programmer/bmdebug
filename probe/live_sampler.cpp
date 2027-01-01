@@ -53,7 +53,7 @@ double rate(const Mark &a, const Mark &b)
 double measureClock(Memory &mem, RunControl &core, bool &sleeps, const std::function<void()> &meanwhile = {})
 {
     sleeps = false;
-    if (std::getenv("BMDEBUG_NO_CYCLE_COUNTER")) // for testing without a chip like that
+    if (core.riscv() || std::getenv("BMDEBUG_NO_CYCLE_COUNTER")) // the former cannot be read while it runs, the latter is for testing
         return 0;
     if ((mem.read32(CPUID) >> 16 & 0xF) == 0xC) // ARMv6-M, such as Cortex-M0+: there is no such counter
         return 0;
@@ -424,7 +424,7 @@ void LiveSampler::run(const Config &config)
             state = connection->core().state();
             if (state == RunControl::State::Halted) {
                 reason = connection->core().reason();
-                pc = connection->core().readRegister(15);
+                pc = connection->core().pc();
             }
         } catch (const std::exception &) { // just reset: sampling looks again
             state = RunControl::State::Running;
@@ -439,6 +439,7 @@ void LiveSampler::run(const Config &config)
             m_status.liveReads = live;
             m_status.recorded = connection->recorded();
             m_status.unlocked = unlocked;
+            m_status.riscv = connection->core().riscv();
             m_status.coreHz = hz;
             m_status.sleeps = sleeps;
             m_status.programMismatch = mismatch;
@@ -589,7 +590,7 @@ void LiveSampler::openEvents(Memory &mem, Events &events, TimeLine &time)
                 events.nextTry = time.host() + 0.5;
         } catch (const std::exception &) {
             mem.clearErrors();
-            mem.read32(CPUID); // throws if it is the connection that failed
+            mem.check(); // throws if it is the connection that failed
         }
     }
     const std::lock_guard lock(m_mutex);
@@ -696,7 +697,7 @@ void LiveSampler::setUpSwo(Connection &connection, const TimeLine &time)
         } catch (const std::exception &e) {
             error = e.what();
             mem.clearErrors();
-            mem.read32(CPUID); // throws if it is the connection that failed
+            mem.check(); // throws if it is the connection that failed
             m_swo->port = nullptr;
             logProblem("No SWO: " + error);
         }
@@ -921,7 +922,7 @@ void LiveSampler::sampleUntilError(Connection &connection, TimeLine &time)
                 try {
                     mem.clearErrors();
                     if (live || core.state() == RunControl::State::Halted)
-                        mem.read32(CPUID);
+                        mem.check();
                 } catch (const std::exception &) {
                     // The core is out of reach. If that is only for a moment, try again after it.
                     const std::lock_guard lock(m_mutex);
@@ -965,7 +966,7 @@ void LiveSampler::sampleUntilError(Connection &connection, TimeLine &time)
                 lastEvents(mem, *events, time);
             if (!halted || asked || restarted) { // it may have moved
                 const auto reason = core.reason();
-                const uint32_t pc = core.readRegister(15);
+                const uint32_t pc = core.pc();
                 const std::lock_guard lock(m_mutex);
                 m_status.core = state;
                 m_status.haltReason = reason;
@@ -1110,9 +1111,10 @@ bool LiveSampler::sampleFast(Memory &mem, const VariableList &vars, TimeLine &ti
     if (base)
         addresses.insert(addresses.begin(), CYCCNT);
     // Another core can stop this one at any time, and then everything reads as 0.
-    const bool guarded = core.number() > 0;
+    const auto flag = core.haltFlag();
+    const bool guarded = core.number() > 0 && !core.riscv();
     if (guarded)
-        addresses.push_back(core.haltFlagAddress());
+        addresses.push_back(flag.address);
     bool wasReset = false;
     const size_t width = addresses.size();
 
@@ -1144,7 +1146,7 @@ bool LiveSampler::sampleFast(Memory &mem, const VariableList &vars, TimeLine &ti
         }
         for (size_t s = 0; s < samples; s++) {
             const uint32_t *sample = &raw[s * width];
-            if (guarded && (sample[width - 1] & 1u << 25)) {
+            if (guarded && (sample[width - 1] & flag.reset)) {
                 wasReset = standstill = true;
                 break;
             }
@@ -1176,7 +1178,7 @@ bool LiveSampler::sampleFast(Memory &mem, const VariableList &vars, TimeLine &ti
         standstill = standstill || time.drifted();
         // Without a cycle counter, go and look for a halt now and then.
         const bool on = !m_stop && m_variables == vars && !m_stream && m_swoWanted == (m_swo ? m_swo->config : nullptr) && (m_events != nullptr) == (m_status.events == Status::Events::Failed) && m_jobs.empty() && !standstill &&
-               ((base && !prompt) || arrival - began < 0.1);
+               (((base || mem.seesHalts()) && !prompt) || arrival - began < 0.1);
         more = on && swo && arrival - lastSwo > 0.004; // the probe's buffer is small
         return on && !more;
     };
@@ -1234,7 +1236,7 @@ void LiveSampler::sampleWithStream(Memory &mem, RunControl &core, const Variable
                 if (reader->open(mem))
                     describe();
             } catch (const std::exception &e) {
-                mem.read32(CPUID); // throws if it is the connection that failed
+                mem.check(); // throws if it is the connection that failed
                 error = e.what();
                 failed = true;
             }
@@ -1325,9 +1327,9 @@ void LiveSampler::sampleWithStream(Memory &mem, RunControl &core, const Variable
             if (base)
                 ops.push_back({CYCCNT});
         }
-        const uint32_t haltFlag = core.haltFlagAddress();
-        if (haltFlag)
-            ops.push_back({haltFlag});
+        const auto flag = core.haltFlag();
+        if (flag.address)
+            ops.push_back({flag.address});
 
         const double began = time.host();
         std::vector<uint32_t> raw;
@@ -1337,16 +1339,16 @@ void LiveSampler::sampleWithStream(Memory &mem, RunControl &core, const Variable
             if (watched.empty())
                 throw;
             mem.clearErrors();
-            mem.read32(CPUID); // throws if it is the connection that failed
+            mem.check(); // throws if it is the connection that failed
             m_errands.failed();
             continue;
         }
-        if (haltFlag && (raw.back() & 1u << 25)) {
+        if (flag.address && (raw.back() & flag.reset)) {
             core.noteRestart();
             m_errands.dropped();
             return;
         }
-        if (haltFlag ? (raw.back() & 1u << 17) != 0 : core.state() == RunControl::State::Halted) // halted, so this round's times mean nothing
+        if (flag.address ? (raw.back() & flag.halted) != 0 : core.state() == RunControl::State::Halted) // halted, so this round's times mean nothing
         {
             m_errands.dropped();
             return;

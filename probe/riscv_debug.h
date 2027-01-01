@@ -1,0 +1,74 @@
+// Run control of a RISC-V core, through the Debug Module that RiscvMemory talks to.
+#pragma once
+#include "probe/riscv_memory.h"
+#include "probe/run_control.h"
+
+#include <functional>
+#include <optional>
+#include <vector>
+
+namespace probe {
+
+class RiscvDebug final : public RunControl {
+public:
+    explicit RiscvDebug(RiscvMemory &mem);
+
+    bool riscv() const override { return true; }
+    unsigned number() const override { return m_mem.core(); }
+    State state() override;
+    Reason reason(uint32_t *address = nullptr) override;
+    void halt() override;
+    void resume() override;
+    void step() override; // interrupts are held off meanwhile
+    void reset(bool stop) override;
+    bool recover() override;
+    uint32_t readRegister(uint8_t number) override;
+    std::vector<uint32_t> readRegisters(std::span<const uint8_t> numbers) override;
+    void writeRegister(uint8_t number, uint32_t value) override;
+    bool hasFpu() override { return false; }
+
+    unsigned breakpoints() override;
+
+    // These need the core to halt, so if it runs, it does so for about a millisecond.
+    void setBreakpoint(uint32_t address) override;
+    void clearBreakpoint(uint32_t address) override;
+    void setWatchpoint(uint32_t address, uint32_t size, Access access) override;
+    void clearWatchpoint(uint32_t address, uint32_t size, Access access) override;
+    void catchFaults(bool) override { } // they go to the program's handler
+    bool catchResets(bool on) override;
+    void leaveHalted() override;
+    void detach() override;
+    HaltFlag haltFlag() const override;
+    void noteRestart() override;
+
+private:
+    struct Trigger {
+        uint32_t address = 0, size = 0; // 0 for a breakpoint
+        Access access = Access::Any;
+        bool used = false;
+    };
+    uint32_t status() { return m_mem.module(0x11); }
+    void command(uint32_t bits) { m_mem.setModule(0x10, m_mem.control() | bits); }
+    void waitFor(uint32_t bits, const char *what);
+    void halted(const std::function<void()> &f); // whether it runs or not
+    void stopNow();
+    void go(bool single);
+    void transfer(uint32_t command); // an abstract command
+    uint32_t general(unsigned number);
+    void setGeneral(unsigned number, uint32_t value);
+    uint32_t csr(uint32_t number);
+    void setCsr(uint32_t number, uint32_t value);
+    void findTriggers();
+    void writeTrigger(size_t slot);
+    size_t freeTrigger();
+    void clearAll();
+    bool skipEbreak();
+
+    RiscvMemory &m_mem;
+    std::vector<Trigger> m_triggers;
+    bool m_found = false;  // the triggers
+    bool m_hold = false;   // it is to stay halted, also if it is reset meanwhile
+    bool m_stepped = false, m_atReset = false, m_catchingResets = false;
+};
+
+} // namespace probe

@@ -1271,7 +1271,10 @@ CodePlace MainWindow::placeOf(uint32_t address) const
 
 void MainWindow::updateProfile()
 {
-    const bool on = !m_profileDock->isHidden();
+    const auto status = m_sampler.status();
+    const bool riscv = status.state == State::Running && status.riscv, on = !m_profileDock->isHidden() && !riscv;
+    m_profileDock->widget()->setEnabled(!riscv); // such a core does not tell where it is while it runs
+    m_profileDock->widget()->setToolTip(riscv ? tr("A RISC-V core does not tell where its program is without halting, so there is no profile") : QString());
     if (const bool swo = on && swoProfile(); swo != m_swoProfile) {
         m_swoProfile = swo;
         if (!m_codeHistory.variables().empty())
@@ -1647,6 +1650,7 @@ void MainWindow::updateValues(const probe::LiveSampler::Status &status)
         panel->setLive(live && reads(TrafficPanel::Values));
     // In a bootloader, the RAM of the kernel's tasks may hold anything.
     const bool elsewhere = !m_running.isEmpty() && m_running != m_elfPath;
+    m_tasks->setInterruptsKnown(!status.riscv);
     m_tasks->setLive(live && !elsewhere && reads(TrafficPanel::Tasks), status.recorded);
     m_registers->setLive(live && reads(TrafficPanel::Registers));
     if (live)
@@ -1721,6 +1725,8 @@ void MainWindow::updateValues(const probe::LiveSampler::Status &status)
     add(TrafficPanel::Registers, [&] { m_registers->addWords(words); });
     add(TrafficPanel::Terminal, [&] { addRttWords(words); });
     add(TrafficPanel::Other, [&] {
+        if (status.riscv)
+            return;
         probe::addFaultWords(words);
         words.insert(words.end(), {kDhcsr, kPcsr});
         if (!m_others.empty())
@@ -2264,7 +2270,11 @@ void MainWindow::readLimits(const probe::LiveSampler::Status &status)
     if (!m_limits && m_debugger->gdb().attached()) {
         m_limits = std::make_shared<BreakpointPanel::Limits>();
         try {
-            m_limitsRead = m_sampler.post([limits = m_limits](probe::Memory &m, probe::RunControl &) {
+            m_limitsRead = m_sampler.post([limits = m_limits](probe::Memory &m, probe::RunControl &c) {
+                if (c.riscv()) {
+                    *limits = {int(c.breakpoints()), 0};
+                    return;
+                }
                 const uint32_t fp = m.read32(0xE0002000), dwt = m.read32(0xE0001000); // FP_CTRL, DWT_CTRL
                 *limits = {int((fp >> 4 & 0xF) | (fp >> 8 & 0x70)), int(dwt >> 28)};
             });

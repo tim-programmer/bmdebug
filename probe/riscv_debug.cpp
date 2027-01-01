@@ -1,0 +1,475 @@
+#include "probe/riscv_debug.h"
+#include "probe/log.h"
+#include "probe/pause.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <stdexcept>
+#include <utility>
+
+namespace probe {
+namespace {
+
+// Registers of the Debug Module, and bits in them.
+constexpr uint32_t DATA0 = 0x04, DMSTATUS = 0x11, ABSTRACTCS = 0x16, COMMAND = 0x17, PROGBUF0 = 0x20, PROGBUF1 = 0x21;
+constexpr uint32_t kHaltRequest = 1u << 31, kResumeRequest = 1u << 30, kSeenReset = 1u << 28, kResetHalt = 1u << 3, kNoResetHalt = 1u << 2;
+constexpr uint32_t kHalted = 1u << 9, kUnavailable = 1u << 13, kResumed = 1u << 17, kWasReset = 1u << 19;
+constexpr uint32_t kBusy = 1u << 12, kCommandError = 7u << 8;
+constexpr uint32_t kRegister = 2u << 20 | 1u << 17 | 0x1000, kStore = 1u << 16, kExecute = 1u << 18;
+
+// Registers of the core.
+constexpr uint32_t TSELECT = 0x7A0, TDATA1 = 0x7A1, TDATA2 = 0x7A2, DCSR = 0x7B0, DPC = 0x7B1;
+constexpr uint32_t kStepOne = 1u << 2, kEbreaks = 1u << 15 | 1u << 12; // in DCSR: EBREAK halts, in either mode
+constexpr uint32_t kEbreak = 0x00100073, kShortEbreak = 0x9002;
+// In TDATA1, for a comparator of addresses that halts the core, in either mode. Only the debugger can change it.
+constexpr uint32_t kCompare = 2u << 28 | 1u << 27 | 1u << 12 | 1u << 6 | 1u << 3, kLoad = 1, kStoring = 2, kExecuting = 4;
+
+constexpr unsigned kS0 = 8;
+using Clock = std::chrono::steady_clock;
+
+uint32_t csrOf(uint8_t number)
+{
+    using Csr = RunControl::Csr;
+    if (number == RunControl::kRiscvPc)
+        return DPC;
+    switch (Csr(number)) {
+    case Csr::Mstatus: return 0x300;
+    case Csr::Mcause: return 0x342;
+    case Csr::Mepc: return 0x341;
+    case Csr::Mtval: return 0x343;
+    case Csr::Mtvec: return 0x305;
+    case Csr::Mie: return 0x304;
+    case Csr::Mip: return 0x344;
+    case Csr::Mscratch: return 0x340;
+    }
+    throw std::runtime_error("a RISC-V core has no register number " + std::to_string(number));
+}
+
+} // namespace
+
+RiscvDebug::RiscvDebug(RiscvMemory &mem) : m_mem(mem)
+{
+    command(kSeenReset | kNoResetHalt); // earlier resets do not count
+    command(0);
+}
+
+RiscvDebug::HaltFlag RiscvDebug::haltFlag() const { return {RiscvMemory::moduleAddress(DMSTATUS), kHalted, kWasReset}; }
+
+void RiscvDebug::waitFor(uint32_t bits, const char *what)
+{
+    const auto end = Clock::now() + std::chrono::milliseconds(500);
+    while (!(status() & bits))
+        if (Clock::now() > end)
+            throw std::runtime_error(what);
+}
+
+void RiscvDebug::noteRestart()
+{
+    command(kSeenReset);
+    command(0);
+    m_restarts++;
+    // It took the triggers along.
+    if (std::any_of(m_triggers.begin(), m_triggers.end(), [](const Trigger &t) { return t.used; }))
+        halted([this] {
+            m_found = false;
+            findTriggers();
+        });
+}
+
+bool RiscvDebug::recover()
+{
+    try {
+        m_mem.reconnect();
+        state();
+        if (m_hold && !(status() & kHalted))
+            stopNow();
+    } catch (const std::exception &e) {
+        logProblem(std::string("Reconnecting: ") + e.what());
+        return false;
+    }
+    return true;
+}
+
+RiscvDebug::State RiscvDebug::state()
+{
+    uint32_t s = status();
+    if (s & kUnavailable)
+        m_mem.reconnect(); // throws if that is still so
+    if (s & kWasReset) {
+        noteRestart();
+        s = status();
+        m_atReset = m_catchingResets && (s & kHalted);
+        if (m_hold && !(s & kHalted)) {
+            stopNow();
+            s = kHalted;
+        }
+    }
+    m_hold = m_hold || (s & kHalted);
+    return s & kHalted ? State::Halted : State::Running;
+}
+
+RiscvDebug::Reason RiscvDebug::reason(uint32_t *address)
+{
+    if (m_atReset)
+        return Reason::Reset;
+    switch (csr(DCSR) >> 6 & 7) {
+    case 1: return Reason::Breakpoint;
+    case 2:
+        // A watchpoint halts before the access, so the instruction is still to come. Which one it was is only known if there is just one.
+        if (const uint32_t at = pc(); std::any_of(m_triggers.begin(), m_triggers.end(), [&](const Trigger &t) { return t.used && !t.size && t.address == at; }))
+            return Reason::Breakpoint;
+        for (const Trigger &t : m_triggers)
+            if (t.used && t.size) {
+                if (address)
+                    *address = t.address;
+                return Reason::Watchpoint;
+            }
+        return Reason::Breakpoint;
+    case 3: return Reason::Request;
+    case 4: return m_stepped ? Reason::Step : Reason::Request;
+    case 5: return Reason::Reset;
+    default: return Reason::None;
+    }
+}
+
+void RiscvDebug::stopNow()
+{
+    command(kHaltRequest);
+    try {
+        waitFor(kHalted, "the core did not halt on request");
+    } catch (const std::exception &) {
+        command(0);
+        throw;
+    }
+    command(0);
+    if (const uint32_t d = csr(DCSR); (d & kEbreaks) != kEbreaks)
+        setCsr(DCSR, d | kEbreaks);
+}
+
+void RiscvDebug::halted(const std::function<void()> &f)
+{
+    if (status() & kHalted) {
+        f();
+        return;
+    }
+    stopNow();
+    try {
+        f();
+    } catch (...) {
+        go(false);
+        throw;
+    }
+    go(false);
+}
+
+void RiscvDebug::halt()
+{
+    m_stepped = false;
+    if (state() != State::Halted)
+        stopNow();
+    m_hold = true;
+}
+
+void RiscvDebug::go(bool single)
+{
+    const uint32_t d = csr(DCSR), wanted = (d & ~kStepOne) | kEbreaks | (single ? kStepOne : 0);
+    if (d != wanted)
+        setCsr(DCSR, wanted);
+    command(kResumeRequest);
+    waitFor(kResumed, "the core did not go on");
+    command(0);
+    if (single)
+        waitFor(kHalted, "the core did not halt after a step");
+}
+
+// An EBREAK in the program would halt the core again and again, so go past it.
+bool RiscvDebug::skipEbreak()
+{
+    if ((csr(DCSR) >> 6 & 7) != 1)
+        return false;
+    const uint32_t at = pc();
+    try {
+        const uint32_t low = m_mem.readUnit(at, 2), high = m_mem.readUnit(at + 2, 2);
+        const uint32_t size = low == kShortEbreak ? 2 : (low | high << 16) == kEbreak ? 4 : 0;
+        if (size)
+            setCsr(DPC, at + size);
+        return size > 0;
+    } catch (const std::exception &) { // it does not point to memory
+        m_mem.clearErrors();
+        return false;
+    }
+}
+
+void RiscvDebug::step()
+{
+    if (state() != State::Halted)
+        throw std::runtime_error("the core is running");
+    m_atReset = false;
+    m_stepped = true;
+    if (skipEbreak()) {
+        setCsr(DCSR, (csr(DCSR) & ~(7u << 6)) | 4u << 6); // that was the step
+        return;
+    }
+    const uint32_t at = pc();
+    const auto here = std::find_if(m_triggers.begin(), m_triggers.end(), [&](const Trigger &t) { return t.used && (t.size || t.address == at); });
+    std::vector<size_t> off; // they would halt it again before it does anything
+    for (size_t i = size_t(here - m_triggers.begin()); i < m_triggers.size(); i++)
+        if (m_triggers[i].used && (m_triggers[i].size || m_triggers[i].address == at)) {
+            m_triggers[i].used = false;
+            writeTrigger(i);
+            m_triggers[i].used = true;
+            off.push_back(i);
+        }
+    go(true);
+    for (const size_t i : off)
+        writeTrigger(i);
+}
+
+void RiscvDebug::resume()
+{
+    m_hold = false;
+    if (state() != State::Halted)
+        return;
+    skipEbreak();
+    const uint32_t at = pc();
+    if ((csr(DCSR) >> 6 & 7) == 2 || std::any_of(m_triggers.begin(), m_triggers.end(), [&](const Trigger &t) { return t.used && !t.size && t.address == at; }))
+        step();
+    m_stepped = m_atReset = false;
+    m_hold = false; // state() sets it
+    go(false);
+}
+
+void RiscvDebug::reset(bool stop)
+{
+    m_resets++;
+    m_hold = false; // until it is through
+    m_found = m_atReset = m_stepped = false;
+    m_mem.restartChip(stop || m_catchingResets);
+    if (stop || m_catchingResets)
+        waitFor(kHalted, "the core did not halt after the reset");
+    command(kSeenReset | (m_catchingResets ? 0 : kNoResetHalt)); // it was ours
+    command(0);
+    if (stop || std::any_of(m_triggers.begin(), m_triggers.end(), [](const Trigger &t) { return t.used; }))
+        halted([this] {
+            findTriggers();
+            setCsr(DCSR, csr(DCSR) | kEbreaks);
+        });
+    if (stop) {
+        m_hold = m_atReset = true;
+    } else if (status() & kHalted) {
+        go(false);
+    }
+}
+
+void RiscvDebug::transfer(uint32_t what)
+{
+    m_mem.setModule(COMMAND, what);
+    uint32_t s = 0;
+    for (int i = 0; (s = m_mem.module(ABSTRACTCS)) & kBusy; i++)
+        if (i == 100)
+            throw std::runtime_error("the core does not give access to its registers");
+    if (const uint32_t error = s & kCommandError) {
+        m_mem.setModule(ABSTRACTCS, kCommandError);
+        throw std::runtime_error(error >> 8 == 4 ? "the core is running" : error >> 8 == 3 ? "the core has no such register" : "the core refused access to a register (error " + std::to_string(error >> 8) + ")");
+    }
+}
+
+uint32_t RiscvDebug::general(unsigned number)
+{
+    transfer(kRegister | number);
+    return m_mem.module(DATA0);
+}
+
+void RiscvDebug::setGeneral(unsigned number, uint32_t value)
+{
+    m_mem.setModule(DATA0, value);
+    transfer(kRegister | kStore | number);
+}
+
+// Control registers are only within reach of instructions, which the core executes while it is halted.
+uint32_t RiscvDebug::csr(uint32_t number)
+{
+    const uint32_t old = general(kS0);
+    m_mem.setModule(PROGBUF0, number << 20 | 2u << 12 | kS0 << 7 | 0x73); // csrr s0, number
+    m_mem.setModule(PROGBUF1, kEbreak);
+    uint32_t value = 0;
+    try {
+        transfer(kExecute);
+        value = general(kS0);
+    } catch (...) {
+        setGeneral(kS0, old);
+        throw;
+    }
+    setGeneral(kS0, old);
+    return value;
+}
+
+void RiscvDebug::setCsr(uint32_t number, uint32_t value)
+{
+    const uint32_t old = general(kS0);
+    m_mem.setModule(PROGBUF0, number << 20 | kS0 << 15 | 1u << 12 | 0x73); // csrw number, s0
+    m_mem.setModule(PROGBUF1, kEbreak);
+    m_mem.setModule(DATA0, value);
+    try {
+        transfer(kRegister | kStore | kExecute | kS0);
+    } catch (...) {
+        setGeneral(kS0, old);
+        throw;
+    }
+    setGeneral(kS0, old);
+}
+
+uint32_t RiscvDebug::readRegister(uint8_t number)
+{
+    if (!(status() & kHalted))
+        throw std::runtime_error("the core is running");
+    return number == 0 ? 0 : number < 32 ? general(number) : csr(csrOf(number));
+}
+
+std::vector<uint32_t> RiscvDebug::readRegisters(std::span<const uint8_t> numbers)
+{
+    // A command takes the core a few cycles, much less than a transfer does. Should one not be ready, all are read again with more patience.
+    std::vector<Memory::Op> ops;
+    const auto at = [](uint32_t n) { return RiscvMemory::moduleAddress(n); };
+    for (const uint8_t n : numbers)
+        if (n > 0 && n < 32)
+            ops.insert(ops.end(), {{at(COMMAND), 1, true, kRegister | n}, {at(DATA0)}});
+    ops.push_back({at(ABSTRACTCS)});
+    const auto raw = m_mem.batch(ops);
+    const bool failed = raw.back() & kCommandError;
+    if (failed)
+        m_mem.setModule(ABSTRACTCS, kCommandError);
+    std::vector<uint32_t> values;
+    size_t next = 0;
+    for (const uint8_t n : numbers)
+        values.push_back(n == 0 ? 0 : n < 32 && !failed ? raw[next++] : readRegister(n));
+    return values;
+}
+
+void RiscvDebug::writeRegister(uint8_t number, uint32_t value)
+{
+    if (number == 0)
+        return;
+    number < 32 ? setGeneral(number, value) : setCsr(csrOf(number), value);
+}
+
+// Empties them, except for those in use here: another debugger may have left some set. The core must be halted.
+void RiscvDebug::findTriggers()
+{
+    if (std::exchange(m_found, true))
+        return;
+    size_t count = 0;
+    for (; count < 16; count++) {
+        setCsr(TSELECT, uint32_t(count));
+        if (csr(TSELECT) != count || csr(TDATA1) >> 28 == 0)
+            break;
+    }
+    m_triggers.resize(count);
+    for (size_t i = 0; i < count; i++)
+        writeTrigger(i);
+}
+
+void RiscvDebug::writeTrigger(size_t slot)
+{
+    const Trigger &t = m_triggers[slot];
+    setCsr(TSELECT, uint32_t(slot));
+    setCsr(TDATA1, 2u << 28 | 1u << 27);
+    if (!t.used)
+        return;
+    const uint32_t what = !t.size ? kExecuting : t.access == Access::Any ? kLoad | kStoring : t.access == Access::Write ? kStoring : kLoad;
+    setCsr(TDATA2, t.address);
+    setCsr(TDATA1, kCompare | what);
+    if ((csr(TDATA1) & 7) != what) {
+        setCsr(TDATA1, 2u << 28 | 1u << 27);
+        throw std::runtime_error("this core has no watchpoints for that, only breakpoints");
+    }
+}
+
+unsigned RiscvDebug::breakpoints()
+{
+    halted([this] { findTriggers(); });
+    return unsigned(m_triggers.size());
+}
+
+size_t RiscvDebug::freeTrigger()
+{
+    const auto slot = std::find_if(m_triggers.begin(), m_triggers.end(), [](const Trigger &t) { return !t.used; });
+    if (slot == m_triggers.end())
+        throw std::runtime_error("all " + std::to_string(m_triggers.size()) + " hardware breakpoints are in use");
+    return size_t(slot - m_triggers.begin());
+}
+
+void RiscvDebug::setBreakpoint(uint32_t address)
+{
+    address &= ~1u;
+    if (std::any_of(m_triggers.begin(), m_triggers.end(), [&](const Trigger &t) { return t.used && !t.size && t.address == address; }))
+        return;
+    halted([&] {
+        findTriggers();
+        const size_t slot = freeTrigger();
+        m_triggers[slot] = {address, 0, Access::Any, true};
+        writeTrigger(slot);
+    });
+}
+
+void RiscvDebug::clearBreakpoint(uint32_t address) { clearWatchpoint(address & ~1u, 0, Access::Any); }
+
+void RiscvDebug::setWatchpoint(uint32_t address, uint32_t size, Access access)
+{
+    if ((size != 1 && size != 2 && size != 4) || address % size)
+        throw std::runtime_error("watchpoints cover 1, 2 or 4 aligned bytes");
+    halted([&] {
+        findTriggers();
+        const size_t slot = freeTrigger();
+        m_triggers[slot] = {address, size, access, true};
+        try {
+            writeTrigger(slot);
+        } catch (...) {
+            m_triggers[slot].used = false;
+            throw;
+        }
+    });
+}
+
+void RiscvDebug::clearWatchpoint(uint32_t address, uint32_t size, Access access)
+{
+    for (size_t i = 0; i < m_triggers.size(); i++)
+        if (Trigger &t = m_triggers[i]; t.used && t.address == address && t.size == size && t.access == access) {
+            t.used = false;
+            halted([&] { writeTrigger(i); });
+            return;
+        }
+}
+
+bool RiscvDebug::catchResets(bool on)
+{
+    m_catchingResets = on;
+    command(on ? kResetHalt : kNoResetHalt);
+    command(0);
+    return true;
+}
+
+void RiscvDebug::clearAll()
+{
+    for (const Trigger &t : std::vector(m_triggers))
+        if (t.used)
+            clearWatchpoint(t.address, t.size, t.access);
+}
+
+void RiscvDebug::leaveHalted()
+{
+    if (m_catchingResets)
+        catchResets(false);
+    clearAll();
+}
+
+void RiscvDebug::detach()
+{
+    leaveHalted();
+    if (state() != State::Halted)
+        return;
+    resume();
+}
+
+} // namespace probe
