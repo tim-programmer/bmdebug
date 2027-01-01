@@ -44,7 +44,7 @@
   ],
   "buildPresets": [
     { "name": "default", "configurePreset": "default" },
-    { "name": "release", "configurePreset": "release", "targets": ["bmdebug"] },
+    { "name": "release", "configurePreset": "release", "targets": ["bmdebug", "bmdebug-cli"] },
     { "name": "debug", "configurePreset": "debug" },
     { "name": "asan", "configurePreset": "asan" },
     { "name": "windows", "configurePreset": "windows" }

@@ -118,14 +118,14 @@ A program made for RAM is gone after a reset: use `board.program()` instead of `
   `ConnectionLost`, `Timeout` and `Halted`, which are kinds of it.
 - **At the end** of a script, also when it fails or is killed, its breakpoints are removed and the core runs on.
 - **`connect` neither resets nor halts** (most GDB servers halt for a moment). Reset first if the test depends on where the program is.
-- **A crash halts the core**, unless you connect with `catch_faults=False`.
+- **A crash halts the core**, without opening the window that explains faults, unless you connect with `catch_faults=False`.
 - **Snapshots hold all of the RAM**, which can include keys and passwords, and no peripheral registers. A running core is halted while one
   is taken, and then goes on.
 - **A struct is read while the program runs**, so its members can be from different moments. Halt first if that matters.
 - **Short events can be missed:** `wait_until` looks about every millisecond or two, not at every change. A recording is quicker, and a
   watchpoint misses nothing.
 - **Lost samples are counted**, in `r.lost`. A recording holds 30 million numbers at most.
-- **One at a time:** a probe can only be used by one program, so press Stop in the window before `connect()`, or use `window()`.
+- **One at a time:** a probe can only be used by one program, so press Disconnect in the window before `connect()`, or use `window()`.
 
 ## How it works
 

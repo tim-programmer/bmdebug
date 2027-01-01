@@ -1,9 +1,13 @@
 // Looks up which function and source line an address belongs to.
 #pragma once
 #include <cstdint>
+#include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace probe {
 
@@ -29,5 +33,11 @@ private:
     struct Impl;
     std::unique_ptr<Impl> d;
 };
+
+// Where the code of a source file is, by line. `is` chooses the file, by the names in the ELF.
+// Addresses up to and without the second, in ascending order. Constants between the instructions
+// are left out. Never throws. Takes a moment for a large program.
+using CodeRanges = std::vector<std::pair<uint32_t, uint32_t>>;
+std::map<int, CodeRanges> codeOfFile(const std::string &elf, const std::function<bool(const std::string &)> &is);
 
 } // namespace probe

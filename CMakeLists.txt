@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(bmdebug CXX)
+project(bmdebug VERSION 0.1.4 LANGUAGES CXX) # of the next release
 if(WIN32)
     enable_language(RC)
 endif()
@@ -45,13 +45,13 @@ add_executable(bmdebug-cli tools/bmdebug_cli.cpp)
 target_link_libraries(bmdebug-cli PRIVATE core)
 # For chips that no CMSIS pack covers.
 qt_add_resources(core packs PREFIX /bmdebug BASE app FILES app/packs/rp2350/bmdebug.RP2350.pdsc app/packs/rp2350/routines.FLM)
-add_library(gui STATIC app/recording.cpp app/event_panel.cpp app/plot_widget.cpp app/variable_model.cpp app/variable_panel.cpp app/task_panel.cpp app/measure.cpp app/path_map.cpp app/path_dialog.cpp app/registers.cpp app/register_panel.cpp app/terminal_panel.cpp app/profile_panel.cpp app/probe_box.cpp app/memory_panel.cpp app/disassembly_panel.cpp app/cpu_panel.cpp app/programs.cpp app/snapshots.cpp app/projects.cpp app/main_area.cpp app/code_lists.cpp app/script_server.cpp app/window_scripts.cpp app/chip_dialog.cpp app/log_panel.cpp app/traffic_panel.cpp app/icons.cpp app/new_project_dialog.cpp app/expression_list.cpp app/xy_widget.cpp app/breakpoint_panel.cpp app/spectrum.cpp app/csv.cpp
+add_library(gui STATIC app/recording.cpp app/event_panel.cpp app/plot_widget.cpp app/variable_model.cpp app/variable_panel.cpp app/task_panel.cpp app/measure.cpp app/path_map.cpp app/path_dialog.cpp app/registers.cpp app/register_panel.cpp app/terminal_panel.cpp app/profile_panel.cpp app/probe_box.cpp app/memory_panel.cpp app/disassembly_panel.cpp app/instructions.cpp app/fault_dialog.cpp app/fault_view.cpp app/cpu_panel.cpp app/programs.cpp app/snapshots.cpp app/projects.cpp app/main_area.cpp app/code_lists.cpp app/script_server.cpp app/window_scripts.cpp app/chip_dialog.cpp app/log_panel.cpp app/traffic_panel.cpp app/icons.cpp app/new_project_dialog.cpp app/expression_list.cpp app/xy_widget.cpp app/breakpoint_panel.cpp app/spectrum.cpp app/csv.cpp
             app/spectrum_widget.cpp app/main_window.cpp app/mi.cpp app/gdb_session.cpp app/source_view.cpp
             app/debugger.cpp)
 target_include_directories(gui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(gui PUBLIC core Qt6::Network Qt6::Widgets)
 # Which commit this is, for the log. Looked up again after each commit.
-set(BMDEBUG_VERSION "of unknown version")
+set(BMDEBUG_VERSION "${PROJECT_VERSION}") # without Git
 find_package(Git QUIET)
 if(GIT_FOUND AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/.git)
     execute_process(COMMAND ${GIT_EXECUTABLE} log -1 --format=%h,\ %cs WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
@@ -88,6 +88,23 @@ if(WIN32)
     target_sources(bmdebug PRIVATE cmake/icon.rc)
 endif()
 
+include(GNUInstallDirs)
+set(BMDEBUG_PYTHON_DIR ${CMAKE_INSTALL_DATADIR}/bmdebug CACHE STRING "Where to install bmdebug.py, such as Python's site-packages")
+install(TARGETS bmdebug bmdebug-cli RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(FILES python/bmdebug.py DESTINATION ${BMDEBUG_PYTHON_DIR})
+install(FILES target/bmd_stream.h DESTINATION ${CMAKE_INSTALL_DATADIR}/bmdebug/target)
+install(FILES README.md LICENSE.md DESTINATION ${CMAKE_INSTALL_DOCDIR})
+install(DIRECTORY docs DESTINATION ${CMAKE_INSTALL_DOCDIR})
+if(UNIX AND NOT APPLE)
+    foreach(size 16 24 32 48 64 128 256)
+        install(FILES app/icon/${size}.png DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/${size}x${size}/apps RENAME bmdebug.png)
+    endforeach()
+    install(FILES app/icon/bmdebug.svg DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps)
+    install(FILES packaging/linux/bmdebug.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
+    install(FILES packaging/linux/bmdebug.xml DESTINATION ${CMAKE_INSTALL_DATADIR}/mime/packages)
+    install(FILES packaging/linux/70-bmdebug.rules DESTINATION lib/udev/rules.d) # never lib64
+endif()
+
 option(BUILD_TESTING "Build the tests" ON)
 if(NOT BUILD_TESTING)
     return()
@@ -102,6 +119,9 @@ if(WIN32) # where Qt does not write to the output that ctest shows
 else()
     add_test(NAME unit COMMAND unit_test)
 endif()
+add_executable(widget_test tests/widget_test.cpp)
+target_link_libraries(widget_test PRIVATE gui Qt6::Test)
+add_test(NAME widget COMMAND widget_test)
 add_executable(paths_test tests/paths_test.cpp)
 target_link_libraries(paths_test PRIVATE gui Qt6::Test)
 target_compile_definitions(paths_test PRIVATE TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")

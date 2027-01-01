@@ -370,14 +370,7 @@ MainWindow::MainWindow()
         connect(m->view(), &MemoryView::message, this, say);
     }
     connect(m_disassembly, &DisassemblyPanel::message, this, say);
-    connect(m_disassembly, &DisassemblyPanel::breakpointToggled, this, [this](uint32_t address) {
-        for (const auto &b : m_debugger->gdb().breakpoints())
-            if (b.addresses.contains(address)) {
-                m_debugger->gdb().removeBreakpoint(b.number);
-                return;
-            }
-        m_debugger->addBreakpoint(QStringLiteral("*0x%1").arg(address, 8, 16, QLatin1Char('0')), GdbSession::Breakpoint::Kind::Code);
-    });
+    connect(m_disassembly, &DisassemblyPanel::breakpointToggled, m_debugger, qOverload<quint32>(&Debugger::toggleBreakpoint));
     connect(m_cpu, &CpuPanel::memoryRequested, this, [this](uint32_t address) { showMemory(QStringLiteral("0x%1").arg(address, 8, 16, QLatin1Char('0'))); });
     connect(m_cpu, &CpuPanel::codeRequested, this, [this](uint32_t address) {
         m_disassemblyDock->show();
@@ -641,7 +634,7 @@ MainWindow::MainWindow()
     m_kind->addItem(tr("CMSIS-DAP probe"), int(probe::Endpoint::Kind::CmsisDap));
     m_kind->addItem(tr("J-Link"), int(probe::Endpoint::Kind::JLink));
     m_kind->addItem(tr("GDB server"), int(probe::Endpoint::Kind::GdbServer));
-    m_kind->setToolTip(tr("Takes effect at the next start. A GDB server is another program, such as OpenOCD,\n"
+    m_kind->setToolTip(tr("Takes effect when you next connect. A GDB server is another program, such as OpenOCD,\n"
                           "pyOCD or SEGGER's. Most of them halt the core for a moment on connecting."));
     debug->addWidget(m_kind);
     connect(m_kind, &QComboBox::currentIndexChanged, this, &MainWindow::showEndpoint);
@@ -655,14 +648,14 @@ MainWindow::MainWindow()
     m_clock = new QComboBox;
     for (int mhz : {1, 2, 4, 8, 12, 20})
         m_clock->addItem(tr("%1 MHz").arg(mhz), mhz * 1'000'000);
-    m_clock->setToolTip(tr("Takes effect at the next start. Lower it if a cabled probe gives errors."));
+    m_clock->setToolTip(tr("Takes effect when you next connect. Lower it if a cabled probe gives errors."));
     m_clockAction = debug->addWidget(m_clock);
     m_core = new QComboBox;
     m_core->setObjectName(QStringLiteral("core"));
     for (int i = 0; i < 4; i++)
         m_core->addItem(tr("Core %1").arg(i), i);
     m_core->setToolTip(tr("Which core of a chip with several. Open the ELF of the program that runs on it.\n"
-                          "Takes effect at the next start. Programs are written to flash through core 0."));
+                          "Takes effect when you next connect. Programs are written to flash through core 0."));
     m_coreAction = debug->addWidget(m_core);
     debug->addSeparator();
     m_halt = debug->addAction(QString());
@@ -731,6 +724,26 @@ MainWindow::MainWindow()
                 if (!c.catchResets(on))
                     throw std::runtime_error(tr("a GDB server has no command to catch resets").toLocal8Bit().toStdString());
             });
+    });
+    m_catchFaults = new QAction(tr("Halt when the program faults"), this);
+    m_catchFaults->setObjectName(QStringLiteral("catchFaults"));
+    m_catchFaults->setCheckable(true);
+    m_catchFaults->setChecked(QSettings().value(QStringLiteral("catchFaults"), true).toBool());
+    m_catchFaults->setToolTip(tr("Halts before the handler runs, while the source debugger is connected.\nWith another GDB server, that server decides"));
+    connect(m_catchFaults, &QAction::toggled, this, [this](bool on) {
+        QSettings().setValue(QStringLiteral("catchFaults"), on);
+        if (!m_ownGdb)
+            return;
+        m_ownGdb->catchFaults(on);
+        if (m_debugger->gdb().attached())
+            request([on](probe::RunControl &c) { c.catchFaults(on); });
+    });
+    showBuiltIns();
+    for (auto *a : {m_catchFaults, m_catchResets, m_stopAtMain})
+        connect(a, &QAction::changed, this, &MainWindow::showBuiltIns);
+    connect(m_debugger->breakpointPanel(), &BreakpointPanel::builtInToggled, this, [this](int i, bool on) {
+        QAction *const all[] = {m_catchFaults, m_catchResets, m_stopAtMain};
+        all[i]->setChecked(on);
     });
     resetButton->setMenu(resetMenu);
     debug->addWidget(resetButton);
@@ -820,6 +833,7 @@ MainWindow::MainWindow()
     m_timer.setInterval(33);
     connect(&m_timer, &QTimer::timeout, this, &MainWindow::tick);
     setUpScripts();
+    setUpFaults();
     setUpMenus(open, programMenu);
     showStatus(m_sampler.status());
 }
@@ -863,7 +877,7 @@ void MainWindow::setUpMenus(QAction *openAction, QMenu *programMenu)
     target->addActions({m_programAction, m_stopAtMain, m_programAll, m_chipAction});
     connect(target, &QMenu::aboutToShow, programMenu, &QMenu::aboutToShow); // which names the chip
     target->addSeparator();
-    target->addActions({m_reset, m_resetHalt, m_pinReset, m_catchResets});
+    target->addActions({m_reset, m_resetHalt, m_pinReset, m_catchResets, m_catchFaults});
     target->addSeparator();
     target->addAction(tr("Open an SVD file…"), this, &MainWindow::askSvdFile)->setToolTip(tr("Takes the peripheral registers from a CMSIS-SVD file"));
     auto *pack = target->addAction(tr("Registers from the CMSIS pack again"), this, [this] { setSvdFile({}); });
@@ -891,6 +905,7 @@ void MainWindow::setUpMenus(QAction *openAction, QMenu *programMenu)
     debug->addActions({m_halt, m_stepOver, m_stepInto, m_stepOut, m_step});
     debug->addSeparator();
     debug->addAction(m_toggleBreak);
+    debug->addAction(m_explainFault);
 
     auto *view = menuBar()->addMenu(tr("&View"));
     view->setToolTipsVisible(true);
@@ -2175,7 +2190,7 @@ void MainWindow::request(std::function<void(probe::RunControl &)> f)
 void MainWindow::showSource(bool on)
 {
     if (!on && m_debugger->gdb().attached()) { // GDB is in charge, so do not pull it away
-        statusBar()->showMessage(tr("Press Stop first: the source debugger is connected."), 5000);
+        statusBar()->showMessage(tr("Press Disconnect first: the source debugger is connected."), 5000);
         const QSignalBlocker block(m_sourceAction);
         m_sourceAction->setChecked(true);
         return;
@@ -2248,6 +2263,7 @@ bool MainWindow::attachDebugger(bool thenContinue)
     serveGdb(false); // two of them would get in each other's way
     try {
         m_ownGdb = std::make_unique<probe::GdbServer>(m_sampler, 0);
+        m_ownGdb->catchFaults(m_catchFaults->isChecked());
         if (const auto current = m_rtos ? m_rtos->current() : std::nullopt) { // so that it steps in the same task
             auto target = std::make_shared<probe::GdbServer::Target>();
             target->currentTask = current->address;
@@ -2607,6 +2623,7 @@ void MainWindow::tick()
     m_spectrum->refresh(m_plot->viewEnd(), !m_timer.isActive());
     refreshXy(!m_timer.isActive());
     updateValues(status);
+    updateFault(status);
     updateTrigger();
     updateLoad();
     updateProfile();
@@ -2871,6 +2888,15 @@ void MainWindow::setCatchResets(bool on) { m_catchResets->setChecked(on); }
 
 void MainWindow::setStopAtMain(bool on) { m_stopAtMain->setChecked(on); }
 
+void MainWindow::showBuiltIns()
+{
+    m_debugger->breakpointPanel()->setBuiltIns({
+        {tr("Any fault"), tr("before its handler"), m_catchFaults->toolTip(), m_catchFaults->isChecked()},
+        {tr("Reset"), tr("not from here"), m_catchResets->toolTip(), m_catchResets->isChecked()},
+        {tr("main"), tr("after programming"), tr("Stop at main afterwards, in the menu of Program"), m_stopAtMain->isChecked()},
+    });
+}
+
 std::optional<Chip> MainWindow::askChip()
 {
     const auto old = chip();
@@ -3018,11 +3044,11 @@ void MainWindow::showStatus(const probe::LiveSampler::Status &status)
     m_programAction->setToolTip(m_programming ? tr("Stop programming. The flash is not complete then")
                                         : tr("Write the program to the target's flash, or RAM if it is made for that, and start it (Ctrl+P)"));
     const bool active = status.state == State::Running || status.state == State::Connecting;
-    m_run->setText(active ? tr("Stop") : tr("Start"));
+    m_run->setText(!active ? tr("Connect") : status.recorded ? tr("Close") : tr("Disconnect"));
     m_run->setToolTip(active ? (status.recorded ? tr("Close the snapshot (F5)") : tr("Disconnect from the probe (F5)"))
                              : tr("Connect and sample. Does not reset or halt the target (F5)"));
-    m_run->setIcon(active ? QIcon::fromTheme(QStringLiteral("media-playback-stop"), style()->standardIcon(QStyle::SP_MediaStop))
-                          : QIcon::fromTheme(QStringLiteral("media-playback-start"), style()->standardIcon(QStyle::SP_MediaPlay)));
+    m_run->setIcon(active ? QIcon::fromTheme(QStringLiteral("network-disconnect"), style()->standardIcon(QStyle::SP_MediaStop))
+                          : QIcon::fromTheme(QStringLiteral("network-connect"), style()->standardIcon(QStyle::SP_MediaPlay)));
     m_clock->setEnabled(!active);
     m_kind->setEnabled(!active);
     m_address->setEnabled(!active);
@@ -3065,7 +3091,7 @@ void MainWindow::showStatus(const probe::LiveSampler::Status &status)
         if (status.stuck)
             m_state->setText(tr("⚠ The chip's bus is stuck%1. To free it, choose Reset through the pin in the Reset menu").arg(m_stuckAt.isEmpty() ? QString() : tr(", after an access to %1").arg(m_stuckAt)));
         else
-            m_state->setText(tr("Stopped: %1").arg(QString::fromStdString(status.error)));
+            m_state->setText(tr("Disconnected: %1").arg(QString::fromStdString(status.error)));
         break;
     case State::Running:
         m_state->setText(tr("%1  ·  %L2 samples/s%3  ·  %4")

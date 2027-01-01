@@ -123,7 +123,8 @@ QJsonObject MainWindow::projectOf(const QDir &folder, const QStringList &program
         if (k == kind)
             kindName = key(name);
     o["connection"] = QJsonObject{{"kind", kindName}, {"probe", QString::fromStdString(m_probe->id())}, {"probeName", m_probe->name()}, {"gdbServer", m_address->text()},
-                                  {"swdHz", m_clock->currentData().toInt()}, {"core", m_core->currentData().toInt()}, {"serveGdb", m_gdb != nullptr}, {"haltAtResets", m_catchResets->isChecked()}};
+                                  {"swdHz", m_clock->currentData().toInt()}, {"core", m_core->currentData().toInt()}, {"serveGdb", m_gdb != nullptr}, {"haltAtResets", m_catchResets->isChecked()},
+                                  {"haltAtFaults", m_catchFaults->isChecked()}};
     if (const auto c = chip())
         o["chip"] = QJsonObject{{"name", c->name}, {"vendor", c->vendor}, {"pack", toFile(folder, c->pack)}};
     if (const QString svd = svdFile(); !svd.isEmpty())
@@ -339,6 +340,7 @@ bool MainWindow::openProject(const QString &path)
         m_clock->setCurrentIndex(i);
     m_core->setCurrentIndex(std::max(0, m_core->findData(connection["core"].toInt())));
     m_catchResets->setChecked(connection["haltAtResets"].toBool());
+    m_catchFaults->setChecked(connection["haltAtFaults"].toBool(true));
     m_serve->setChecked(connection["serveGdb"].toBool());
     const QJsonObject programming = o["programming"].toObject(), spectrum = o["spectrum"].toObject(), stream = o["stream"].toObject(),
                       terminal = o["terminal"].toObject(), window = o["window"].toObject();

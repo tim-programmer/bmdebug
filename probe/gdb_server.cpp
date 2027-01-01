@@ -158,8 +158,8 @@ void needHalt(RunControl &c)
 
 class Session {
 public:
-    Session(LiveSampler &sampler, TcpSocket &socket, std::shared_ptr<const GdbServer::Target> target)
-        : m_sampler(sampler), m_socket(socket), m_target(std::move(target))
+    Session(LiveSampler &sampler, TcpSocket &socket, std::shared_ptr<const GdbServer::Target> target, bool catchFaults)
+        : m_sampler(sampler), m_socket(socket), m_catchFaults(catchFaults), m_target(std::move(target))
     {
         if (!m_target)
             return;
@@ -220,6 +220,7 @@ private:
     // Shown in place of the core's own, until it runs.
     std::optional<std::map<uint8_t, uint32_t>> m_saved;
 
+    const bool m_catchFaults;
     const std::shared_ptr<const GdbServer::Target> m_target;
     std::unique_ptr<Rtos> m_rtos; // null without one
     std::optional<uint32_t> m_interruptedStack; // the stack pointer of the task under an interrupt
@@ -822,7 +823,7 @@ void Session::loop(const std::atomic<bool> &stop, const std::atomic<bool> &leave
         if (c.state() == State::Held)
             throw std::runtime_error("the core is held in reset, until another core starts it");
         c.halt();
-        c.catchFaults(true);
+        c.catchFaults(m_catchFaults);
         m_regs = registers(c.hasFpu());
     });
     while (!stop && !m_done) {
@@ -925,7 +926,7 @@ void GdbServer::run()
                 const std::lock_guard lock(m_mutex);
                 target = m_target;
             }
-            Session(m_sampler, client, std::move(target)).run(m_stop, m_leaveHalted);
+            Session(m_sampler, client, std::move(target), m_catchFaults).run(m_stop, m_leaveHalted);
         } catch (const std::exception &) { // no target, or GDB vanished
             try {
                 m_sampler.call([](Memory &, RunControl &c) { c.detach(); });

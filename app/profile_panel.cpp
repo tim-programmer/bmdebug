@@ -102,7 +102,7 @@ void ProfilePanel::clear()
 {
     m_items.clear();
     m_tree->clear();
-    m_note->setText(tr("Start sampling to see which functions take the time"));
+    m_note->setText(tr("Connect to see which functions take the time"));
 }
 
 double ProfilePanel::share(const QString &function) const

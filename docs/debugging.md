@@ -2,7 +2,7 @@
 
 ## What the app can connect to
 
-Choose under **Connect with** in the second toolbar. It takes effect at the next Start.
+Choose under **Connect with** in the second toolbar. It takes effect when you next press Connect.
 
 | Connection | Live plots | Checked on the FRDM-MCXN947 |
 |---|---|---|
@@ -30,7 +30,7 @@ once for each connection. So a message instead of a stop takes about 25 ms throu
   Use **Reset**.
 - Its own reset command only works after it has loaded a program. Until then we tell the chip to reset itself.
   After that it cannot program flash any more, so restart it before **Program**. The app refuses until then.
-- The server ends when we disconnect, so start it again before the next Start.
+- The server ends when we disconnect, so start it again before you connect again.
 
 `tests/linkserver_test.py` checks this on the board.
 
@@ -107,16 +107,20 @@ one, set `gdb` in `~/.config/bmdebug/bmdebug.conf` to its path.
 | Continue, halt | F8 |
 | Step over, into, out | F10, F11, Shift+F11 |
 | Step one instruction | Ctrl+F10 |
+| See the instructions of a line | the + next to its number. Right-click for those of the whole function |
 | See a value | hover over it, or while halted select an expression and hover |
 | Go to a definition | Ctrl+click, F12, or right-click. Alt+Left goes back, Alt+Right forward |
 | Plot a global | right-click it in the source |
 
 - Showing the source does not touch the core. GDB connects when you press Halt or set a
-  breakpoint, and at Start if breakpoints are set. That halts the core briefly.
+  breakpoint, and at Connect if breakpoints are set. That halts the core briefly.
 - Setting or changing a breakpoint while the core runs halts it for a moment too: up to 45 ms
   in the tests here. Do not do that while it drives something that cannot take a pause.
 - A condition is checked by halting the core each time, about 60 times a second at most. On
   code that runs more often than that, it slows the program down a lot.
+- Instructions are shown between the lines of the source, and work like lines: click left of one for a breakpoint there, and an arrow marks the
+  next one. They come from the ELF, not the target, so they can also be seen without a probe or while the core runs. If the compiler used a line in
+  several functions, by inlining, each has its own heading.
 - Lines with dark numbers have code. Optimised code jumps around between lines, and shows some
   variables as `<optimized out>` or with values that do not change. Build with `-Og` to avoid it.
 - Stepping out of an interrupt handler into a loop on a single line, such as `for (;;) { }`,
@@ -139,7 +143,7 @@ one, set `gdb` in `~/.config/bmdebug/bmdebug.conf` to its path.
 
 ## Chips with several cores
 
-Choose the core next to the SWD clock, and open the ELF of the program that runs on it. It takes effect at the next Start. Everything then
+Choose the core next to the SWD clock, and open the ELF of the program that runs on it. It takes effect when you next connect. Everything then
 is about that core: halting, breakpoints, registers, plots and the profile. The others go on by themselves, and only one core can be
 debugged at a time. The choice is kept in a project, and scripts have `connect(elf, core=1)`.
 
@@ -347,6 +351,8 @@ something to stop reading it, and the rest gets more. Its panel can stay open, a
   The core halts briefly every time, so it slows down code that runs often. Values need GDB 13 or newer.
 - Double-click a condition or a message to change it, and anything else in the row to go to the source.
   Delete takes breakpoints off, and the box in front switches them off.
+- The grey rows are for what the app stops at by itself, and their boxes switch that on and off: any fault, a reset that was not done from here, and
+  `main` after programming. The Target menu has the same choices, and a project keeps them. Without GDB, faults are only reported.
 - The line below shows how many of the chip's comparators are in use. If there are not enough,
   the ones that do not fit are switched off and the program goes on. A variable of 8 bytes is too
   large for one.
@@ -374,10 +380,20 @@ always about the running code, not about the task that is shown.
 While GDB is connected directly to a probe, the core halts as a fault happens, before the
 handler runs. This includes MemManage, BusFault, UsageFault and SecureFault handlers of the
 program's own. The status bar explains the fault, and the call stack selects the code that
-caused it. Continue runs the handler, also one that repairs things and returns.
+caused it. **Any fault** in the breakpoints window switches that off. Continue runs the handler, also one that repairs things and returns.
+
+A window then says what is known:
+
+- the fault registers, and the meaning of each bit that is set in them,
+- the registers that the core saved, so those of the code that failed rather than of the handler, with the function that PC and LR are in,
+- the call stack, the task if there is an RTOS, and for some faults what usually causes them.
+
+**Copy all** takes it along as text. It comes once for each fault, and **Explain the fault…** in the Debug menu brings it back. Its box at the bottom
+keeps it from coming by itself. A Cortex-M0, M0+ or M23 has no registers that say why, so there it only shows the rest.
 
 Without GDB nothing halts, and the status bar shows a warning while the core is in the handler
-or has locked up. Tested on the MCXN947 with undefined instructions, division by zero, unaligned
+or has locked up. So does the window, if that lasts, and it can halt the core to read more. What was saved can then only be found if the handler has not
+used the stack, or the fault was in a task with a stack of its own; otherwise it says so. Tested on the MCXN947 with undefined instructions, division by zero, unaligned
 access, missing memory, memory protection, bad jumps, a switched-off FPU, stack overflow, faults
 in interrupts and on the process stack, and lockup. TrustZone faults are recognised but not tested.
 
@@ -390,7 +406,7 @@ in interrupts and on the process stack, and lockup. TrustZone faults are recogni
 **Snapshot > Save…** in the second toolbar keeps what a halted target holds in a file. **Open…**, or
 `build/bmdebug crash.core`, shows it later without the target: variables, memory, tasks and their call stacks,
 CPU registers, the explanation of a fault, what is left in the RTT buffers, and the plot and events up to the halt. Nothing can run or be
-changed then. **Stop** closes it.
+changed then. **Close** ends that.
 
 - It holds the CPU's registers, the core's own fault and interrupt registers, the program as it is in the
   target, and all the RAM that is connected to what the program or its stacks use. For the 384 KB of the
@@ -399,7 +415,7 @@ changed then. **Stop** closes it.
   debug info. Only you can read the file at first. Think of that before you pass it on.
 - **It holds a compressed copy of the ELF**, and those of bootloaders. While yours is still the same, the app uses that.
   If it was built again, changed or moved, the app uses the copy, which it unpacks into `~/.cache`, and the title says so.
-  **Start** and **Program** go back to your own ELF.
+  **Connect** and **Program** go back to your own ELF.
 - An ELF that was built again *before* you save the snapshot cannot be copied, and the app says so. It also has no
   copy of the source files, but marks those that are newer than the program.
 - **Peripheral registers** are left out unless you tick their peripheral in *Machine > Peripherals*, since reading some
@@ -409,7 +425,7 @@ changed then. **Stop** closes it.
   until they are read. Do not tick peripherals that hold keys if you pass the file on.
 - **The last 10 seconds before the halt** are in it: what was plotted, the stream, the tasks' timeline, and the events and the
   profile if their panels were open. The table and messages of the events, and the whole profile, cover all the time since the start or **Start over**.
-  Opening it shows what was plotted then; your own choice of variables comes back with **Start**. Only variables that were
+  Opening it shows what was plotted then; your own choice of variables comes back with **Connect**. Only variables that were
   plotted have a past: tick them before the crash. Terminal text that was already read is not kept.
 - The file is an ELF core file. GDB can open it: `arm-none-eabi-gdb app.elf crash.core`. The app also opens those that
   GDB wrote with `generate-core-file`. They hold less, so variables or tasks may be missing.
@@ -441,7 +457,7 @@ breakpoints in the chip.
 
 ## Using GDB along with the plots
 
-Tick **Serve GDB**, press Start, then:
+Tick **Serve GDB**, press Connect, then:
 
     arm-none-eabi-gdb firmware.elf -ex 'target remote :3334'
 

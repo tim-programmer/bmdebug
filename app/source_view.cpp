@@ -16,16 +16,35 @@
 #include <QMenu>
 #include <QPainter>
 #include <QRegularExpression>
+#include <QScrollBar>
 #include <QTabWidget>
 #include <QTextBlock>
 #include <QToolTip>
 #include <QVBoxLayout>
+#include <optional>
 
 #ifdef HAVE_SYNTAX_HIGHLIGHTING
 #include <KSyntaxHighlighting/Definition>
 #include <KSyntaxHighlighting/Repository>
 #include <KSyntaxHighlighting/SyntaxHighlighter>
 #include <KSyntaxHighlighting/Theme>
+#endif
+
+#ifdef HAVE_SYNTAX_HIGHLIGHTING
+// Leaves out the instructions between the lines, so that a comment or string goes on behind them.
+class Highlighter : public KSyntaxHighlighting::SyntaxHighlighter {
+public:
+    explicit Highlighter(SourceEdit *edit) : SyntaxHighlighter(edit->document()), m_edit(edit) { }
+
+protected:
+    void highlightBlock(const QString &text) override
+    {
+        SyntaxHighlighter::highlightBlock(m_edit->isInstruction(currentBlock().blockNumber()) ? QString() : text);
+    }
+
+private:
+    SourceEdit *m_edit;
+};
 #endif
 
 class SourceMargin : public QWidget {
@@ -36,13 +55,21 @@ protected:
     void paintEvent(QPaintEvent *e) override { m_edit->paintMargin(e); }
     void mousePressEvent(QMouseEvent *e) override
     {
-        const int line = m_edit->lineAt(e->position().toPoint().y());
-        if (line > 0 && e->button() == Qt::LeftButton)
-            emit m_edit->marginClicked(line);
+        const QPoint pos = e->position().toPoint();
+        const auto place = m_edit->placeAt(pos.y());
+        if (place.line <= 0 || e->button() != Qt::LeftButton)
+            return;
+        if (place.row >= 0) {
+            if (const quint32 address = m_edit->addressAt(place))
+                emit m_edit->addressClicked(address);
+        } else if (m_edit->m_code.contains(place.line) && pos.x() >= m_edit->boxRect(place.line).left() - 2)
+            emit m_edit->instructionsToggled(place.line);
+        else
+            emit m_edit->marginClicked(place.line);
     }
     void contextMenuEvent(QContextMenuEvent *e) override
     {
-        if (const int line = m_edit->lineAt(e->pos().y()); line > 0)
+        if (const int line = m_edit->placeAt(e->pos().y()).line; line > 0)
             emit m_edit->marginMenu(line, e->globalPos());
     }
     void wheelEvent(QWheelEvent *e) override { QCoreApplication::sendEvent(m_edit->viewport(), e); }
@@ -54,6 +81,7 @@ private:
 SourceEdit::SourceEdit(const QString &path, QWidget *parent) : QPlainTextEdit(parent), m_path(path)
 {
     setReadOnly(true);
+    setUndoRedoEnabled(false);
     viewport()->setMouseTracking(true);
     setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
     setLineWrapMode(NoWrap);
@@ -76,7 +104,7 @@ void SourceEdit::highlight()
     [[maybe_unused]] static const bool ours = (repository.addCustomSearchPath(":/bmdebug"), true); // app/syntax
     auto *h = static_cast<KSyntaxHighlighting::SyntaxHighlighter *>(m_highlighter);
     if (!h) {
-        h = new KSyntaxHighlighting::SyntaxHighlighter(document());
+        h = new Highlighter(this);
         m_highlighter = h;
         h->setDefinition(repository.definitionForFileName(m_path));
     }
@@ -101,21 +129,120 @@ void SourceEdit::setCurrentLine(int line, bool top)
 {
     m_current = line;
     m_top = top;
+    select();
+}
+
+void SourceEdit::setCurrentAddress(quint32 address)
+{
+    m_address = address;
+    select();
+    for (const auto &[line, all] : m_instructions)
+        for (size_t i = 0; address && line == m_current && i < all.size(); i++)
+            if (all[i].address == address)
+                if (const QRect r = marginRect(line, int(i)); r.top() < 0 || r.bottom() > viewport()->height()) {
+                    setTextCursor(QTextCursor(document()->findBlockByNumber(blockOf(line) + 1 + int(i))));
+                    centerCursor();
+                }
+}
+
+void SourceEdit::setAddressMarks(const QHash<quint32, Mark> &marks)
+{
+    m_addressMarks = marks;
+    m_margin->update();
+}
+
+void SourceEdit::select()
+{
     QList<QTextEdit::ExtraSelection> selections;
-    if (line > 0) {
+    const QColor base = palette().color(QPalette::Base);
+    const auto add = [&](int block, const QColor &colour) {
         QTextEdit::ExtraSelection s;
-        s.format.setBackground(axes::mix(palette().color(QPalette::Base), palette().color(QPalette::Highlight), top ? 0.3 : 0.15));
+        s.format.setBackground(colour);
         s.format.setProperty(QTextFormat::FullWidthSelection, true);
-        s.cursor = QTextCursor(document()->findBlockByNumber(line - 1));
+        s.cursor = QTextCursor(document()->findBlockByNumber(block));
         selections << s;
-    }
+    };
+    const QColor here = axes::mix(base, palette().color(QPalette::Highlight), m_top ? 0.3 : 0.15);
+    for (const auto &[line, all] : m_instructions)
+        for (size_t i = 0; i < all.size(); i++)
+            add(blockOf(line) + 1 + int(i), m_address && all[i].address == m_address ? here : axes::mix(base, palette().color(QPalette::Text), 0.05));
+    if (m_current > 0)
+        add(blockOf(m_current), here);
     setExtraSelections(selections);
     m_margin->update();
 }
 
+int SourceEdit::blockOf(int line) const
+{
+    int block = line - 1;
+    for (const auto &[l, all] : m_instructions)
+        if (l < line)
+            block += int(all.size());
+    return block;
+}
+
+SourceEdit::Place SourceEdit::placeOf(int block) const
+{
+    int extra = 0;
+    for (const auto &[line, all] : m_instructions) {
+        const int first = line + extra; // the block of its first instruction
+        if (block < first)
+            break;
+        if (block < first + int(all.size()))
+            return {line, block - first};
+        extra += int(all.size());
+    }
+    return {block - extra + 1, -1};
+}
+
+quint32 SourceEdit::addressAt(Place place) const
+{
+    const auto it = m_instructions.find(place.line);
+    return it != m_instructions.end() && place.row >= 0 && size_t(place.row) < it->second.size() ? it->second[size_t(place.row)].address : 0;
+}
+
+void SourceEdit::showInstructions(int line, const std::vector<Instruction> &instructions)
+{
+    const int block = blockOf(line);
+    if (line < 1 || !document()->findBlockByNumber(block).isValid())
+        return;
+    const int top = verticalScrollBar()->value(), first = firstVisibleBlock().blockNumber();
+    int old = 0;
+    if (const auto it = m_instructions.find(line); it != m_instructions.end()) {
+        old = int(it->second.size());
+        m_instructions.erase(it);
+    }
+    QTextCursor c(document()->findBlockByNumber(block));
+    c.movePosition(QTextCursor::EndOfBlock);
+    if (old) {
+        c.movePosition(QTextCursor::NextBlock, QTextCursor::KeepAnchor, old);
+        c.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
+        c.removeSelectedText();
+    }
+    if (!instructions.empty()) {
+        m_instructions[line] = instructions; // first, as the colours are made while the text goes in
+        QTextCharFormat format;
+        format.setForeground(axes::mix(palette().color(QPalette::Base), palette().color(QPalette::Text), 0.65));
+        QString text;
+        for (const auto &i : instructions)
+            text += QLatin1Char('\n') + i.text;
+        c.insertText(text, format);
+    }
+    if (first > block) // what is in view stays there
+        verticalScrollBar()->setValue(top + int(instructions.size()) - old);
+    updateMargin();
+    select();
+}
+
+void SourceEdit::hideInstructions()
+{
+    while (!m_instructions.empty())
+        showInstructions(m_instructions.rbegin()->first, {});
+}
+
 void SourceEdit::showLine(int line)
 {
-    const QTextBlock block = document()->findBlockByNumber(line - 1);
+    const QTextBlock block = document()->findBlockByNumber(blockOf(line));
     if (!block.isValid())
         return;
     setTextCursor(QTextCursor(block));
@@ -128,8 +255,8 @@ void SourceEdit::showLine(int line)
 void SourceEdit::updateMargin()
 {
     const QFontMetrics fm(font());
-    const int digits = std::max(3, int(QString::number(blockCount()).size()));
-    const int width = fm.height() + 6 + digits * fm.horizontalAdvance(QLatin1Char('9')) + 8;
+    const int digits = std::max(3, int(QString::number(placeOf(blockCount() - 1).line).size()));
+    const int width = fm.height() + 6 + digits * fm.horizontalAdvance(QLatin1Char('9')) + 8 + fm.height();
     setViewportMargins(width, 0, 0, 0);
     const QRect r = contentsRect();
     m_margin->setGeometry(r.left(), r.top(), width, r.height());
@@ -146,21 +273,30 @@ void SourceEdit::changeEvent(QEvent *event)
     QPlainTextEdit::changeEvent(event);
     if (event->type() == QEvent::PaletteChange && m_margin) {
         highlight();
-        setCurrentLine(m_current, m_top);
+        for (const auto &[line, all] : std::map(m_instructions)) // in the new colours
+            showInstructions(line, all);
+        select();
     }
 }
 
-QRect SourceEdit::marginRect(int line) const
+QRect SourceEdit::boxRect(int line) const
 {
-    const QTextBlock block = document()->findBlockByNumber(line - 1);
+    const QRect r = marginRect(line);
+    const int size = (r.height() * 3 / 5) | 1; // odd, for a middle
+    return {r.right() - size - 4, r.center().y() - size / 2, size, size};
+}
+
+QRect SourceEdit::marginRect(int line, int row) const
+{
+    const QTextBlock block = document()->findBlockByNumber(blockOf(line) + 1 + row);
     const QRectF r = blockBoundingGeometry(block).translated(contentOffset());
     return {0, int(r.top()), m_margin->width(), int(r.height())};
 }
 
-int SourceEdit::lineAt(int y) const
+SourceEdit::Place SourceEdit::placeAt(int y) const
 {
-    const QTextBlock block = cursorForPosition({0, y}).block();
-    return marginRect(block.blockNumber() + 1).contains(1, y) ? block.blockNumber() + 1 : 0;
+    const Place place = placeOf(cursorForPosition({0, y}).block().blockNumber());
+    return marginRect(place.line, place.row).contains(1, y) ? place : Place();
 }
 
 void SourceEdit::paintMargin(QPaintEvent *event)
@@ -172,17 +308,35 @@ void SourceEdit::paintMargin(QPaintEvent *event)
     p.setRenderHint(QPainter::Antialiasing);
     const QColor red(0xd0, 0x3b, 0x3b);
     for (QTextBlock b = firstVisibleBlock(); b.isValid(); b = b.next()) {
-        const int line = b.blockNumber() + 1;
-        const QRect r = marginRect(line);
+        const Place place = placeOf(b.blockNumber());
+        const int line = place.line;
+        const quint32 address = addressAt(place);
+        const QRect r = marginRect(line, place.row);
         if (r.top() > event->rect().bottom())
             break;
         // Lines without code are faint: a breakpoint there moves down to the next one with code.
         p.setPen(axes::mix(base, ink, m_code.isEmpty() || m_code.contains(line) ? 0.8 : 0.35));
-        p.drawText(r.adjusted(0, 0, -6, 0), Qt::AlignRight | Qt::AlignVCenter, QString::number(line));
+        if (place.row < 0) {
+            p.drawText(r.adjusted(0, 0, -6 - fontMetrics().height(), 0), Qt::AlignRight | Qt::AlignVCenter, QString::number(line));
+            if (m_code.contains(line)) {
+                p.setRenderHint(QPainter::Antialiasing, false);
+                const QRect box = boxRect(line);
+                p.setPen(axes::mix(base, ink, 0.45));
+                p.setBrush(Qt::NoBrush);
+                p.drawRect(box.adjusted(0, 0, -1, -1));
+                p.drawLine(box.left() + 2, box.center().y(), box.right() - 2, box.center().y());
+                if (!hasInstructions(line))
+                    p.drawLine(box.center().x(), box.top() + 2, box.center().x(), box.bottom() - 2);
+                p.setRenderHint(QPainter::Antialiasing);
+            }
+        }
 
         const QPointF c(r.height() / 2.0 + 2, r.center().y() + 0.5);
         const double radius = r.height() * 0.32;
-        if (const auto mark = m_marks.constFind(line); mark != m_marks.constEnd()) {
+        std::optional<Mark> mark;
+        if (place.row < 0 ? m_marks.contains(line) : m_addressMarks.contains(address))
+            mark = place.row < 0 ? m_marks[line] : m_addressMarks[address];
+        if (mark) {
             p.setPen(QPen(red, 1.5));
             p.setBrush(*mark == Mark::Off ? QBrush(Qt::NoBrush) : QBrush(red));
             if (*mark == Mark::Log) // does not stop, so it looks unlike one that does
@@ -194,7 +348,7 @@ void SourceEdit::paintMargin(QPaintEvent *event)
                 p.drawText(QRectF(c.x() - radius, r.top(), 2 * radius, r.height()), Qt::AlignCenter, QStringLiteral("?"));
             }
         }
-        if (line == m_current) {
+        if (place.row < 0 ? line == m_current : address && address == m_address) {
             const double w = radius * 0.9;
             QPolygonF arrow{{c.x() - w, c.y() - w}, {c.x() + w * 1.2, c.y()}, {c.x() - w, c.y() + w}};
             p.setPen(QPen(ink, 1));
@@ -213,6 +367,8 @@ QString SourceEdit::expressionAt(const QTextCursor &cursor) const
         const QString text = s.selectedText();
         return text.size() < 200 && !text.contains(QChar::ParagraphSeparator) ? text.trimmed() : QString();
     }
+    if (isInstruction(cursor.blockNumber())) // registers are no variables
+        return {};
     const QString text = cursor.block().text();
     static const QRegularExpression path(QStringLiteral(
         R"([A-Za-z_]\w*(?:\s*\[\s*\w+\s*\])*(?:\s*(?:\.|->|::)\s*[A-Za-z_]\w*(?:\s*\[\s*\w+\s*\])*)*)"));
@@ -254,7 +410,7 @@ bool SourceEdit::viewportEvent(QEvent *event)
 
 void SourceEdit::contextMenuEvent(QContextMenuEvent *event)
 {
-    emit wordMenu(expressionAt(event->pos()), cursorForPosition(event->pos()).blockNumber() + 1, event->globalPos());
+    emit wordMenu(expressionAt(event->pos()), placeOf(cursorForPosition(event->pos()).blockNumber()).line, event->globalPos());
 }
 
 // With Ctrl held, names are links.
@@ -278,7 +434,7 @@ void SourceEdit::mouseReleaseEvent(QMouseEvent *event)
         return;
     const QPoint pos = event->position().toPoint();
     if (const QString expression = expressionAt(pos); !expression.isEmpty())
-        emit definitionWanted(expression, cursorForPosition(pos).blockNumber() + 1);
+        emit definitionWanted(expression, placeOf(cursorForPosition(pos).blockNumber()).line);
 }
 
 void SourceEdit::keyPressEvent(QKeyEvent *event)
@@ -301,9 +457,10 @@ void SourceEdit::showName(const QString &name)
     const QRegularExpression word(QStringLiteral("\\b%1\\b").arg(QRegularExpression::escape(name)));
     QTextBlock block = textCursor().block();
     auto m = word.match(block.text());
+    // Instructions also have names of functions in them.
     for (int i = 0; i < 40 && !m.hasMatch() && block.previous().isValid(); i++) {
         block = block.previous();
-        m = word.match(block.text());
+        m = isInstruction(block.blockNumber()) ? QRegularExpressionMatch() : word.match(block.text());
     }
     if (!m.hasMatch())
         return;
@@ -476,12 +633,16 @@ void SourceView::updateNote()
     m_find->hide();
 }
 
-void SourceView::setCurrentPlace(const QString &path, int line, bool top)
+void SourceView::setCurrentPlace(const QString &path, int line, bool top, quint32 address)
 {
     for (auto *e : all())
-        if (e->path() != path)
+        if (e->path() != path) {
+            e->setCurrentAddress(0);
             e->setCurrentLine(0, true);
+        }
     if (!path.isEmpty())
-        if (auto *edit = open(path, line))
+        if (auto *edit = open(path, line)) {
             edit->setCurrentLine(line, top);
+            edit->setCurrentAddress(address);
+        }
 }

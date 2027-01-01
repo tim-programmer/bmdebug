@@ -93,6 +93,9 @@ def test_values(t):
     assert t["g_grid"] == [[0, 1, 2], [10, 11, 12]]
     assert len(t["g_history"]) == 256
     t.halt()  # so that it is from one moment
+    while t.register("xpsr") & 0x1FF:  # but not from within the interrupt that changes it
+        t.resume()
+        t.halt()
     m = t["g_motor"]
     assert m["negative"] == -m["ticks"] and m["low_byte"] == m["ticks"] & 255
     # Through pointers.

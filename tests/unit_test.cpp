@@ -1,3 +1,5 @@
+#include "app/instructions.h"
+#include "probe/faults.h"
 #include "app/gdb_session.h"
 #include "app/mi.h"
 #include "app/csv.h"
@@ -2061,6 +2063,45 @@ private slots:
         }
         server.stop();
         QCOMPARE(server.erased.load(), 0x1000);
+    }
+
+    void codeOfLines()
+    {
+        const auto is = [](const std::string &f) { return f.ends_with("one.c"); };
+        const std::string elf = TEST_DATA "/definitions/dwarf4.elf";
+        const auto code = probe::codeOfFile(elf, is);
+        QCOMPARE(code.at(11), (probe::CodeRanges{{0x10000, 0x1000a}}));
+        QCOMPARE(code.at(13), (probe::CodeRanges{{0x1000a, 0x10010}})); // without the constant behind it
+        QVERIFY(code.at(17).size() > 1 && !code.contains(14)); // a loop, and nothing
+        QVERIFY(probe::codeOfFile(elf, [](const std::string &) { return false; }).empty());
+        QVERIFY(probe::codeOfFile("/nowhere", is).empty());
+        const auto constants = probe::readConstants(elf);
+        QVERIFY(!constants.empty() && constants[0] == std::pair(0x10010u, 0x10014u));
+    }
+
+    void instructionText()
+    {
+        const auto all = Instructions::parse("Dump of assembler code from 0x10000 to 0x1000a:\n"
+                                             "   0x00010000 <helper+0>:\t03 4a\tldr\tr2, [pc, #12]\t@ (0x10010 <helper+16>)\n"
+                                             "=> 0x00010004 <A<int>::f(std::vector<int>)+4>:\t00 eb 40 00\tadd.w\tr0, r3, r0, lsl #1\n"
+                                             "   0x0001000c:\t70 47\tbx\tlr\nEnd of assembler dump.\n");
+        QCOMPARE(all.size(), 3u);
+        QVERIFY(all[0].address == 0x10000 && all[0].function == "helper" && all[0].code == "03 4a" && all[0].text.startsWith("ldr\tr2"));
+        QVERIFY(all[1].address == 0x10004 && all[1].function == "A<int>::f(std::vector<int>)");
+        QVERIFY(all[2].function.isEmpty() && all[2].text == "bx\tlr");
+    }
+
+    void faultBits()
+    {
+        const auto names = [](const char *of, uint32_t value) {
+            QString all;
+            for (const auto &b : probe::faultBits(of, value))
+                all += QString::fromStdString(b.name) + ' ';
+            return all;
+        };
+        QCOMPARE(names("CFSR", 0x02008200), "PRECISERR BFARVALID DIVBYZERO ");
+        QCOMPARE(names("HFSR", 1u << 30), "FORCED ");
+        QVERIFY(names("CFSR", 0).isEmpty() && names("SFSR", 0x48) == "AUVIOL SFARVALID ");
     }
 
     // Two builds that start with the same code, but differ further on.

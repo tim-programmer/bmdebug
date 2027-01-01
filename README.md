@@ -18,7 +18,12 @@ and Jai are our own, in `app/syntax`.
     cmake --preset release && cmake --build --preset release
     build/release/bmdebug
 
-That builds only the window. The preset `default` also builds the tests and the other programs, into `build`, and is
+That builds only the window and what scripts need. To install them, with an icon, a menu entry and access to the probes without root:
+
+    sudo cmake --install build/release    # into /usr/local, or add --prefix
+    sudo udevadm control --reload && sudo udevadm trigger
+
+On Arch Linux, `packaging/aur` has a `PKGBUILD` for the latest state from GitHub, for `makepkg -si`. The preset `default` also builds the tests and the other programs, into `build`, and is
 what the rest of this page uses:
 
     cmake --preset default && cmake --build --preset default
@@ -44,7 +49,7 @@ and use the preset `windows`. Wine runs the result, without USB.
 
 ### Use
 
-Tick variables, then press Start (F5). Scroll to zoom in time, drag to look back, F6 to
+Tick variables, then press Connect (F5). Scroll to zoom in time, drag to look back, F6 to
 freeze or resume, hover for exact values. The ELF, ticked variables and SWD clock are
 remembered. Right-click a lane to stop plotting it. Up to 8 variables, and the last million samples (about a minute at 17k/s).
 
@@ -184,8 +189,10 @@ limits and what was tested: `docs/debugging.md`.
 open it in the source view, or type in the filter and press Enter for the first match. Neither needs a probe or GDB.
 Functions without debug info, such as those of the C library, are grey and have no source to go to.
 
-If the firmware ends up in a fault handler, the status bar says why, such as "division by
-zero", even while you are only plotting.
+Press the **+** next to a line number to see the instructions of that line below it.
+
+If the firmware ends up in a fault handler, a window explains why, such as "division by zero", with the fault registers, those
+that the core saved, and the call stack. It also comes while you are only plotting.
 
 ### Memory and registers
 

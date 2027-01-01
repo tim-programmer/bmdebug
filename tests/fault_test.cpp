@@ -2,17 +2,22 @@
 // fault_test FAULTS_ELF SCREENSHOT_DIR [gdb|plain]. Loads the program (poc/faults) into RAM itself.
 #include "probe/flash.h"
 #include "app/debugger.h"
+#include "app/fault_dialog.h"
 #include "app/main_window.h"
+#include "app/breakpoint_panel.h"
 #include "app/variable_panel.h"
 #include "probe/elf_format.h"
 
+#include <QAction>
 #include <QApplication>
+#include <QCheckBox>
 #include <QFile>
 #include <QLabel>
 #include <QSettings>
 #include <QStandardPaths>
 #include <QStatusBar>
 #include <QTest>
+#include <QTreeWidget>
 #include <cstdio>
 
 static int failures = 0;
@@ -106,6 +111,17 @@ try {
         return connect({})->memory().read32(p.find(name)->address);
     };
 
+    FaultDialog *dialog = w.faultDialog();
+    const auto value = [&](const std::vector<FaultDialog::Row> &rows, const char *name) {
+        for (const auto &r : rows)
+            if (r.name == name)
+                return r.value + ' ' + r.meaning;
+        return QString();
+    };
+    const auto explains = [&](const Case &c) { // the FPU and the others say it in their own way
+        return dialog->isVisible() && dialog->content().what.contains(c.text, Qt::CaseInsensitive) && !value(dialog->content().faults, "CFSR").isEmpty();
+    };
+
     if (only != "gdb") {
         std::puts("== only plotting: nothing halts, but the window says what is wrong");
         for (const bool separate : {false, true})
@@ -118,6 +134,13 @@ try {
                 go();
                 WAIT(status().contains("in a fault handler") && status().contains(c.text));
                 CHECK(w.status().core == RunControl::State::Running);
+                WAIT(explains(c) && dialog->content().canHalt && dialog->content().saved.empty());
+                if (c.fault == 2) { // look closer: the handler has its own registers by now, or not
+                    emit dialog->halt();
+                    WAIT(!dialog->content().canHalt && !dialog->content().faults.empty());
+                    std::printf("%s", qPrintable(dialog->text()));
+                }
+                dialog->close();
                 w.stop();
                 CHECK(!status().contains("fault"));
             }
@@ -140,12 +163,13 @@ try {
         WAIT(w.status().core == RunControl::State::Halted && status().contains("breakpoint at go_wrong"));
         w.stop();
         std::puts("-- a handler that recovers is nobody's business");
+        dialog->close();
         load(argv[1], p, 1, {.separate = true, .recover = true});
         w.start();
         WAIT(running());
         go();
         QTest::qWait(700);
-        CHECK(!status().contains("fault") && w.status().core == RunControl::State::Running);
+        CHECK(!status().contains("fault") && w.status().core == RunControl::State::Running && !dialog->isVisible());
         w.stop();
         CHECK(word("g_handled") == 1 && word("g_after") == 1);
     }
@@ -155,7 +179,16 @@ try {
         w.showSource(true);
         w.debugger()->addBreakpoint("unexpected", GdbSession::Breakpoint::Kind::Code); // so that GDB connects
         WAIT(gdb.breakpoints().size() == 1);
+        const auto run0 = [&](const Case &c) {
+            load(argv[1], p, c.fault, {});
+            w.start();
+            WAIT(gdb.state() == GdbSession::State::Running && running());
+            go();
+            WAIT(gdb.state() == GdbSession::State::Halted && !gdb.frames().empty());
+            QTest::qWait(500);
+        };
         const auto run = [&](const Case &c, const Options &o) {
+            dialog->close(); // of the one before
             load(argv[1], p, c.fault, o);
             w.start();
             WAIT(gdb.state() == GdbSession::State::Running && running());
@@ -168,13 +201,25 @@ try {
             std::puts("");
             if (*c.function)
                 CHECK(gdb.frames()[size_t(gdb.currentFrame())].function == c.function);
+            if (c.fault == 11) // no fault
+                return CHECK(!dialog->isVisible());
+            WAIT(explains(c) && !dialog->content().stack.empty());
+            const auto &said = dialog->content();
+            if (*c.function)
+                CHECK(said.where.contains(c.function) && said.canShow && value(said.saved, "PC").contains(c.function) && value(said.saved, "SP").contains(o.process ? "PSP" : "MSP"));
+            if (c.fault == 4)
+                CHECK(value(said.faults, "BFAR").startsWith("0x2f000010 the address") && dialog->text().contains("PRECISERR"));
+            if (o.separate)
+                CHECK(!value(said.faults, "ICSR").contains("HardFault"));
+            std::printf("      %s | %s\n", qPrintable(said.what), qPrintable(said.where));
         };
         for (const bool separate : {false, true})
             for (const Case &c : kCases) {
                 std::printf("-- %s, %s\n", c.name, separate ? "own handler" : "hard fault");
                 run(c, {.separate = separate});
                 if (c.fault == 2 && separate)
-                    w.grab().save(shots + "/fault.png");
+                    w.grab().save(shots + "/fault.png"), dialog->grab().save(shots + "/fault-dialog.png"), std::printf("%s", qPrintable(dialog->text()));
+                dialog->close();
                 w.stop();
             }
         std::puts("-- in an interrupt, and on the process stack");
@@ -206,10 +251,50 @@ try {
         WAIT(gdb.state() == GdbSession::State::Running && running());
         go();
         WAIT(gdb.state() == GdbSession::State::Halted);
+        WAIT(dialog->isVisible());
         gdb.resume(); // into the handler, where it stays
         WAIT(status().contains("in a fault handler: division by zero"));
         w.toggleHalt();
         WAIT(status().contains("halted at handle") && status().contains("in a fault handler: division by zero"));
+        WAIT(value(dialog->content().saved, "PC").contains("go_wrong")); // GDB finds it, although the handler uses the stack
+        std::printf("%s", qPrintable(dialog->text()));
+        w.stop();
+        dialog->close();
+        std::puts("-- not halting at faults, as the breakpoints window says");
+        auto *tree = w.debugger()->breakpointPanel()->tree();
+        QTreeWidgetItem *any = nullptr;
+        for (int i = 0; i < tree->topLevelItemCount(); i++)
+            if (tree->topLevelItem(i)->text(0) == "Any fault")
+                any = tree->topLevelItem(i);
+        CHECK(any && any->checkState(0) == Qt::Checked);
+        for (const bool before : {true, false}) { // connecting
+            load(argv[1], p, 2, {});
+            if (before)
+                any->setCheckState(0, Qt::Unchecked);
+            w.start();
+            WAIT(gdb.state() == GdbSession::State::Running && running());
+            if (!before) {
+                any->setCheckState(0, Qt::Checked);
+                QTest::qWait(200);
+                any->setCheckState(0, Qt::Unchecked);
+                QTest::qWait(200);
+            }
+            go();
+            WAIT(status().contains("in a fault handler: division by zero"));
+            CHECK(gdb.state() == GdbSession::State::Running);
+            WAIT(dialog->isVisible() && dialog->content().canHalt);
+            dialog->close();
+            w.stop();
+            any->setCheckState(0, Qt::Checked);
+        }
+        std::puts("-- without the dialog");
+        dialog->always()->setChecked(false);
+        run0(kCases[1]);
+        CHECK(!dialog->isVisible());
+        w.findChild<QAction *>("explainFault")->trigger();
+        WAIT(explains(kCases[1]));
+        dialog->always()->setChecked(true);
+        dialog->close();
         w.stop();
         std::puts("-- bkpt: stops, and Continue gets past it");
         run({"bkpt", 11, "breakpoint at go_wrong", "go_wrong"}, {});

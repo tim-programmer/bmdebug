@@ -20,6 +20,14 @@ public:
 
     void show(const std::vector<GdbSession::Breakpoint> &breakpoints);
     void setHit(int number); // the one that stopped the core, or 0
+    // What halts the core besides those: after them in the list, to be switched on and off.
+    struct BuiltIn {
+        QString where, when, tip;
+        bool on;
+        bool operator==(const BuiltIn &) const = default;
+    };
+    void setBuiltIns(const std::vector<BuiltIn> &all);
+    int count() const { return int(m_breakpoints.size()); } // without those
     // How many the chip has. Unknown until connected.
     struct Limits { int code = 0, data = 0; };
     void setLimits(std::optional<Limits> limits);
@@ -33,6 +41,7 @@ public:
     void remove(const QList<QTreeWidgetItem *> &items);
 
 signals:
+    void builtInToggled(int index, bool on);
     void addRequested(const QString &text, GdbSession::Breakpoint::Kind kind, const QString &log);
     void removeRequested(int number);
     void enableRequested(int number, bool on);
@@ -50,6 +59,7 @@ private:
     QComboBox *m_kind;
     QLabel *m_usage;
     std::vector<GdbSession::Breakpoint> m_breakpoints;
+    std::vector<BuiltIn> m_builtIns; // their numbers are -1, -2 and so on
     std::optional<Limits> m_limits;
     int m_hit = 0;
     bool m_filling = false;

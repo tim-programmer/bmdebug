@@ -2,11 +2,13 @@
 // GDB behind them. The window provides the connection.
 #pragma once
 #include "app/gdb_session.h"
+#include "app/instructions.h"
 #include "app/source_view.h"
 
 #include <QElapsedTimer>
 #include <QHash>
 #include <QSet>
+#include <map>
 
 class BreakpointPanel;
 class QLabel;
@@ -40,6 +42,10 @@ public:
     // Code by function, FILE:LINE or *ADDRESS, and data by the variable's name.
     void addBreakpoint(const QString &expression, GdbSession::Breakpoint::Kind kind, const QString &log = {});
     void toggleBreakpointAtCursor();
+    // Shows or hides the instructions below a line, or those of all lines of the function around it.
+    void toggleInstructions(SourceEdit *edit, int line);
+    void showFunctionInstructions(SourceEdit *edit, int line);
+    void toggleBreakpoint(quint32 address);
     void askLog(const QString &file, int line); // what to log there, instead of stopping
     // Shows where something in the source is defined. Works without a connection.
     void goToDefinition(const QString &expression, int line);
@@ -66,6 +72,13 @@ signals:
 private:
     void setUpEdit(SourceEdit *edit);
     void startGdb();
+    struct FileCode {
+        QString elf;
+        std::map<int, Instructions::Ranges> lines;
+    };
+    const FileCode &codeOf(const QString &file);
+    void showInstructions(SourceEdit *edit, const std::vector<int> &lines);
+    void addInstructionActions(QMenu &menu, SourceEdit *edit, int line);
     void updateElfTime();
     void showFrames();
     void showLocals();
@@ -80,6 +93,10 @@ private:
 
     GdbSession m_gdb;
     SourceView *m_source;
+    Instructions m_instructions;
+    QHash<QString, FileCode> m_code; // of files that were asked for
+    QHash<QString, QString> m_codeElfs; // as GDB can read them
+    unsigned m_codeEpoch = 0; // changes with the program
     QTreeWidget *m_stack, *m_locals;
     QWidget *m_stackPanel, *m_taskBar;
     QLabel *m_taskName;

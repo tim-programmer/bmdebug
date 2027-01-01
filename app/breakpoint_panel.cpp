@@ -26,6 +26,8 @@ public:
     using QStyledItemDelegate::QStyledItemDelegate;
     QWidget *createEditor(QWidget *parent, const QStyleOptionViewItem &option, const QModelIndex &index) const override
     {
+        if (index.siblingAtColumn(0).data(kNumber).toInt() < 0)
+            return nullptr;
         return index.column() == BreakpointPanel::Condition || index.column() == BreakpointPanel::Message ? QStyledItemDelegate::createEditor(parent, option, index) : nullptr;
     }
 };
@@ -78,6 +80,7 @@ BreakpointPanel::BreakpointPanel(QWidget *parent) : QWidget(parent)
     m_tree->setEditTriggers(QAbstractItemView::EditKeyPressed);
     m_tree->setItemDelegate(new TextDelegate(this));
     m_tree->setColumnWidth(Where, 230);
+    m_tree->setColumnWidth(When, 150);
     m_tree->setColumnWidth(Condition, 180);
     m_tree->setColumnWidth(Message, 220);
     m_tree->header()->setStretchLastSection(false);
@@ -85,7 +88,10 @@ BreakpointPanel::BreakpointPanel(QWidget *parent) : QWidget(parent)
         if (m_filling)
             return;
         const int number = item->data(0, kNumber).toInt();
-        if (column == Where)
+        if (number < 0) {
+            if (column == Where)
+                emit builtInToggled(-number - 1, item->checkState(0) == Qt::Checked);
+        } else if (column == Where)
             emit enableRequested(number, item->checkState(0) == Qt::Checked);
         else if (column == Condition)
             emit conditionRequested(number, item->text(Condition).trimmed());
@@ -93,6 +99,8 @@ BreakpointPanel::BreakpointPanel(QWidget *parent) : QWidget(parent)
             emit logRequested(number, item->text(Message).trimmed());
     });
     connect(m_tree, &QTreeWidget::itemDoubleClicked, this, [this](QTreeWidgetItem *item, int column) {
+        if (item->data(0, kNumber).toInt() < 0)
+            return;
         column == Condition || column == Message ? m_tree->editItem(item, column) : emit openRequested(item->data(0, kNumber).toInt());
     });
     connect(m_tree, &QWidget::customContextMenuRequested, this, &BreakpointPanel::showMenu);
@@ -139,7 +147,8 @@ void BreakpointPanel::remove(const QList<QTreeWidgetItem *> &items)
 {
     std::vector<int> numbers; // the list is filled again after each
     for (const auto *i : items)
-        numbers.push_back(i->data(0, kNumber).toInt());
+        if (const int n = i->data(0, kNumber).toInt(); n > 0)
+            numbers.push_back(n);
     for (const int n : numbers)
         emit removeRequested(n);
 }
@@ -149,11 +158,14 @@ void BreakpointPanel::show(const std::vector<GdbSession::Breakpoint> &breakpoint
     m_breakpoints = breakpoints;
     m_filling = true;
     // Rows are reused, so that the selection and an open editor survive a new hit count.
-    while (m_tree->topLevelItemCount() > int(breakpoints.size()))
-        delete m_tree->topLevelItem(m_tree->topLevelItemCount() - 1);
+    const auto rows = [this] { return size_t(m_tree->topLevelItemCount()) - m_builtIns.size(); }; // which come after them
+    while (rows() > breakpoints.size())
+        delete m_tree->topLevelItem(int(rows()) - 1);
     for (size_t i = 0; i < breakpoints.size(); i++) {
         const auto &b = breakpoints[i];
-        auto *item = i < size_t(m_tree->topLevelItemCount()) ? m_tree->topLevelItem(int(i)) : new QTreeWidgetItem(m_tree);
+        auto *item = i < rows() ? m_tree->topLevelItem(int(i)) : new QTreeWidgetItem;
+        if (!item->treeWidget())
+            m_tree->insertTopLevelItem(int(i), item);
         const QString place = b.file.isEmpty() ? QString() : QStringLiteral("%1:%2").arg(QFileInfo(b.file).fileName()).arg(b.line);
         const QString what = b.kind != Kind::Code || place.isEmpty() ? b.expression : b.function;
         item->setText(Where, what.isEmpty() ? place : place.isEmpty() ? what : QStringLiteral("%1  (%2)").arg(what, place));
@@ -174,6 +186,31 @@ void BreakpointPanel::show(const std::vector<GdbSession::Breakpoint> &breakpoint
     m_filling = false;
     setHit(m_hit);
     showUsage();
+}
+
+void BreakpointPanel::setBuiltIns(const std::vector<BuiltIn> &all)
+{
+    if (all == m_builtIns)
+        return;
+    m_filling = true;
+    for (size_t i = m_builtIns.size(); i < all.size(); i++)
+        new QTreeWidgetItem(m_tree);
+    m_builtIns = all;
+    const int first = m_tree->topLevelItemCount() - int(all.size());
+    for (int i = 0; i < int(all.size()); i++) {
+        auto *item = m_tree->topLevelItem(first + i);
+        const auto &b = all[size_t(i)];
+        item->setData(0, kNumber, -i - 1);
+        item->setText(Where, b.where);
+        item->setText(When, b.when);
+        for (int c = 0; c < Columns; c++) {
+            item->setToolTip(c, b.tip);
+            item->setForeground(c, palette().brush(QPalette::PlaceholderText));
+        }
+        item->setCheckState(0, b.on ? Qt::Checked : Qt::Unchecked);
+        item->setFlags(Qt::ItemIsSelectable | Qt::ItemIsEnabled | Qt::ItemIsUserCheckable);
+    }
+    m_filling = false;
 }
 
 void BreakpointPanel::setHit(int number)
@@ -221,6 +258,8 @@ void BreakpointPanel::showMenu(const QPoint &pos)
     QMenu menu;
     if (auto *item = m_tree->itemAt(pos)) {
         const int number = item->data(0, kNumber).toInt();
+        if (number < 0)
+            return;
         const auto it = std::find_if(m_breakpoints.begin(), m_breakpoints.end(), [&](const auto &b) { return b.number == number; });
         if (it != m_breakpoints.end() && !it->file.isEmpty())
             menu.addAction(tr("Show source"), this, [this, number] { emit openRequested(number); });

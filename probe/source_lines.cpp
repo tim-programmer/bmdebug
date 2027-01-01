@@ -77,6 +77,49 @@ SourceLines::SourceLines(const std::string &elf) : d(std::make_unique<Impl>())
 
 SourceLines::~SourceLines() = default;
 
+std::map<int, CodeRanges> codeOfFile(const std::string &elf, const std::function<bool(const std::string &)> &is)
+{
+    std::map<int, CodeRanges> found;
+    const auto dwarf = DwarfFile::open(elf);
+    if (!dwarf)
+        return found;
+    const CodeRanges constants = readConstants(elf);
+    const auto add = [&](int line, uint32_t from, uint32_t to) {
+        auto it = std::upper_bound(constants.begin(), constants.end(), from, [](uint32_t a, const auto &c) { return a < c.second; });
+        for (; from < to; ++it) {
+            const bool any = it != constants.end() && it->first < to;
+            if (const uint32_t end = any ? it->first : to; end > from) {
+                auto &ranges = found[line];
+                if (!ranges.empty() && ranges.back().second == from)
+                    ranges.back().second = end;
+                else
+                    ranges.emplace_back(from, end);
+            }
+            if (!any)
+                break;
+            from = it->second;
+        }
+    };
+    for (const auto &u : dwarf->units()) {
+        if (u.type != DW_UT_compile)
+            continue;
+        const auto lines = dwarf->lines(dwarf->root(u));
+        std::vector<bool> right;
+        for (const auto &f : lines.files)
+            right.push_back(is(f));
+        if (std::find(right.begin(), right.end(), true) == right.end())
+            continue;
+        for (size_t i = 0; i + 1 < lines.lines.size(); i++)
+            if (const auto &l = lines.lines[i]; !l.end && l.line > 0 && right[l.file] && lines.lines[i + 1].address > l.address)
+                add(l.line, l.address, lines.lines[i + 1].address);
+    }
+    for (auto &[line, ranges] : found) { // several units can have copies of the same, such as a template
+        std::sort(ranges.begin(), ranges.end());
+        ranges.erase(std::unique(ranges.begin(), ranges.end()), ranges.end());
+    }
+    return found;
+}
+
 std::string SourceLines::symbol(uint32_t address) const
 {
     if (!d->functions)

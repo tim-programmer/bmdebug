@@ -3,6 +3,8 @@
 #include "app/path_dialog.h"
 
 #include "probe/definitions.h"
+#include "probe/elf_symbols.h"
+#include "probe/source_lines.h"
 
 #include <QRegularExpression>
 #include <QApplication>
@@ -183,6 +185,11 @@ void Debugger::startGdb()
         return;
     }
     updateElfTime();
+    m_code.clear();
+    m_codeElfs.clear();
+    m_codeEpoch++;
+    for (auto *edit : m_source->all())
+        edit->hideInstructions(); // they may be different now
     m_started.start();
     m_gdb.start(gdb, m_programs);
     m_gdb.setPaths(PathMap(PathMap::load(), m_elf));
@@ -239,13 +246,131 @@ void Debugger::toggleBreakpoint(const QString &file, int line)
 {
     if (m_gdb.state() == GdbSession::State::Off)
         return;
+    for (const bool atInstruction : {false, true}) // one of the line itself first
+        for (const auto &b : m_gdb.breakpoints())
+            if (b.file == file && b.line == line && b.atInstruction() == atInstruction) {
+                m_gdb.removeBreakpoint(b.number);
+                return;
+            }
+    m_gdb.addBreakpoint(file, line);
+    emit breakpointAdded();
+}
+
+void Debugger::toggleBreakpoint(quint32 address)
+{
     for (const auto &b : m_gdb.breakpoints())
-        if (b.file == file && b.line == line) {
+        if (b.addresses.contains(address)) {
             m_gdb.removeBreakpoint(b.number);
             return;
         }
-    m_gdb.addBreakpoint(file, line);
-    emit breakpointAdded();
+    addBreakpoint(QStringLiteral("*0x%1").arg(address, 8, 16, QLatin1Char('0')), GdbSession::Breakpoint::Kind::Code);
+}
+
+const Debugger::FileCode &Debugger::codeOf(const QString &file)
+{
+    if (const auto it = m_code.constFind(file); it != m_code.constEnd())
+        return *it;
+    FileCode code;
+    const QString name = PathMap::tidy(m_gdb.nameInElf(file));
+    QStringList elfs{m_shownElf};
+    for (const auto &p : m_programs)
+        if (!elfs.contains(p.elf))
+            elfs << p.elf;
+    for (const QString &elf : std::as_const(elfs))
+        if (code.lines.empty())
+            code = {elf, probe::codeOfFile(elf.toStdString(), [&](const std::string &f) { return PathMap::tidy(QString::fromStdString(f)) == name; })};
+    return *m_code.insert(file, std::move(code));
+}
+
+void Debugger::toggleInstructions(SourceEdit *edit, int line)
+{
+    if (edit->hasInstructions(line))
+        edit->showInstructions(line, {});
+    else
+        showInstructions(edit, {line});
+}
+
+void Debugger::showFunctionInstructions(SourceEdit *edit, int line)
+{
+    const FileCode &code = codeOf(edit->path());
+    const auto at = code.lines.lower_bound(line); // as for breakpoints
+    if (at == code.lines.end())
+        return showInstructions(edit, {line});
+    const auto functions = probe::readFunctions(code.elf.toStdString());
+    const quint32 address = at->second.front().first;
+    auto next = std::upper_bound(functions.begin(), functions.end(), address, [](quint32 a, const auto &f) { return a < f.address; });
+    if (next == functions.begin())
+        return showInstructions(edit, {at->first});
+    const auto &f = *std::prev(next);
+    const quint32 end = f.size ? f.address + f.size : next == functions.end() ? address + 1 : next->address;
+    std::vector<int> lines;
+    for (const auto &[l, ranges] : code.lines)
+        if (std::any_of(ranges.begin(), ranges.end(), [&](const auto &r) { return r.first >= f.address && r.first < end; }))
+            lines.push_back(l);
+    showInstructions(edit, lines);
+}
+
+void Debugger::showInstructions(SourceEdit *edit, const std::vector<int> &lines)
+{
+    const QString configured = QSettings().value(QStringLiteral("gdb")).toString(), gdb = configured.isEmpty() ? GdbSession::findGdb() : configured;
+    if (gdb.isEmpty()) {
+        emit message(tr("Showing instructions needs arm-none-eabi-gdb or gdb-multiarch, and neither is installed"));
+        return;
+    }
+    const FileCode &code = codeOf(edit->path());
+    std::map<int, Instructions::Ranges> wanted;
+    Instructions::Ranges all;
+    for (const int line : lines)
+        if (const auto it = code.lines.find(line); it != code.lines.end()) {
+            wanted.insert(*it);
+            all.insert(all.end(), it->second.begin(), it->second.end());
+        }
+    if (all.empty()) {
+        emit message(tr("Line %1 has no instructions").arg(lines.front()));
+        return;
+    }
+    std::sort(all.begin(), all.end());
+    auto &elf = m_codeElfs[code.elf];
+    if (elf.isEmpty())
+        elf = m_gdb.forGdb(code.elf);
+    m_instructions.read(gdb, elf, all, [this, edit = QPointer(edit), wanted, epoch = m_codeEpoch](const std::vector<Instructions::Instruction> &found, const QString &error) {
+        if (!edit || epoch != m_codeEpoch)
+            return;
+        if (found.empty()) {
+            emit message(tr("No instructions: %1").arg(error));
+            return;
+        }
+        for (const auto &[line, ranges] : wanted) {
+            std::vector<Instructions::Instruction> mine;
+            QSet<QString> functions;
+            for (const auto &i : found)
+                if (std::any_of(ranges.begin(), ranges.end(), [&](const auto &r) { return i.address >= r.first && i.address < r.second; })) {
+                    mine.push_back(i);
+                    functions << i.function;
+                }
+            std::vector<SourceEdit::Instruction> rows;
+            QString function;
+            for (const auto &i : mine) {
+                if (functions.size() > 1 && (rows.empty() || i.function != function)) // the compiler has copied the line
+                    rows.push_back({0, tr("    in %1:").arg(function = i.function)});
+                rows.push_back({i.address, QStringLiteral("    %1  %2 %3 %4").arg(i.address, 8, 16, QLatin1Char('0')).arg(i.code, -12)
+                                                .arg(i.text.section(QLatin1Char('\t'), 0, 0), -8).arg(i.text.section(QLatin1Char('\t'), 1).replace(QLatin1Char('\t'), QLatin1Char(' ')))});
+            }
+            edit->showInstructions(line, rows);
+        }
+        updateMarks();
+    });
+}
+
+void Debugger::addInstructionActions(QMenu &menu, SourceEdit *edit, int line)
+{
+    if (edit->hasInstructions(line))
+        menu.addAction(tr("Hide the instructions"), this, [=, this] { toggleInstructions(edit, line); });
+    else
+        menu.addAction(tr("Show the instructions"), this, [=, this] { toggleInstructions(edit, line); });
+    menu.addAction(tr("Show those of the whole function"), this, [=, this] { showFunctionInstructions(edit, line); });
+    if (edit->instructions().size() > 1)
+        menu.addAction(tr("Hide all instructions"), edit, &SourceEdit::hideInstructions);
 }
 
 void Debugger::addBreakpoint(const QString &expression, GdbSession::Breakpoint::Kind kind, const QString &log)
@@ -264,13 +389,20 @@ void Debugger::addBreakpoint(const QString &expression, GdbSession::Breakpoint::
 
 void Debugger::toggleBreakpointAtCursor()
 {
-    if (const auto *edit = m_source->current())
+    const auto *edit = m_source->current();
+    if (!edit)
+        return;
+    if (const quint32 address = edit->cursorAddress())
+        toggleBreakpoint(address);
+    else
         toggleBreakpoint(edit->path(), edit->cursorLine());
 }
 
 void Debugger::setUpEdit(SourceEdit *edit)
 {
     connect(edit, &SourceEdit::marginClicked, this, [this, edit](int line) { toggleBreakpoint(edit->path(), line); });
+    connect(edit, &SourceEdit::instructionsToggled, this, [this, edit](int line) { toggleInstructions(edit, line); });
+    connect(edit, &SourceEdit::addressClicked, this, qOverload<quint32>(&Debugger::toggleBreakpoint));
     connect(edit, &SourceEdit::marginMenu, this, [this, edit](int line, const QPoint &pos) {
         for (const auto &b : m_gdb.breakpoints())
             if (b.file == edit->path() && b.line == line) {
@@ -282,6 +414,8 @@ void Debugger::setUpEdit(SourceEdit *edit)
         QMenu menu;
         menu.addAction(tr("Breakpoint here"), this, [=, this] { toggleBreakpoint(edit->path(), line); });
         menu.addAction(tr("Log a message here…"), this, [=, this] { askLog(edit->path(), line); });
+        menu.addSeparator();
+        addInstructionActions(menu, edit, line);
         menu.exec(pos);
     });
     connect(edit, &SourceEdit::hovered, this, [this, edit](const QString &expression, const QPoint &pos) { emit hovered(edit, expression, pos); });
@@ -295,6 +429,8 @@ void Debugger::setUpEdit(SourceEdit *edit)
         }
         if (!expression.isEmpty())
             emit expressionMenu(&menu, expression);
+        addInstructionActions(menu, edit, line);
+        menu.addSeparator();
         const auto *copy = menu.addAction(tr("Copy"), edit, &QPlainTextEdit::copy);
         const_cast<QAction *>(copy)->setEnabled(edit->textCursor().hasSelection());
         menu.exec(pos);
@@ -461,7 +597,7 @@ void Debugger::showFrames()
     if (function != m_function) // nothing to compare with
         m_values.clear();
     m_function = function;
-    m_source->setCurrentPlace(f.file, f.line, m_gdb.currentFrame() == 0 && m_gdb.shownTask().isEmpty());
+    m_source->setCurrentPlace(f.file, f.line, m_gdb.currentFrame() == 0 && m_gdb.shownTask().isEmpty(), f.address);
 }
 
 QString Debugger::pathOf(const QTreeWidgetItem *item)
@@ -535,14 +671,20 @@ void Debugger::showBreakpoints()
 
 void Debugger::updateMarks()
 {
+    const auto markOf = [](const GdbSession::Breakpoint &b) {
+        return !b.enabled ? SourceEdit::Mark::Off : !b.log.isEmpty() ? SourceEdit::Mark::Log : b.condition.isEmpty() ? SourceEdit::Mark::On : SourceEdit::Mark::Conditional;
+    };
+    QHash<quint32, SourceEdit::Mark> addresses;
+    for (const auto &b : m_gdb.breakpoints())
+        for (const quint32 a : b.addresses)
+            addresses[a & ~1u] = markOf(b);
     for (auto *edit : m_source->all()) {
         QHash<int, SourceEdit::Mark> marks;
         for (const auto &b : m_gdb.breakpoints())
-            if (b.file == edit->path())
-                marks[b.line] = !b.enabled ? SourceEdit::Mark::Off
-                              : !b.log.isEmpty() ? SourceEdit::Mark::Log
-                              : b.condition.isEmpty() ? SourceEdit::Mark::On : SourceEdit::Mark::Conditional;
+            if (b.file == edit->path() && (!b.atInstruction() || !marks.contains(b.line)))
+                marks[b.line] = markOf(b);
         edit->setMarks(marks);
+        edit->setAddressMarks(addresses);
     }
 }
 

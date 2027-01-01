@@ -38,6 +38,7 @@ public:
         QString expression; // the variable, or for code what it was set by, unless that is the line
         QString function;
         QSet<quint32> addresses; // of code: none, or several if the compiler has copied it
+        bool atInstruction() const { return expression.startsWith(QLatin1Char('*')); } // rather than a line
         QString log = {}; // of code: say this instead of stopping, with values for {expressions}
     };
     struct Value {
@@ -110,7 +111,7 @@ public:
         QString symbol;      // where it points into the program, if it does
     };
     // Those of the frame that is shown. Only answers while the core is halted.
-    void registers(std::function<void(std::vector<Register>)> then);
+    void registers(std::function<void(std::vector<Register>)> then, int frame = -1); // or of another one
     void setRegister(const QString &name, const QString &value); // of the core itself
 
     struct Instruction {

@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=bmdebug
+GenericName=Cortex-M Debugger
+Comment=Debug microcontrollers, with live plots of their variables
+Exec=bmdebug %f
+Icon=bmdebug
+Terminal=false
+Categories=Development;Debugger;Electronics;
+Keywords=arm;cortex;swd;cmsis-dap;j-link;embedded;firmware;
+MimeType=application/x-bmdebug-project;
+StartupWMClass=bmdebug

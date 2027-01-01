@@ -606,12 +606,12 @@ void GdbSession::evaluate(const QString &expression, std::function<void(QString)
     });
 }
 
-void GdbSession::registers(std::function<void(std::vector<Register>)> then)
+void GdbSession::registers(std::function<void(std::vector<Register>)> then, int frame)
 {
     if (m_state != State::Halted || m_pausing)
         return;
     // Which there are depends on the chip, and is only known once connected.
-    send(QStringLiteral("-data-list-register-names"), [this, then = std::move(then), epoch = m_epoch](const MiRecord &names) {
+    send(QStringLiteral("-data-list-register-names"), [this, frame, then = std::move(then), epoch = m_epoch](const MiRecord &names) {
         if (epoch != m_epoch)
             return;
         // S registers show what is in the D registers in a more useful way.
@@ -622,7 +622,7 @@ void GdbSession::registers(std::function<void(std::vector<Register>)> then)
                 numbers << QString::number(all.size());
             all << n.toString();
         }
-        const QString ask = QStringLiteral("-data-list-register-values --thread 1 --frame %1 --skip-unavailable %2 %3").arg(m_frame);
+        const QString ask = QStringLiteral("-data-list-register-values --thread 1 --frame %1 --skip-unavailable %2 %3").arg(frame < 0 ? m_frame : frame);
         const auto values = std::make_shared<QHash<int, QString>>();
         const auto read = [](const MiRecord &r, QHash<int, QString> &to) {
             for (const QVariant &v : r.data[QStringLiteral("register-values")].toList())
@@ -921,6 +921,8 @@ void GdbSession::insert(const Breakpoint &wanted, int replaced)
 {
     using Kind = Breakpoint::Kind;
     const auto same = [](const Breakpoint &a, const Breakpoint &b) {
+        if (a.atInstruction() || b.atInstruction())
+            return a.kind == b.kind && a.atInstruction() && b.atInstruction() && a.addresses == b.addresses;
         return a.kind == b.kind && a.file == b.file && a.line == b.line && (!a.file.isEmpty() || a.expression == b.expression);
     };
     const auto keep = [this, same, replaced](const Breakpoint &added) {

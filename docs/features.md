@@ -28,6 +28,8 @@ of them was tried out. What the app can do already is in `README.md` and `docs/d
 - **Breakpoints that log** a message with values instead of stopping: see `docs/debugging.md`.
 - **A choice of core** on chips with several, one at a time: see `docs/debugging.md`.
 - **Our own J-Link support instead of libjaylink**, which is GPL. It works with real J-Links on Windows, but the tests here only have an imitation: see `docs/debugging.md`.
+- **Instructions between the lines** of the source, a **window that explains faults**, and **what it stops at by itself** among the breakpoints: see `docs/debugging.md`.
+- **Installing with CMake**, and a package for Arch Linux: see `README.md`.
 - **Colours for Alloy and Jai** in the source view, defined in `app/syntax`.
 
 ## Next

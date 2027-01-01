@@ -58,7 +58,7 @@ def _helper():
     if chosen:
         return chosen
     here = pathlib.Path(__file__).resolve().parent
-    for folder in (here, here.parent, here.parent / "build", here.parent / "build" / "windows"):
+    for folder in (here, here.parent, here.parent / "build", here.parent / "build" / "windows", here.parent.parent / "bin"):
         if (folder / name).is_file():
             return str(folder / name)
     found = shutil.which(name)

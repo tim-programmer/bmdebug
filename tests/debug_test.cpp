@@ -157,6 +157,28 @@ int main(int argc, char **argv)
     CHECK(said.contains("SINE_TICKS is not in the debug info") && source->current() == edit);
     QObject::disconnect(listening);
 
+    // Instructions between the lines, without halting the core.
+    const auto isOn = [&](int line) { return edit->hasInstructions(line); };
+    auto *side = edit->findChildren<QWidget *>(Qt::FindDirectChildrenOnly).last();
+    for (auto *c : edit->findChildren<QWidget *>(Qt::FindDirectChildrenOnly))
+        if (c->geometry().width() == edit->marginRect(1).width())
+            side = c;
+    edit->showLine(increment);
+    QElapsedTimer taken;
+    taken.start();
+    QTest::mouseClick(side, Qt::LeftButton, {}, edit->boxRect(increment).center());
+    WAIT(isOn(increment));
+    std::printf("      after %lld ms\n", static_cast<long long>(taken.elapsed()));
+    for (const auto &i : edit->instructions().at(increment))
+        std::printf("      %s\n", qPrintable(i.text));
+    CHECK(edit->instructions().at(increment).front().text.contains("ldr") && gdb.state() == State::Offline && gdb.breakpoints().empty());
+    d.showFunctionInstructions(edit, increment);
+    WAIT(edit->instructions().size() > 5);
+    edit->showLine(increment);
+    w.grab().save(shots + "/instructions.png");
+    edit->hideInstructions();
+    CHECK(edit->instructions().empty() && edit->cursorLine() == increment);
+
     // A click in the margin while the core runs.
     const int toneLine = lineOf("block[i][0] = "), frameLine = lineOf("block[i][1] = ");
     edit->showLine(toneLine);
@@ -189,6 +211,27 @@ int main(int argc, char **argv)
     w.plot()->setSpan(1);
     QTest::qWait(150);
     w.grab().save(shots + "/source.png");
+
+    // One instruction at a time, with a breakpoint on one.
+    d.toggleInstructions(edit, toneLine);
+    WAIT(isOn(toneLine));
+    const auto rows = edit->instructions().at(toneLine);
+    size_t at = 0; // a loop can have some of the line elsewhere
+    while (at < rows.size() && rows[at].address != frame(0).address)
+        at++;
+    CHECK(at + 3 < rows.size());
+    gdb.stepInstruction();
+    WAIT(halted() && frame(0).address == rows[at + 1].address);
+    QTest::mouseClick(side, Qt::LeftButton, {}, edit->marginRect(toneLine, int(at) + 2).center());
+    WAIT(gdb.breakpoints().size() == 2 && gdb.breakpoints()[1].addresses.contains(rows[at + 2].address));
+    w.grab().save(shots + "/instruction.png");
+    QTest::keyClick(&w, Qt::Key_F8);
+    WAIT(halted() && frame(0).address == rows[at + 2].address);
+    QTest::mouseClick(side, Qt::LeftButton, {}, edit->marginRect(toneLine, int(at) + 2).center());
+    WAIT(gdb.breakpoints().size() == 1);
+    d.toggleInstructions(edit, toneLine);
+    QTest::keyClick(&w, Qt::Key_F8); // around to the line again
+    WAIT(halted() && frame(0).address == rows[at].address && local("i"));
 
     // Stepping. The opened array stays open.
     QTest::keyClick(&w, Qt::Key_F10);
@@ -309,7 +352,7 @@ int main(int argc, char **argv)
     QTest::keyClick(&w, Qt::Key_F8);
     WAIT(halted());
     const uint32_t pc = frame(0).address;
-    QTest::keyClick(&w, Qt::Key_F10, Qt::ControlModifier);
+    gdb.stepInstruction();
     WAIT(halted() && frame(0).address != pc);
     w.showSource(false);
     CHECK(gdb.state() == State::Halted); // refused while GDB is in charge
@@ -424,7 +467,7 @@ int main(int argc, char **argv)
     CHECK(again.openElf(argv[1]));
     again.showSource(true);
     WAIT(again.debugger()->gdb().breakpoints().size() == 1);
-    CHECK(again.debugger()->breakpointPanel()->tree()->topLevelItemCount() == 1);
+    CHECK(again.debugger()->breakpointPanel()->count() == 1);
     std::printf("%d failure(s)\n", failures);
     return failures != 0;
 }

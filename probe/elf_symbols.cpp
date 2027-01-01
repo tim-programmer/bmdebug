@@ -44,6 +44,29 @@ std::vector<FunctionSymbol> readFunctions(const std::string &path)
     return result;
 }
 
+std::vector<std::pair<uint32_t, uint32_t>> readConstants(const std::string &path)
+{
+    std::vector<std::pair<uint32_t, bool>> marks; // the ABI's mapping symbols: $d for data, $t and $a for code
+    try {
+        readSymbols(path, [&](const Elf32_Sym &sym, const char *name) {
+            if (name[0] == '$' && (name[1] == 'd' || name[1] == 't' || name[1] == 'a') && (!name[2] || name[2] == '.') && sym.st_shndx != SHN_UNDEF)
+                marks.emplace_back(sym.st_value & ~1u, name[1] == 'd');
+        });
+    } catch (const std::exception &) {
+        marks.clear();
+    }
+    std::stable_sort(marks.begin(), marks.end(), [](const auto &a, const auto &b) { return a.first < b.first; });
+    std::vector<std::pair<uint32_t, uint32_t>> all;
+    for (size_t i = 0; i < marks.size(); i++)
+        if (marks[i].second && (i == 0 || !marks[i - 1].second)) {
+            const auto code = std::find_if(marks.begin() + std::ptrdiff_t(i), marks.end(), [](const auto &m) { return !m.second; });
+            const uint32_t end = code == marks.end() ? ~0u : code->first;
+            if (end > marks[i].first)
+                all.emplace_back(marks[i].first, end);
+        }
+    return all;
+}
+
 std::unordered_map<std::string, Symbol> readVariables(const std::string &path)
 {
     std::unordered_map<std::string, Symbol> result;

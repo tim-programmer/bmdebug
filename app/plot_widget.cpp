@@ -543,7 +543,7 @@ void PlotWidget::paintEvent(QPaintEvent *)
         p.setPen(muted);
         p.drawText(rect(), Qt::AlignCenter | Qt::TextWordWrap,
                    nothing ? tr("Tick variables on the left to plot them.")
-                   : m_emptyText.isEmpty() ? tr("No samples yet. Press Start to connect.") : m_emptyText);
+                   : m_emptyText.isEmpty() ? tr("No samples yet. Press Connect to see some.") : m_emptyText);
         return;
     }
 

@@ -1,0 +1,33 @@
+pkgname=bmdebug-git
+pkgver=0
+pkgrel=1
+pkgdesc='Debugger for Cortex-M microcontrollers with live plots, for CMSIS-DAP probes, J-Link and GDB servers'
+arch=('x86_64' 'aarch64')
+url='https://github.com/tim-programmer/bmdebug'
+license=('Apache-2.0')
+depends=('gcc-libs' 'glibc' 'hicolor-icon-theme' 'libdwarf' 'libusb' 'qt6-base' 'syntax-highlighting' 'zlib')
+makedepends=('cmake' 'git' 'ninja' 'python')
+optdepends=('arm-none-eabi-gdb: source debugging, and instructions in the source'
+            'python: scripts')
+provides=('bmdebug')
+conflicts=('bmdebug')
+source=("$pkgname::git+$url.git")
+sha256sums=('SKIP')
+
+pkgver() {
+    git -C $pkgname describe --tags --long --match 'v*' | sed 's/^v//; s/\([^-]*-g\)/r\1/; s/-/./g'
+}
+
+build() {
+    cmake -S $pkgname -B build -G Ninja -DCMAKE_BUILD_TYPE=None -DCMAKE_INSTALL_PREFIX=/usr \
+        -DBMDEBUG_PYTHON_DIR="$(python -c 'import sysconfig; print(sysconfig.get_path("purelib"))')"
+    cmake --build build
+}
+
+check() {
+    ctest --test-dir build --output-on-failure -j4
+}
+
+package() {
+    DESTDIR="$pkgdir" cmake --install build
+}

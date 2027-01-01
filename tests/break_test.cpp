@@ -76,7 +76,7 @@ int main(int argc, char **argv)
     };
     const auto halted = [&] { return gdb.state() == State::Halted && !gdb.frames().empty(); };
     const auto row = [&](const QString &start) -> QTreeWidgetItem * {
-        for (int i = 0; i < tree->topLevelItemCount(); i++)
+        for (int i = 0; i < panel->count(); i++)
             if (tree->topLevelItem(i)->text(0).startsWith(start))
                 return tree->topLevelItem(i);
         return nullptr;
@@ -99,7 +99,7 @@ int main(int argc, char **argv)
     WAIT(said.contains("no_such_function"));
     add("audio_block", Kind::Code); // twice is once
     QTest::qWait(300);
-    CHECK(tree->topLevelItemCount() == 1);
+    CHECK(panel->count() == 1);
 
     // It stops there, which opens the source.
     w.start();
@@ -137,7 +137,7 @@ int main(int argc, char **argv)
     CHECK(!panel->message()->isHidden());
     QTest::keyClicks(panel->input(), "audio_block");
     QTest::keyClick(panel->input(), Qt::Key_Return);
-    CHECK(tree->topLevelItemCount() == 1 && panel->input()->text() == "audio_block"); // the message is still missing
+    CHECK(panel->count() == 1 && panel->input()->text() == "audio_block"); // the message is still missing
     panel->message()->setText("no { end");
     QTest::keyClick(panel->message(), Qt::Key_Return);
     WAIT(said.contains("needs a }"));
@@ -148,10 +148,10 @@ int main(int argc, char **argv)
     panel->message()->setText("frame {no_such_name}");
     QTest::keyClick(panel->message(), Qt::Key_Return);
     WAIT(said.contains("no_such_name"));
-    CHECK(tree->topLevelItemCount() == 1);
+    CHECK(panel->count() == 1);
     WAIT(gdb.state() == State::Running);
     w.debugger()->addBreakpoint("SysTick_Handler", Kind::Code, "frame {s_frame}, 100% \"ü\" \\n {{x}} {g_motor.gains} {s_frame * 2 + 1}");
-    WAIT(tree->topLevelItemCount() == 2);
+    WAIT(panel->count() == 2);
     WAIT(gdb.breakpoints().back().condition.isEmpty());
     WAIT(logged().size() > 5);
     CHECK(gdb.state() == State::Running);
@@ -226,7 +226,7 @@ int main(int argc, char **argv)
     tree->topLevelItem(row1)->setText(Column::Message, "kept {s_frame}");
     WAIT(gdb.breakpoints()[1].log == "kept {s_frame}");
     panel->remove({tree->topLevelItem(row1)});
-    WAIT(tree->topLevelItemCount() == 1);
+    WAIT(panel->count() == 1);
 
     // Data: from the variable tree while running, then typed.
     gdb.resume();
@@ -247,19 +247,19 @@ int main(int argc, char **argv)
     CHECK(status().contains("00, at") && status().contains("g_counter changed from"));
     row("g_counter")->setCheckState(0, Qt::Unchecked);
     add("g_counter", Kind::Read);
-    WAIT(tree->topLevelItemCount() == 4); // another kind is another breakpoint
+    WAIT(panel->count() == 4); // another kind is another breakpoint
     gdb.resume();
     WAIT(halted());
     std::printf("      %s\n", qPrintable(status()));
     CHECK(status().contains("g_counter was used"));
 
     // Six where the chip has four: what does not fit is switched off, and the core runs.
-    for (int i = 0; i < tree->topLevelItemCount(); i++)
+    for (int i = 0; i < panel->count(); i++)
         tree->topLevelItem(i)->setCheckState(0, Qt::Unchecked);
     said.clear();
     for (const char *v : {"g_values.half[0]", "g_values.half[1]", "g_values.mode", "g_values.precise", "g_motor.gains.kp", "g_motor.gains.ki"})
         add(v, Kind::Write);
-    WAIT(tree->topLevelItemCount() == 10);
+    WAIT(panel->count() == 10);
     CHECK(panel->usage()->text().contains("too many"));
     gdb.resume();
     WAIT(said.contains("no room"));
@@ -299,7 +299,7 @@ int main(int argc, char **argv)
     const auto history = w.history().end();
     QTest::qWait(300);
     CHECK(w.history().end() > history + (argc > 3 ? 10 : 1000)); // so the core really runs
-    while (tree->topLevelItemCount() > 10)
+    while (panel->count() > 10)
         panel->remove({tree->topLevelItem(10)});
 
     // The Delete key takes several at once, and running code may be left alone.
@@ -310,15 +310,15 @@ int main(int argc, char **argv)
     tree->setFocus();
     WAIT(tree->hasFocus());
     QTest::keyClick(tree, Qt::Key_Delete);
-    WAIT(tree->topLevelItemCount() == 3 && gdb.breakpoints().size() == 3);
+    WAIT(panel->count() == 3 && gdb.breakpoints().size() == 3);
     QTest::qWait(500);
     CHECK(gdb.state() == State::Running);
     add("*0x20020300", Kind::Code);
     add("Fault_Handler", Kind::Code);
-    WAIT(tree->topLevelItemCount() == 5);
+    WAIT(panel->count() == 5);
     CHECK(gdb.state() == State::Running || gdb.state() == State::Halted);
     w.debugger()->addBreakpoint("main.c:141", Kind::Code, "at {n}, a local");
-    WAIT(tree->topLevelItemCount() == 6 && gdb.breakpoints().back().log == "at {n}, a local");
+    WAIT(panel->count() == 6 && gdb.breakpoints().back().log == "at {n}, a local");
 
     // Remembered, whatever their kind.
     w.stop();

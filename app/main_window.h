@@ -4,6 +4,7 @@
 #include "app/packs.h"
 #include "app/register_panel.h"
 #include "app/traffic_panel.h"
+#include "probe/faults.h"
 #include "probe/rtt.h"
 #include "app/profile.h"
 #include "probe/core_file.h"
@@ -40,6 +41,7 @@ class TerminalPanel;
 class EventPanel;
 class ProfilePanel;
 class Debugger;
+class FaultDialog;
 class PlotWidget;
 class ProbeBox;
 class SpectrumWidget;
@@ -71,6 +73,8 @@ public:
     QString shownProgram() const { return m_shown ? m_shown->path : m_elfPath; }
     // The program whose code the core is in, as far as that is known.
     QString runningProgram() const { return m_running; }
+    FaultDialog *faultDialog() const { return m_faultDialog; }
+    void setCatchFaults(bool on) { m_catchFaults->setChecked(on); } // halt at faults, while GDB is there
     void setCatchResets(bool on); // halt when something else resets the target
     void setProgramAll(bool on); // whether program() writes the others too
     // Ticks a variable by its path, such as "motor.gains.kp". Returns false if it
@@ -224,6 +228,10 @@ private:
     void checkProgramming(); // shows how it is going, or how it went
     void request(std::function<void(probe::RunControl &)> f);
     QString faultText() const;
+    void showBuiltIns(); // in the breakpoints window
+    void setUpFaults();
+    void updateFault(const probe::LiveSampler::Status &status);
+    void showFault(const probe::FaultReport &report, bool withGdb, bool lockedUp);
     QString haltText(const probe::LiveSampler::Status &status);
 
     History m_history, m_streamHistory;
@@ -450,6 +458,14 @@ private:
     QElapsedTimer m_tasksTimer, m_loadTimer, m_countTimer;
     std::set<uint32_t> m_ran;             // tasks that ran at all, for the timeline
     std::map<uint32_t, probe::RtosTask> m_seen; // as last known, even if they are gone
+    FaultDialog *m_faultDialog;
+    QAction *m_explainFault;
+    QElapsedTimer m_faultSince;    // valid while there is a fault
+    bool m_faultWanted = false;    // the dialog is to open, once everything is there
+    QString m_faultKey;            // what the report is of
+    std::shared_ptr<probe::FaultReport> m_faultReport;
+    std::future<void> m_faultRead;
+    CodePlace m_faultPlace;
     QString m_fault; // what is wrong while the core is in a fault handler, or else empty
     bool m_tasksAsked = false; // whether the round under way is for the tasks as well
     PlotWidget *m_plot;
@@ -462,7 +478,7 @@ private:
     QAction *m_sourceAction, *m_stepOver, *m_stepInto, *m_stepOut, *m_toggleBreak;
     class QToolButton *m_resetButton;
     QAction *m_programAction, *m_chipAction, *m_stopAtMain;
-    QAction *m_halt, *m_step, *m_reset, *m_resetHalt, *m_catchResets, *m_serve, *m_addressAction, *m_probeAction, *m_clockAction, *m_coreAction, *m_clockLabel;
+    QAction *m_halt, *m_step, *m_reset, *m_resetHalt, *m_catchResets, *m_catchFaults, *m_serve, *m_addressAction, *m_probeAction, *m_clockAction, *m_coreAction, *m_clockLabel;
     QComboBox *m_kind;
     ProbeBox *m_probe;
     QLineEdit *m_address;

@@ -2,6 +2,7 @@
 #include <cstdint>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace probe {
@@ -20,5 +21,8 @@ struct FunctionSymbol {
 };
 // The functions, by ascending address. Never throws: without any, there are none.
 std::vector<FunctionSymbol> readFunctions(const std::string &path);
+
+// Where constants are among the code, by ascending address, up to and without the second. Never throws.
+std::vector<std::pair<uint32_t, uint32_t>> readConstants(const std::string &path);
 
 } // namespace probe

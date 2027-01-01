@@ -30,6 +30,9 @@ public:
     };
     void setTarget(std::shared_ptr<const Target> target); // counts from the next connection on
 
+    // Whether the core halts when the program faults. Counts from the next connection on.
+    void catchFaults(bool on) { m_catchFaults = on; }
+
     // When this ends, a halted core stays halted instead of running on.
     void leaveHalted() { m_leaveHalted = true; }
 
@@ -42,7 +45,7 @@ private:
     LiveSampler &m_sampler;
     TcpSocket m_listener;
     uint16_t m_port = 0;
-    std::atomic<bool> m_stop = false, m_connected = false, m_leaveHalted = false;
+    std::atomic<bool> m_stop = false, m_connected = false, m_leaveHalted = false, m_catchFaults = true;
     std::mutex m_mutex;
     std::shared_ptr<const Target> m_target;
     std::thread m_thread;

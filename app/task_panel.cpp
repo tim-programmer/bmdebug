@@ -282,7 +282,7 @@ void TaskPanel::clear()
     m_interruptNames.clear();
     showTasks();
     setLoad({});
-    m_state = tr("Start sampling to see the tasks");
+    m_state = tr("Connect to see the tasks");
     showSummary();
     m_hints->hide();
 }

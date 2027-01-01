@@ -1,0 +1,12 @@
+# Lets whoever sits at the computer use debug probes, without root.
+# The number has to be below 73, where systemd acts on the tag.
+ACTION=="remove", GOTO="bmdebug_end"
+SUBSYSTEM!="usb", GOTO="bmdebug_end"
+ENV{DEVTYPE}!="usb_device", GOTO="bmdebug_end"
+
+# CMSIS-DAP probes have that in their name, as its specification demands.
+ATTR{product}=="*CMSIS-DAP*", TAG+="uaccess"
+# SEGGER J-Link
+ATTR{idVendor}=="1366", TAG+="uaccess"
+
+LABEL="bmdebug_end"
