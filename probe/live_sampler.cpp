@@ -101,6 +101,7 @@ struct LiveSampler::Swo {
     // The chip only tells the time between packets. A packet can't come before it was sent, so how the two clocks
     // relate is known from the quickest one lately.
     std::optional<double> offset = {};
+    double best = 0, moved = 0; // what `offset` should be by now, and when it last went there
     bool doubtful = true; // time stamps may be missing
     double soonest = 1e9, since = 0, last = 0;
     uint64_t bytes = 0, overflows = 0, lost = 0;
@@ -114,24 +115,33 @@ struct LiveSampler::Swo {
             core.clearWatchpoint(config->traced[i].address, config->traced[i].size, RunControl::Access::Trace);
     }
 
+    static constexpr double kSmall = 1e-4;
+
     double at(uint64_t cycles, double now)
     {
-        last = std::min(now, std::max(last, double(cycles) / hz + offset.value_or(now)));
+        last = std::min(now + kSmall, std::max(last, double(cycles) / hz + offset.value_or(now)));
         return last;
     }
     void arrived(double now)
     {
         const double could = now - double(decoder.cycles()) / hz;
-        if (!offset || could < *offset) // that was quicker, or time stamps are missing
-            offset = could;
+        const bool jump = doubtful || !offset;
+        if (!offset || could < best) // that was quicker, or time stamps are missing
+            best = could;
         soonest = std::min(soonest, could);
         if (now - since > (doubtful ? 0.1 : 1)) {
-            if (doubtful || soonest - *offset > 0.02) // it has fallen behind, as after a halt
-                offset = soonest;
+            if (doubtful || soonest - best > 0.02) // it has fallen behind, as after a halt
+                best = soonest;
             doubtful = false;
             soonest = 1e9;
             since = now;
         }
+        // Small corrections come gradually, or the time between two packets would be wrong by all of it.
+        if (jump || std::abs(best - *offset) > kSmall)
+            offset = best;
+        else
+            *offset += std::clamp(best - *offset, -2e-5 * std::max(0.0, now - moved), 2e-5 * std::max(0.0, now - moved));
+        moved = now;
     }
 };
 

@@ -198,7 +198,7 @@ int main(int argc, char **argv)
         run(0.5);
         run(2);
         s = status();
-        size_t count = 0, gaps = 0;
+        size_t count = 0, gaps = 0, off = 0;
         double wrong = 0, behind = 0;
         const LiveSampler::SwoData::Write *last = nullptr;
         std::array<size_t, 4> each{};
@@ -212,6 +212,7 @@ int main(int argc, char **argv)
             if (last) {
                 gaps += w.value != last->value + 1;
                 wrong = std::max(wrong, std::abs(w.time - last->time - period));
+                off += std::abs(w.time - last->time - period) > 0.3e-6;
             }
             last = &w;
         }
@@ -228,9 +229,9 @@ int main(int argc, char **argv)
             if (k < first.size() && first[k].value == rows[i + 1] && rows[i - 1] < rows[i + 1])
                 behind = std::max(behind, std::abs(first[k].time - rows[i]));
         }
-        std::printf("      %zu writes, %zu gaps, the time between two off by at most %.2f us, %.3f ms from when it was polled\n", count, gaps, 1e6 * wrong, 1e3 * behind);
+        std::printf("      %zu writes, %zu gaps, the time between two off by at most %.2f us (%zu times by more than 0.3), %.3f ms from when it was polled\n", count, gaps, 1e6 * wrong, off, 1e3 * behind);
         CHECK(s.swoWritesError.empty() && s.swoLost == 0 && s.swoOverflows == 0);
-        CHECK(std::abs(double(count) * period / 2 - 1) < 0.05 && gaps == 0 && wrong < (n == 1 ? 1e-6 : 60e-6) && behind < 2e-3);
+        CHECK(std::abs(double(count) * period / 2 - 1) < 0.05 && gaps == 0 && wrong < 0.3e-6 && behind < 2e-3);
         std::printf("      %zu, %zu, %zu and %zu writes, %zu right sines\n", each[0], each[1], each[2], each[3], right);
         for (size_t i = 0; i < n; i++)
             CHECK(each[i] + 2 > count && each[i] < count + 2);

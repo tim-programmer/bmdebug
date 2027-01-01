@@ -319,8 +319,8 @@ GDB servers are not supported so far. Nor are the Cortex-M0, M0+ and M23, which 
 
 - On the MCXN947, with interrupts 10,000 times a second and 7,400 samples a second, nothing was lost at 4 and 8 Mbaud, and plots
   still had 16,000 samples a second, of 17,900 without. 12 Mbaud was too fast for the MCU-Link.
-- Writes: none of 80,000 was missed in two seconds, from four variables written 10,000 times a second each, at 4 Mbaud. With a single one, the
-  times between them were right to 0.04 µs, and with four to 22 µs, as they then wait for each other in the chip.
+- Writes: none of 80,000 was missed in two seconds, from four variables written 10,000 times a second each, at 4 Mbaud. The times
+  between two writes to the same one were right to 0.3 µs.
 - Each takes one of the chip's watchpoints, which *Stop when it changes* needs too. It works for variables of 1, 2 or 4 bytes that are not
   bit-fields. If only a part of one is written, that is left out, and the log says so. The plot holds the last 262,144 writes of each. Needs a probe
   connection of our own, and a Cortex-M33 or the like, or an M3, M4 or M7 (not tested).
