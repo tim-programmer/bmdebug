@@ -317,7 +317,9 @@ int main(int argc, char **argv)
     add("Fault_Handler", Kind::Code);
     WAIT(panel->count() == 5);
     CHECK(gdb.state() == State::Running || gdb.state() == State::Halted);
-    w.debugger()->addBreakpoint("main.c:141", Kind::Code, "at {n}, a local");
+    const int stored = int(text2.indexOf(QRegularExpression(R"(\s*g_counter = n;)"))) + 1;
+    CHECK(stored > 0);
+    w.debugger()->addBreakpoint(QString("main.c:%1").arg(stored), Kind::Code, "at {n}, a local");
     WAIT(panel->count() == 6 && gdb.breakpoints().back().log == "at {n}, a local");
 
     // Remembered, whatever their kind.

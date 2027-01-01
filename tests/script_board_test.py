@@ -6,6 +6,7 @@ import os
 import pathlib
 import re
 import signal
+import struct
 import subprocess
 import sys
 import time
@@ -491,7 +492,9 @@ def test_flash():
 
 @pytest.mark.skipif(bool(WINDOW), reason="the window stays connected")
 def test_compares_again_after_a_reset():
-    start, size = 0x20020000, 0x1DF0  # the code of the program for RAM
+    elf = pathlib.Path(POC).read_bytes()  # its first segment is the code
+    _, _, start, _, size = struct.unpack_from("<5I", elf, struct.unpack_from("<I", elf, 28)[0])
+    assert start == 0x20020000
     with bmdebug.connect(POC) as t:
         t.program()
         assert t.matches
