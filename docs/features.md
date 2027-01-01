@@ -39,11 +39,17 @@ All asked for on 2026-12-29, in this order:
 
 1. **A Windows build**: it builds, on Linux with MinGW GCC too, and a script makes a zip file of it (see `README.md`). Under Wine, the unit
    tests pass, the window opens snapshots, and it works with the board through OpenOCD.
-   - Still to try on a real Windows computer: probes over USB, how fast they are, and source debugging with GDB.
+   - J-Links work on a real Windows computer, over USB and through SEGGER's GDB server. Still to try there: CMSIS-DAP probes.
    - `.github/workflows/build.yml` builds and tests on GitHub at each push, on Linux and Windows, and makes the zip file.
 
 ## Later, in no order yet
 
+- **RISC-V**, in this order:
+  1. The RISC-V cores of the RP2350, which should be within reach of the same two pins. First measure how fast memory can be read while a core
+     runs: not every RISC-V chip allows that, and live plots depend on it.
+  2. Halting, stepping, breakpoints, registers, explained faults and call stacks, with a GDB for RISC-V.
+  3. Other 32-bit chips. Most need JTAG, which the app does not have yet, and a way to program their flash.
+- **Recorded writes (SWO) in scripts**, and a **row for SWO** in the Bandwidth window.
 - **More of SWO**: through SEGGER's GDB server, and a J-Link that is wired for it to try it with.
 
 ## Not planned
@@ -51,4 +57,5 @@ All asked for on 2026-12-29, in this order:
 - **Instruction trace and code coverage:** need a trace probe.
 - **Power measurement:** needs a probe that measures current.
 - **Reverse debugging:** no known way on these chips without trace.
+- **x86_64**: Linux programs need no probe, and GDB has front ends for them. Addresses are 32 bits wide in all of the code here.
 - **Both cores at once** in one window. One at a time works.

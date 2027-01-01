@@ -174,7 +174,7 @@ CMSIS pack for it yet, so the app has its own routines for its flash, which call
   it resets the chip in the same way, and the log says so.
 - A program that a debugger starts in RAM, without the boot ROM, has to set up coprocessor 7 before it can start core 1: see `start()` in
   `poc/rp2040/main.c`.
-- Its RISC-V cores are not supported.
+- Its RISC-V cores are not supported yet: see `docs/features.md`.
 
 Not tried either: other chips, such as the nRF5340 or STM32H7.
 
