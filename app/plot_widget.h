@@ -43,7 +43,8 @@ public:
     void setEvents(const EventLog *log);
     void showTime(double t); // pauses, with that in the middle
 
-    // Two times, in any order, to tell the difference between. They can be dragged.
+    // Two times, in any order, to tell the difference between. They can be dragged, and then
+    // snap to events that are close by, unless Shift is held.
     void setMarkers(std::optional<std::pair<double, double>> times);
     std::optional<std::pair<double, double>> markers() const { return m_markers; }
     void placeMarkers(); // pauses, with both in view
@@ -86,6 +87,7 @@ protected:
 private:
     void moveView(double end);
     double timeAt(double x) const;
+    double eventNear(double t) const; // the time of the nearest event that is drawn close by, or else `t`
     double headerHeight() const;
     int markerNear(double x) const; // 0, 1, or -1
     void drawMarkers(QPainter &p, const QRectF &area) const;

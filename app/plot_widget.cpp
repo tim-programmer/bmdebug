@@ -274,6 +274,54 @@ int PlotWidget::markerNear(double x) const
     return std::min(a, b) > 6 ? -1 : a < b ? 0 : 1;
 }
 
+double PlotWidget::eventNear(double t) const
+{
+    const double most = 8 / plotArea().width() * m_span, from = t - most, to = t + most;
+    double best = t, distance = most;
+    const auto offer = [&](double at) {
+        if (const double d = std::abs(at - t); d <= distance) {
+            best = at;
+            distance = d;
+        }
+    };
+    for (const double at : m_resets)
+        offer(at);
+    if (m_trigger && m_triggeredAt)
+        offer(*m_triggeredAt);
+    for (const auto *h : m_histories) // each write to a variable. Samples are not events
+        if (h->steps() && !h->empty() && !h->variables().empty()) {
+            const uint64_t i = std::max(h->begin(), h->find(t));
+            if (i < h->end())
+                offer(h->time(i));
+            if (i > h->begin())
+                offer(h->time(i - 1));
+        }
+    if (m_events) {
+        const auto &runs = m_events->runs();
+        for (auto r = std::lower_bound(runs.begin(), runs.end(), from, [](const auto &x, double at) { return x.begin < at; }); r != runs.end() && r->begin <= to; r++)
+            offer(r->begin);
+        const auto &notes = m_events->notes();
+        for (auto n = std::lower_bound(notes.begin(), notes.end(), from, [](const auto &x, double at) { return x.time < at; }); n != notes.end() && n->time <= to; n++)
+            offer(n->time);
+        for (const auto *spans : {&m_events->waits(), &m_events->marked()})
+            for (auto s = std::lower_bound(spans->begin(), spans->end(), from, [](const auto &x, double at) { return x.end < at; }); s != spans->end(); s++) {
+                if (s->begin > to && s->end > to + 60) // as in drawEvents()
+                    break;
+                offer(s->begin);
+                offer(s->end);
+            }
+    } else if (m_taskHistory && !m_taskHistory->empty()) { // where another task was seen to run
+        const History &h = *m_taskHistory;
+        for (uint64_t i = std::max(h.begin() + 1, h.find(from)); i < h.end() && h.time(i) <= to; i++)
+            for (size_t core = 0; core < h.variables().size(); core++) {
+                const double before = h.value(core, i - 1), now = h.value(core, i);
+                if (before != now && (std::isfinite(before) || std::isfinite(now)))
+                    offer(h.time(i));
+            }
+    }
+    return best;
+}
+
 void PlotWidget::drawMarkers(QPainter &p, const QRectF &area) const
 {
     const QFontMetricsF fm(font());
@@ -793,7 +841,7 @@ void PlotWidget::mouseMoveEvent(QMouseEvent *e)
 {
     const double x = e->position().x();
     if (m_dragMarker >= 0 && m_markers)
-        (m_dragMarker ? m_markers->second : m_markers->first) = timeAt(x);
+        (m_dragMarker ? m_markers->second : m_markers->first) = e->modifiers() & Qt::ShiftModifier ? timeAt(x) : eventNear(timeAt(x));
     setCursor(m_dragMarker >= 0 || (!m_dragX && markerNear(x) >= 0) ? Qt::SplitHCursor : Qt::ArrowCursor);
     if (m_dragX && (paused() || std::abs(x - *m_dragX) > 4)) {
         setPaused(true); // dragging a live plot freezes it first

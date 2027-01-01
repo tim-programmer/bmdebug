@@ -81,6 +81,8 @@ Right-click the plot, or use *View*:
 
 - **Measure with two markers** (Ctrl+M) freezes the plot and shows two lines to drag. Below the plot are the time between them and
   what frequency that would be, and above each variable its value at both and the difference.
+  A marker that you drag snaps to the nearest event within 8 pixels: the start or end of an interrupt, a task switch, a mark or message, a reset, the
+  trigger, or a recorded write. Hold Shift to put it anywhere.
 - **Statistics** (Ctrl+I) shows the lowest, highest, mean and RMS value of what is in view, or between the markers.
 - **Trigger on it…** freezes the plot when that variable crosses a level, with that moment in the middle. It does so once, and again when you
   unfreeze the plot (F6), or each time. Moving the plot by hand holds it. It only sees what is sampled, so it can miss something short.

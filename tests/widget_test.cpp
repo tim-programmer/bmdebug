@@ -1,6 +1,7 @@
 // Parts of the window by themselves, without a board.
 #include "app/breakpoint_panel.h"
 #include "app/fault_dialog.h"
+#include "app/plot_widget.h"
 #include "app/source_view.h"
 #include "app/swo_dialog.h"
 #include "app/terminal_panel.h"
@@ -95,6 +96,65 @@ private slots:
         panel.show({});
         QCOMPARE(text(), "Any fault- Reset+ ");
         QVERIFY(toggled.size() == 1);
+    }
+
+    void markersSnap()
+    {
+        using K = probe::TargetEvent::Kind;
+        const std::vector<probe::Variable> v{{"a", 0x20000000, probe::Type::U32}}, task{{"task", 0, probe::Type::U32}};
+        History samples(1 << 12), writes(1 << 4), tasks(1 << 12);
+        samples.setVariables(v);
+        writes.setVariables(v);
+        writes.setSteps(true);
+        tasks.setVariables(task);
+        for (int i = 0; i <= 1000; i++) {
+            samples.append(v, std::vector<double>{i * 0.001, 1});
+            tasks.append(task, std::vector<double>{i * 0.001, i < 700 ? 1.0 : 2.0});
+        }
+        writes.append(v, std::vector<double>{0.3001, 1, 0.9, 2});
+        PlotWidget plot({&samples, &writes});
+        plot.resize(1000, 400);
+        plot.setSpan(1);
+        plot.setPaused(true);
+        plot.setResets({0.5});
+        plot.setTaskHistory(&tasks);
+        plot.grab();
+        const double left = QFontMetricsF(plot.font()).horizontalAdvance("-4294967295") + 12, perPixel = 1 / (plot.width() - 14 - left);
+        QCOMPARE(plot.viewEnd(), 1.0);
+        // Drags marker A to so many pixels from `t`, and says where it is then.
+        const auto drag = [&](double t, int pixels, Qt::KeyboardModifiers keys = {}) {
+            plot.setMarkers(std::pair(0.1, 0.05));
+            const auto at = [&](double time) { return QPoint(qRound(left + time / perPixel), 200); };
+            QTest::mousePress(&plot, Qt::LeftButton, {}, at(0.1));
+            const QPointF to = at(t) + QPoint(pixels, 0);
+            QMouseEvent move(QEvent::MouseMove, to, plot.mapToGlobal(to), Qt::NoButton, Qt::LeftButton, keys);
+            QApplication::sendEvent(&plot, &move);
+            QTest::mouseRelease(&plot, Qt::LeftButton, {}, to.toPoint());
+            return plot.markers()->first;
+        };
+        const auto free = [&](double at, double t, int pixels) { return at != t && std::abs(at - t - pixels * perPixel) <= perPixel; };
+        for (const double t : {0.3001, 0.5, 0.7}) { // a write, a reset, another task
+            QCOMPARE(drag(t, 6), t);
+            QCOMPARE(drag(t, -6), t);
+            QVERIFY(free(drag(t, 12), t, 12) && free(drag(t, 6, Qt::ShiftModifier), t, 6));
+        }
+        QVERIFY(free(drag(0.4, 3), 0.4, 3)); // samples are not events
+        plot.setTrigger(Trigger::Setup{}, 0.4);
+        QCOMPARE(drag(0.4, 3), 0.4);
+        plot.setTrigger({});
+
+        // These take the place of the tasks' timeline.
+        EventLog log;
+        log.add({{.kind = K::TaskRuns, .id = 1, .time = 0.01}, {.kind = K::InterruptEnter, .id = 40, .time = 0.2}, {.kind = K::InterruptExit, .time = 0.21},
+                 {.kind = K::Message, .value = 1, .time = 0.4, .text = "here"}, {.kind = K::MarkStart, .id = 5, .time = 0.6}, {.kind = K::MarkStop, .id = 5, .time = 0.65},
+                 {.kind = K::TaskReady, .id = 2, .time = 0.75}, {.kind = K::TaskRuns, .id = 2, .time = 0.8}});
+        plot.setEvents(&log);
+        plot.grab();
+        for (const double t : {0.2, 0.21, 0.4, 0.5, 0.6, 0.65, 0.75, 0.8, 0.9})
+            QCOMPARE(drag(t, 3), t);
+        QVERIFY(free(drag(0.7, 3), 0.7, 3));
+        const double between = drag(0.2, 6); // the nearer one of two
+        QCOMPARE(between, 6 * perPixel > 0.0055 ? 0.21 : 0.2);
     }
 
     void swoDialog()

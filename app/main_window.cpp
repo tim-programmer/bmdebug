@@ -492,7 +492,7 @@ MainWindow::MainWindow()
     m_markers = new QAction(tr("Measure with two markers"), this);
     m_markers->setCheckable(true);
     m_markers->setShortcut(Qt::CTRL | Qt::Key_M);
-    m_markers->setToolTip(tr("Shows the time and the difference between two lines in the plot, which can be dragged"));
+    m_markers->setToolTip(tr("Shows the time and the difference between two lines in the plot. Drag them: they snap to events close by, unless you hold Shift"));
     connect(m_markers, &QAction::triggered, this, [this](bool on) {
         if (on)
             m_plot->placeMarkers();
