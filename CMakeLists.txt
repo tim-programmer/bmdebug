@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(bmdebug VERSION 0.1.4 LANGUAGES CXX) # of the next release
+project(bmdebug VERSION 0.1.5 LANGUAGES CXX) # of the next release
 if(WIN32)
     enable_language(RC)
 endif()
