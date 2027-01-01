@@ -1437,6 +1437,31 @@ private slots:
         QVERIFY(!computeSpectrum(History(8), 0, 0, 1024));
     }
 
+    // As polled at 30,000 per second with SWO on: every 5 ms or so it takes 250 us to read that.
+    void spectrumAcrossBreaks()
+    {
+        History h(16384), frames(16384);
+        const Variable v{"v", 0, Type::F32};
+        h.setVariables({v});
+        frames.setVariables({v});
+        frames.setFrames(true);
+        double t = 0;
+        for (int i = 0; i < 9000; i++) {
+            t += i % 145 == 144 ? 250e-6 : 33e-6;
+            const std::vector<double> row{t, 2 * std::sin(2 * std::numbers::pi * 200 * t)};
+            h.append({v}, row);
+            frames.append({v}, row);
+        }
+        for (const size_t points : {1024, 8192}) {
+            const auto s = computeSpectrum(h, 0, h.end(), points);
+            QVERIFY(s && s->amplitude.size() == points / 2);
+            qInfo("found %.3f Hz, amplitude %.4f of 2", s->peakHz, s->peakAmplitude);
+            QVERIFY(std::abs(s->peakHz - 200) < s->binHz * 0.1 && std::abs(s->peakAmplitude / 2 - 1) < 0.02);
+        }
+        const auto s = computeSpectrum(frames, 0, frames.end(), 8192); // here some were lost
+        QVERIFY(!s || s->amplitude.size() < 256);
+    }
+
     void spectrumOfConstant()
     {
         History h(1024);

@@ -88,6 +88,7 @@ static QString streamText(const probe::LiveSampler::Status &s)
 MainWindow::MainWindow()
 {
     setWindowTitle(QStringLiteral("bmdebug"));
+    m_streamHistory.setFrames(true);
 
     // Variables dock.
     m_variables = new VariablePanel(VariablePanel::Kind::All);

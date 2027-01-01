@@ -337,7 +337,7 @@ earlier moment. Amplitudes are peak values in the variable's own units.
 - Nothing filters the signal before it is sampled. Anything faster than half the sample
   rate folds back and shows up at a wrong, lower frequency. To check a suspicious peak,
   change the SWD clock or the number of plotted variables: a folded peak usually moves.
-- It never analyses across a gap, such as after pausing or ticking another variable, so
+- It never analyses across a gap, such as after pausing, ticking another variable or losing frames of a stream, so
   it starts again with fewer samples.
 
 ### XY plot (Alt+9)

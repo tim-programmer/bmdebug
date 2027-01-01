@@ -24,6 +24,10 @@ public:
     void setSteps(bool on) { m_steps = on; }
     bool steps() const { return m_steps; }
 
+    // Frames that the firmware took at an even rate. Where time is missing, some of them were lost.
+    void setFrames(bool on) { m_frames = on; }
+    bool frames() const { return m_frames; }
+
     // Samples are numbered from the start of the recording; [begin, end) are still held.
     uint64_t begin() const { return m_end > m_time.size() ? m_end - m_time.size() : 0; }
     uint64_t end() const { return m_end; }
@@ -36,7 +40,7 @@ public:
 private:
     size_t m_mask;
     uint64_t m_end = 0;
-    bool m_steps = false;
+    bool m_steps = false, m_frames = false;
     std::vector<double> m_time;
     std::vector<probe::Variable> m_variables;
     std::vector<std::vector<double>> m_values;
