@@ -134,6 +134,7 @@ QJsonObject MainWindow::projectOf(const QDir &folder, const QStringList &program
         o["registersInSnapshots"] = QJsonArray::fromStringList(keptRegisters(c->name));
     o["programming"] = QJsonObject{{"stopAtMain", m_stopAtMain->isChecked()}, {"writeOtherPrograms", m_programAll->isChecked()}};
     o["plotted"] = QJsonArray::fromStringList(plottedNames());
+    o["eachWrite"] = QJsonArray::fromStringList(m_recording ? m_ownTraced : tracedNames());
     o["expressions"] = QJsonArray::fromStringList(m_expressionTexts);
     o["timeSpan"] = m_plot->span();
     o["samplesKept"] = plotRate();
@@ -197,7 +198,7 @@ bool MainWindow::newProject(const NewProjectDialog::Setup &setup, QString *error
     // These are of the program that is open now. The layout stays as it is.
     for (const char *name : {"chip", "svd", "registersInSnapshots", "stream", "window"})
         o.remove(key(name));
-    o["plotted"] = QJsonArray();
+    o["plotted"] = o["eachWrite"] = QJsonArray();
     o["expressions"] = QJsonArray::fromStringList(ofElf("expressions", setup.elf).toStringList());
     if (setup.chip)
         o["chip"] = QJsonObject{{"name", setup.chip->name}, {"vendor", setup.chip->vendor}, {"pack", toFile(folder, setup.chip->pack)}};
@@ -288,6 +289,7 @@ bool MainWindow::openProject(const QString &path)
     // Nothing of what is there now goes along.
     for (const QString &name : plottedNames())
         setPlotted(name, false);
+    clearTraced();
     setStream({});
     m_debugger->forgetElf();
 
@@ -375,6 +377,9 @@ bool MainWindow::openProject(const QString &path)
         missing << name;
     for (const QString &name : strings(o["plotted"]))
         if (!setPlotted(name, true))
+            missing << name;
+    for (const QString &name : strings(o["eachWrite"]))
+        if (!setTraced(name, true))
             missing << name;
     const QJsonObject xy = o["xy"].toObject();
     m_xy->setLines(xy["lines"].toBool());

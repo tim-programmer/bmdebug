@@ -145,11 +145,12 @@ MainWindow::MainWindow()
             m_expression->insert(!text.isEmpty() && m_expression->cursorPosition() > 0 && text[m_expression->cursorPosition() - 1].isLetterOrNumber() ? QLatin1Char(' ') + path : path);
             m_expression->setFocus();
         });
+        connect(panel, &VariablePanel::traceRequested, this, &MainWindow::askTraced);
         connect(panel, &VariablePanel::watchRequested, this, &MainWindow::setWatched);
         connect(panel, &VariablePanel::hexadecimalRequested, this, &MainWindow::setHexadecimal);
     }
 
-    m_plot = new PlotWidget({&m_history, &m_streamHistory});
+    m_plot = new PlotWidget(plottedHistories());
     connect(m_plot, &PlotWidget::removeRequested, this, [this](size_t i) {
         if (i < m_selected.size()) {
             const probe::Variable v = m_selected[i]; // select() changes the list
@@ -157,15 +158,17 @@ MainWindow::MainWindow()
         } else if (i -= m_selected.size(); i < m_streamHistory.variables().size()) {
             const probe::Variable v = m_streamHistory.variables()[i];
             showStreamLane(v, false);
+        } else if (i -= m_streamHistory.variables().size(); i < m_traced.size()) {
+            setTraced(QString::fromStdString(m_traced[i].name), false);
         }
     });
 
     connect(m_plot, &PlotWidget::changeRequested, this, [this](size_t i) {
-        if (const auto lanes = lanesOf({&m_history, &m_streamHistory}); i < lanes.size())
+        if (const auto lanes = lanesOf(plottedHistories()); i < lanes.size())
             changeExpression(QString::fromStdString(lanes[i].variable().name));
     });
 
-    m_spectrum = new SpectrumWidget({&m_history, &m_streamHistory});
+    m_spectrum = new SpectrumWidget(plottedHistories());
     auto *spectrumDock = new QDockWidget(tr("Spectrum"));
     spectrumDock->setObjectName(QStringLiteral("spectrum"));
     spectrumDock->setWidget(m_spectrum);
@@ -304,7 +307,7 @@ MainWindow::MainWindow()
             if (m_memories[i]->isAncestorOf(now))
                 m_memoryUsed = i;
     });
-    m_xy = new XyWidget({&m_history, &m_streamHistory});
+    m_xy = new XyWidget(plottedHistories());
     auto *xy = addPanel(tr("XY plot"), "xy", m_xy, Qt::RightDockWidgetArea)->toggleViewAction();
     xy->setShortcut(Qt::ALT | Qt::Key_9);
     xy->setToolTip(tr("One plotted variable against another (Alt+9)"));
@@ -1027,6 +1030,8 @@ bool MainWindow::openElf(const QString &path, bool quiet)
     }
     m_lines = std::make_unique<probe::SourceLines>(path.toStdString());
     m_placePc = 1;
+    const QStringList traced = tracedNames();
+    clearTraced();
     m_selected.clear();
     m_expressions.clear();
     m_streamExpressions.clear();
@@ -1065,6 +1070,8 @@ bool MainWindow::openElf(const QString &path, bool quiet)
     updateTimeline();
     for (const auto &name : plotted)
         setPlotted(name, true);
+    for (const auto &name : traced)
+        setTraced(name, true);
 
     showTitle();
     showStatus(m_sampler.status());
@@ -1460,7 +1467,8 @@ int MainWindow::freeSlot() const
 {
     for (int slot = 0; slot < PlotWidget::kColors; slot++)
         if (std::find(m_slots.begin(), m_slots.end(), slot) == m_slots.end() &&
-            std::find(m_streamSlots.begin(), m_streamSlots.end(), slot) == m_streamSlots.end())
+            std::find(m_streamSlots.begin(), m_streamSlots.end(), slot) == m_streamSlots.end() &&
+            std::find(m_writeSlots.begin(), m_writeSlots.end(), slot) == m_writeSlots.end())
             return slot;
     return -1;
 }
@@ -1469,6 +1477,7 @@ void MainWindow::updateLanes()
 {
     std::vector<int> all = m_slots;
     all.insert(all.end(), m_streamSlots.begin(), m_streamSlots.end());
+    all.insert(all.end(), m_writeSlots.begin(), m_writeSlots.end());
     m_plot->setColors(all);
     m_spectrum->setColors(all);
     m_xy->setColors(all);
@@ -2042,6 +2051,12 @@ bool MainWindow::exportCsv(const QString &path, double from, double to, QString 
         parts.push_back({&m_streamHistory, parts.empty() ? path : info.path() + QLatin1Char('/') +
                                            info.completeBaseName() + QStringLiteral("-stream") + suffix});
     }
+    for (size_t i = 0; i < m_writes.size(); i++)
+        if (holds(m_writes[i])) {
+            const QFileInfo info(path);
+            const QString suffix = info.suffix().isEmpty() ? QString() : QLatin1Char('.') + info.suffix();
+            parts.push_back({&m_writes[i], parts.empty() ? path : info.path() + QLatin1Char('/') + info.completeBaseName() + QStringLiteral("-writes-%1").arg(i + 1) + suffix});
+        }
 
     QStringList saved;
     bool ok = true;
@@ -2118,6 +2133,9 @@ void MainWindow::begin(probe::LiveSampler::Config config)
     m_codeHistory.clear();
     m_profile.clear();
     m_streamHistory.clear();
+    for (auto &h : m_writes)
+        h.clear();
+    m_partTold = false;
     m_eventLog.clear();
     m_eventPanel->clear();
     m_plot->setResets({});
@@ -2462,7 +2480,7 @@ void MainWindow::updateTrigger()
 {
     if (!m_trigger || m_recording)
         return;
-    for (const auto &lane : lanesOf({&m_history, &m_streamHistory})) {
+    for (const auto &lane : lanesOf(plottedHistories())) {
         if (!(lane.variable() == m_trigger->setup().variable))
             continue;
         if (const auto at = m_trigger->look(*lane.history, lane.column, m_plot->span() / 2)) {
@@ -2479,7 +2497,7 @@ void MainWindow::updateTrigger()
 
 void MainWindow::askTrigger(size_t lane)
 {
-    const auto lanes = lanesOf({&m_history, &m_streamHistory});
+    const auto lanes = lanesOf(plottedHistories());
     if (lane >= lanes.size())
         return;
     Trigger::Setup setup;
@@ -2535,6 +2553,8 @@ void MainWindow::clearPlot()
         m_clearedAt = range->second;
     for (auto *h : {&m_history, &m_streamHistory, &m_taskHistory})
         h->clear();
+    for (auto &h : m_writes)
+        h.clear();
     m_eventLog.forgetBefore(m_eventLog.end());
     m_rateFrom = m_polled;
     m_rateTimer.restart();
@@ -3094,7 +3114,7 @@ void MainWindow::showStatus(const probe::LiveSampler::Status &status)
     m_resetButton->setEnabled(((running && !status.recorded && !gdb && !connecting) || pin) && !m_programming);
     m_serve->setEnabled(!connecting && !m_debugger->gdb().attached());
     const auto holds = [](const History &h) { return !h.empty() && !h.variables().empty(); };
-    const bool hasData = holds(m_history) || holds(m_streamHistory);
+    const bool hasData = holds(m_history) || holds(m_streamHistory) || std::any_of(m_writes.begin(), m_writes.end(), holds);
     m_exportView->setEnabled(hasData);
     m_exportAll->setEnabled(hasData);
     m_clearPlot->setEnabled(!m_recording && m_plot->recorded());
@@ -3197,6 +3217,111 @@ void MainWindow::askSwo()
         setSwo(dialog.settings());
 }
 
+std::vector<const History *> MainWindow::plottedHistories() const
+{
+    std::vector<const History *> all{&m_history, &m_streamHistory};
+    for (const auto &h : m_writes)
+        all.push_back(&h);
+    return all;
+}
+
+QStringList MainWindow::tracedNames() const
+{
+    QStringList names;
+    for (const auto &v : m_traced)
+        names << QString::fromStdString(v.name);
+    return names;
+}
+
+void MainWindow::askTraced(const QString &path, bool on)
+{
+    if (on && !m_swo.on) {
+        SwoSettings settings = m_swo;
+        settings.on = true;
+        SwoDialog dialog(settings, this);
+        if (dialog.exec() != QDialog::Accepted)
+            return;
+        setSwo(dialog.settings());
+    }
+    QString error;
+    if (!setTraced(path, on, &error))
+        statusBar()->showMessage(tr("Cannot record each write to %1: %2").arg(path, error), 15000);
+}
+
+bool MainWindow::setTraced(const QString &path, bool on, QString *error)
+{
+    const auto fail = [&](const QString &why) {
+        if (error)
+            *error = why;
+        return false;
+    };
+    const auto known = std::find_if(m_traced.begin(), m_traced.end(), [&](const auto &v) { return v.name == path.toStdString(); });
+    if (!on) {
+        if (known == m_traced.end())
+            return true;
+        const auto i = known - m_traced.begin();
+        std::rotate(m_writes.begin() + i, m_writes.begin() + i + 1, m_writes.begin() + std::ptrdiff_t(m_traced.size()));
+        m_writes[m_traced.size() - 1].setVariables({});
+        m_writes[m_traced.size() - 1].clear();
+        m_traced.erase(known);
+        m_writeSlots.erase(m_writeSlots.begin() + i);
+    } else if (known == m_traced.end()) {
+        auto variable = m_program.find(path.toStdString());
+        for (const auto &o : m_others)
+            if (!variable)
+                variable = o->program.find(path.toStdString());
+        if (!variable)
+            return fail(tr("there is no such variable"));
+        const size_t size = probe::typeSize(variable->type);
+        if (size > 4 || variable->bitSize || variable->address % size)
+            return fail(tr("only aligned variables of 1, 2 or 4 bytes can be recorded"));
+        if (m_traced.size() == kTraced)
+            return fail(tr("the chip can do that for %1 at most").arg(kTraced));
+        const int slot = freeSlot();
+        if (slot < 0)
+            return fail(tr("at most %1 lines can be plotted").arg(PlotWidget::kColors));
+        probe::Variable lane = *variable;
+        lane.name += tr(" (each write)").toStdString();
+        m_writes[m_traced.size()].setVariables({lane});
+        m_writes[m_traced.size()].setSteps(true);
+        m_traced.push_back(*variable);
+        m_writeSlots.push_back(slot);
+    }
+    for (auto *panel : {m_variables, m_watch})
+        panel->setTraced(tracedNames());
+    updateLanes();
+    m_plot->update();
+    return true;
+}
+
+void MainWindow::clearTraced()
+{
+    for (const QString &name : tracedNames())
+        setTraced(name, false);
+}
+
+void MainWindow::addWrites(const std::vector<probe::LiveSampler::SwoData::Write> &writes)
+{
+    std::array<std::vector<double>, kTraced> rows;
+    for (const auto &w : writes)
+        for (size_t i = 0; i < m_traced.size(); i++) {
+            const auto &v = m_traced[i];
+            if (v.address != w.address)
+                continue;
+            const size_t size = probe::typeSize(v.type);
+            if (w.size < size) { // which part is not told
+                if (!std::exchange(m_partTold, true))
+                    m_log->add(tr("Only a part of %1 was written, which the plot of each write leaves out").arg(QString::fromStdString(v.name)));
+                continue;
+            }
+            probe::Variable whole = v;
+            whole.address &= w.size - 1; // in what was written, which can be more
+            rows[i].insert(rows[i].end(), {w.time, probe::decodeWord(whole, w.value)});
+        }
+    for (size_t i = 0; i < m_traced.size(); i++)
+        m_writes[i].append(m_writes[i].variables(), rows[i]);
+}
+
 void MainWindow::setSwo(const SwoSettings &settings)
 {
     m_swo = settings;
@@ -3226,6 +3351,8 @@ void MainWindow::updateSwo(const probe::LiveSampler::Status &status)
             wanted = m_swo.config();
             wanted->profile = !m_profileDock->isHidden() && reads(TrafficPanel::Profile);
             wanted->interrupts = !m_eventDock->isHidden() && !sysview && reads(TrafficPanel::Events);
+            for (const auto &v : m_traced)
+                wanted->traced.push_back({v.address, uint32_t(probe::typeSize(v.type))});
         } catch (const std::exception &e) { // only from a file that somebody else wrote
             probe::logProblem(QStringLiteral("No SWO: %1").arg(QString::fromUtf8(e.what())).toStdString());
             m_swo.on = false;
@@ -3241,7 +3368,17 @@ void MainWindow::updateSwo(const probe::LiveSampler::Status &status)
     else if (!m_swoSilent.isValid())
         m_swoSilent.start();
 
+    if (const QString note = m_traced.empty() || status.state != State::Running ? QString()
+                             : !m_swo.on ? tr("Writes are only recorded with SWO on, in the Target menu.")
+                             : !swoNote(status).isEmpty() ? swoNote(status)
+                             : !status.swoWritesError.empty() ? tr("Writes are not recorded: %1.").arg(QString::fromStdString(status.swoWritesError)) : QString();
+        note != m_writesNote) {
+        m_writesNote = note;
+        if (!note.isEmpty())
+            statusBar()->showMessage(note, 15000);
+    }
     const auto got = m_sampler.pollSwo();
+    addWrites(got.writes);
     for (const auto &t : got.texts)
         m_terminal->appendSwo(t.port, t.bytes, t.time);
     if (m_terminal->channel() >= TerminalPanel::kSwo)

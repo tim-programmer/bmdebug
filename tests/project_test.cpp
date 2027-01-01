@@ -194,6 +194,7 @@ int main(int argc, char **argv)
         w.setSvdFile(a + "/chip.svd");
         CHECK(QTest::qWaitFor([&] { return registers(w) == "PORTA"; }, 5000));
         w.findChild<QDockWidget *>("log")->show();
+        CHECK(w.setTraced("xTickCount", true));
         CHECK(w.saveProject(project, &error) && w.projectPath() == project);
         CHECK(w.windowTitle() == "my – app.elf – bmdebug");
         saved = read(project);
@@ -405,6 +406,7 @@ int main(int argc, char **argv)
         w.show();
         CHECK(w.openElf(TEST_DATA "/rust.elf")); // something else, which must not be mixed in
         CHECK(w.openProject(there));
+        CHECK(w.tracedNames() == QStringList("xTickCount"));
         CHECK(w.programs() == QStringList({moved, b + "/build/boot.elf"}));
         CHECK(w.history().variables().size() == 2 && w.history().variables()[1].name == "xTickCount * 2 + 1");
         CHECK(w.watch()->model()->rowCount() == 2);

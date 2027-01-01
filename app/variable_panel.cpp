@@ -135,6 +135,7 @@ void VariablePanel::showMenu(const QPoint &pos)
     const QModelIndex value = index.siblingAtColumn(VariableModel::Value);
     const QString text = value.data().toString();
     QMenu menu;
+    menu.setToolTipsVisible(true);
     if (value.flags() & Qt::ItemIsEditable)
         menu.addAction(tr("Change value…"), this, [this, value] {
             m_tree->setCurrentIndex(value);
@@ -149,6 +150,13 @@ void VariablePanel::showMenu(const QPoint &pos)
     menu.addSeparator();
     if (index.data(VariableModel::BreakableRole).toBool())
         menu.addAction(tr("Stop when it changes"), this, [this, path] { emit breakRequested(path); });
+    if (index.data(VariableModel::BreakableRole).toBool() || m_traced.contains(path)) {
+        auto *trace = menu.addAction(tr("Plot each write (SWO)"));
+        trace->setCheckable(true);
+        trace->setChecked(m_traced.contains(path));
+        trace->setToolTip(tr("The chip sends every value it gets, with the exact time"));
+        connect(trace, &QAction::triggered, this, [this, path](bool on) { emit traceRequested(path, on); });
+    }
     if (index.flags() & Qt::ItemIsUserCheckable)
         menu.addAction(tr("Use in an expression"), this, [this, path] { emit expressionRequested(path); });
     menu.addAction(tr("Show in memory"), this, [this, path] { emit memoryRequested(path); });

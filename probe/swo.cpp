@@ -198,6 +198,8 @@ void SwoDecoder::feed(std::span<const uint8_t> bytes, std::vector<SwoItem> &out)
                 m_waiting.push_back({.kind = Kind::Text, .size = uint8_t(size), .id = id, .value = value});
             else if (id == 1 && size == 2 && (value >> 12 & 3))
                 m_waiting.push_back({.kind = (value >> 12 & 3) == 1 ? Kind::Enter : (value >> 12 & 3) == 2 ? Kind::Exit : Kind::Return, .id = value & 0x1FF});
+            else if (id >= 16 && id < 24 && (id & 1)) // data trace: the value of a write
+                m_waiting.push_back({.kind = Kind::Write, .size = uint8_t(size), .id = (id - 16) / 2, .value = value});
             else if (id == 2)
                 m_waiting.push_back({.kind = size == 4 ? Kind::Pc : Kind::Asleep, .value = size == 4 ? value : 0});
             continue;
@@ -311,7 +313,7 @@ std::string SwoSetup::apply(Memory &m, const SwoConfig &config, uint32_t baud, d
     m.write32(ITM_TCR, 1u << 16 | 0xF); // on, with time stamps, synchronisation and the DWT's packets
 
     const uint32_t dwt = m.read32(DWT_CTRL);
-    const auto [cycles, bits] = interval(coreHz, baud, config.interrupts);
+    const auto [cycles, bits] = interval(coreHz, baud, config.interrupts || !config.traced.empty());
     uint32_t wanted = dwt | 1u << 10; // synchronise every 16M cycles
     const bool able = !(dwt >> 27 & 1) && !(dwt >> 25 & 1);
     m_samples = 0;

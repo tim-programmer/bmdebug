@@ -21,6 +21,7 @@ public:
     // `program` must outlive its use here.
     void setProgram(const probe::Program *program, std::vector<probe::Node> nodes);
     void setMarked(const std::vector<probe::Variable> &variables, const std::vector<QColor> &colors);
+    void setTraced(const QStringList &paths) { m_traced = paths; }
     void setHexadecimal(const QStringList &paths);
     // Whether values can be read and written now. If not, the last ones are shown in grey.
     void setLive(bool live);
@@ -39,6 +40,7 @@ signals:
     void breakRequested(const QString &path); // stop when it changes
     void memoryRequested(const QString &path);
     void expressionRequested(const QString &path); // to be calculated with
+    void traceRequested(const QString &path, bool on); // each write to be recorded
     void watchRequested(const QString &path, bool on);
     void hexadecimalRequested(const QString &path, bool on);
 
@@ -48,6 +50,7 @@ private:
     void showMenu(const QPoint &pos);
 
     Kind m_kind;
+    QStringList m_traced;
     VariableModel *m_model;
     VariableFilter *m_filter;
     QTreeView *m_tree;

@@ -30,6 +30,7 @@ public:
     void clearBreakpoint(uint32_t address) override;
     void setWatchpoint(uint32_t address, uint32_t size, Access access) override;
     void clearWatchpoint(uint32_t address, uint32_t size, Access access) override;
+    unsigned traceWrites(uint32_t address, uint32_t size) override;
     void catchFaults(bool on) override;
     bool catchResets(bool on) override;
     void leaveHalted() override;
@@ -56,6 +57,7 @@ private:
     bool skipBkpt();
     void waitHalted(const char *what);
     void prepare();
+    void writeWatchpoint(size_t slot, const Watch &w);
     void restore(); // writes all comparators again
     void clearAll();
     void remove(uint32_t breakpoint);

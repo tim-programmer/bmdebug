@@ -2,6 +2,7 @@
 #pragma once
 #include <cstdint>
 #include <span>
+#include <stdexcept>
 #include <vector>
 
 namespace probe {
@@ -13,7 +14,7 @@ public:
     // Held: in reset, until another core starts it. Then its registers are out of reach, and so is all memory.
     enum class State { Running, Sleeping, Halted, LockedUp, Held };
     enum class Reason { None, Request, Step, Breakpoint, Watchpoint, Fault, Reset };
-    enum class Access : uint8_t { Read = 1, Write = 2, Any = 3 };
+    enum class Access : uint8_t { Read = 1, Write = 2, Any = 3, Trace = 4 }; // Trace: see traceWrites()
 
     virtual State state() = 0;
     // Why the core last halted. For Watchpoint, `address` is the variable's.
@@ -61,6 +62,9 @@ public:
     virtual void clearBreakpoint(uint32_t address) = 0;
     virtual void setWatchpoint(uint32_t address, uint32_t size, Access access) = 0; // aligned 1, 2 or 4 bytes
     virtual void clearWatchpoint(uint32_t address, uint32_t size, Access access) = 0;
+    // Has the chip send each write to these 1, 2 or 4 aligned bytes through SWO, instead of halting. Takes one of the
+    // watchpoints, and returns its number, which the chip sends along. To be cleared like one, with Access::Trace.
+    virtual unsigned traceWrites(uint32_t, uint32_t) { throw std::runtime_error("this connection cannot record writes"); }
     // Halts on faults before the handler runs, if the connection can.
     virtual void catchFaults(bool on) = 0;
 

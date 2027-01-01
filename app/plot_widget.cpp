@@ -713,6 +713,8 @@ void PlotWidget::paintEvent(QPaintEvent *)
             }
             bars.push_back({pixel, toY(high), toY(low)});
             travel += bars.back().bottom - bars.back().top;
+            if (h.steps() && !points.empty())
+                points << QPointF(x, points.back().y());
             points << QPointF(x, toY(open));
             if (low < std::min(open, close))
                 points << QPointF((x + closeX) / 2, toY(low));

@@ -6,6 +6,7 @@
 #include "app/terminal_panel.h"
 
 #include <QApplication>
+#include <QDir>
 #include <QDockWidget>
 #include <QLabel>
 #include <QPlainTextEdit>
@@ -96,12 +97,57 @@ int main(int argc, char **argv)
     w.grab().save(shots + "/swo.png");
     CHECK(words() > 100'000);
 
+    std::puts("-- each write to some variables");
+    dock("profile")->hide();
+    dock("events")->hide();
+    QString error;
+    CHECK(!w.setTraced("g_motor.wide", true, &error) && error.contains("1, 2 or 4 bytes"));
+    CHECK(!w.setTraced("g_motor.phase", true, &error) && !w.setTraced("nothing", true, &error));
+    CHECK(w.setTraced("g_motor.low_byte", true) && w.setTraced("g_points[1].x", true) && w.setTraced("g_counter", true) && w.setTraced("g_sine", true));
+    CHECK(!w.setTraced("g_motor.ticks", true, &error) && error.contains("4 at most"));
+    CHECK(w.setTraced("g_points[1].x", false)); // those behind it move up
+    CHECK(w.tracedNames() == QStringList({"g_motor.low_byte", "g_counter", "g_sine"}));
+    WAIT(w.writes(2).end() > 20'000);
+    const auto &low = w.writes(0), &count = w.writes(1), &sine = w.writes(2);
+    CHECK(low.variables().front().name == "g_motor.low_byte (each write)" && w.writes(3).variables().empty());
+    bool right = true;
+    size_t compared = 0;
+    for (uint64_t i = count.end() - 10'000; i < count.end(); i++) {
+        right = right && count.value(0, i) == count.value(0, i - 1) + 1;
+        const uint64_t l = low.find(count.time(i));
+        if (l + 1 < low.end() && low.time(l) - count.time(i) < 90e-6) {
+            right = right && low.value(0, l) == std::fmod(count.value(0, i), 256);
+            compared++;
+        }
+    }
+    CHECK(right && compared > 9000);
+    CHECK(std::abs(sine.value(0, sine.end() - 1)) <= 1);
+    w.setPlotted("g_counter", false);
+    w.plot()->setSpan(0.003);
+    QTest::qWait(300);
+    w.grab().save(shots + "/writes.png");
+    {
+        QTemporaryDir folder;
+        CHECK(w.exportCsv(folder.filePath("x.csv"), w.plot()->viewEnd() - 0.1, w.plot()->viewEnd()));
+        const auto files = QDir(folder.path()).entryList(QDir::Files);
+        std::printf("      %s\n", qPrintable(files.join(", ")));
+        CHECK(files.size() == 3);
+    }
+    w.clearPlot();
+    CHECK(w.setTraced("g_motor.low_byte", false) && w.setTraced("g_sine", false));
+    CHECK(w.writes(0).variables().front().name == "g_counter (each write)");
+    w.setPlotted("g_counter", true);
+    QTest::qWait(300); // until the chip is set up for that, which starts the count of bytes over
+
     std::puts("-- halting and going on");
     w.sampler().call([](Memory &, RunControl &c) { c.halt(); });
     QTest::qWait(300);
     w.sampler().call([](Memory &, RunControl &c) { c.resume(); });
     const auto before = words();
     WAIT(words() > before + 50'000);
+    const auto written = w.writes(0).end();
+    WAIT(w.writes(0).end() > written + 5000);
+    CHECK(w.setTraced("g_counter", false) && w.tracedNames().isEmpty());
 
     std::puts("-- off: the profile goes on by reading");
     settings.on = false;

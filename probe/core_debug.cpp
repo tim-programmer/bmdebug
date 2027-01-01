@@ -135,7 +135,7 @@ CoreDebug::Reason CoreDebug::reason(uint32_t *address)
     if (why & 4) {
         // Reading a comparator's match flag clears it, so note it for later calls.
         for (size_t i = 0; i < m_watchpoints.size(); i++)
-            if (m_watchpoints[i].used && (m_mem.read32(DWT_FUNCTION0 + uint32_t(16 * i)) & 1u << 24))
+            if (m_watchpoints[i].used && m_watchpoints[i].access != Access::Trace && (m_mem.read32(DWT_FUNCTION0 + uint32_t(16 * i)) & 1u << 24))
                 m_hit = m_watchpoints[i].address;
         if (address)
             *address = m_hit;
@@ -269,9 +269,9 @@ void CoreDebug::restore()
     for (uint32_t b : breakpoints)
         if (b != kFree)
             setBreakpoint(b);
-    for (const Watch &w : watchpoints)
-        if (w.used)
-            setWatchpoint(w.address, w.size, w.access);
+    for (size_t i = 0; i < std::min(watchpoints.size(), m_watchpoints.size()); i++) // in their old places, which traceWrites() told
+        if (watchpoints[i].used)
+            writeWatchpoint(i, watchpoints[i]);
 }
 
 void CoreDebug::reset(bool stop)
@@ -441,17 +441,33 @@ void CoreDebug::setWatchpoint(uint32_t address, uint32_t size, Access access)
     const auto slot = std::find_if(m_watchpoints.begin(), m_watchpoints.end(), [](const Watch &w) { return !w.used; });
     if (slot == m_watchpoints.end())
         throw std::runtime_error("all " + std::to_string(m_watchpoints.size()) + " hardware watchpoints are in use");
-    const auto offset = uint32_t(16 * (slot - m_watchpoints.begin()));
+    writeWatchpoint(size_t(slot - m_watchpoints.begin()), {address, size, access, true});
+}
+
+void CoreDebug::writeWatchpoint(size_t slot, const Watch &w)
+{
+    const auto [address, size, access, used] = w;
+    const auto offset = uint32_t(16 * slot);
     const uint32_t log2 = size / 2; // 1, 2, 4 -> 0, 1, 2
+    m_mem.write32(DWT_FUNCTION0 + offset, 0);
     m_mem.write32(DWT_COMP0 + offset, address);
     if (m_v8) {
-        const uint32_t match = access == Access::Any ? 4 : access == Access::Write ? 5 : 6;
-        m_mem.write32(DWT_FUNCTION0 + offset, log2 << 10 | 1u << 4 | match);
+        const uint32_t match = access == Access::Trace ? 13 : access == Access::Any ? 4 : access == Access::Write ? 5 : 6; // 13: a write, with its value
+        const uint32_t action = access == Access::Trace ? 2 : 1; // send the value, or halt
+        m_mem.write32(DWT_FUNCTION0 + offset, log2 << 10 | action << 4 | match);
     } else {
         m_mem.write32(DWT_MASK0 + offset, log2);
-        m_mem.write32(DWT_FUNCTION0 + offset, access == Access::Any ? 7 : access == Access::Write ? 6 : 5);
+        m_mem.write32(DWT_FUNCTION0 + offset, access == Access::Trace ? 13 : access == Access::Any ? 7 : access == Access::Write ? 6 : 5);
     }
-    *slot = {address, size, access, true};
+    m_watchpoints[slot] = w;
+}
+
+unsigned CoreDebug::traceWrites(uint32_t address, uint32_t size)
+{
+    setWatchpoint(address, size, Access::Trace);
+    for (unsigned i = 0;; i++)
+        if (const Watch &w = m_watchpoints.at(i); w.used && w.address == address && w.size == size && w.access == Access::Trace)
+            return i;
 }
 
 void CoreDebug::clearWatchpoint(uint32_t address, uint32_t size, Access access)

@@ -75,6 +75,10 @@ public:
     // The program whose code the core is in, as far as that is known.
     QString runningProgram() const { return m_running; }
     void setSwo(const SwoSettings &settings);
+    // Plots each write to this variable of 1, 2 or 4 bytes, which the chip sends through SWO if that is on.
+    bool setTraced(const QString &path, bool on, QString *error = nullptr);
+    QStringList tracedNames() const;
+    const History &writes(size_t i) const { return m_writes[i]; }
     FaultDialog *faultDialog() const { return m_faultDialog; }
     void setCatchFaults(bool on) { m_catchFaults->setChecked(on); } // halt at faults, while GDB is there
     void setCatchResets(bool on); // halt when something else resets the target
@@ -241,6 +245,18 @@ private:
     QString haltText(const probe::LiveSampler::Status &status);
 
     History m_history, m_streamHistory;
+    // Each write to some variables, through SWO. One history each, as they are written at different times.
+    static constexpr size_t kTraced = probe::SwoConfig::kMostTraced;
+    std::array<History, kTraced> m_writes{History(size_t(1) << 18), History(size_t(1) << 18), History(size_t(1) << 18), History(size_t(1) << 18)};
+    std::vector<const History *> plottedHistories() const;
+    std::vector<probe::Variable> m_traced; // as they are in the program
+    std::vector<int> m_writeSlots;
+    bool m_partTold = false;
+    QString m_writesNote;
+    QStringList m_ownTraced; // the user's choice, while there is a recording
+    void clearTraced();
+    void askTraced(const QString &path, bool on);
+    void addWrites(const std::vector<probe::LiveSampler::SwoData::Write> &writes);
     History m_codeHistory; // the program counter, while the profile is open
     Profile m_profile{[this](uint32_t address) { return placeOf(address); }};
     ProfilePanel *m_profilePanel;

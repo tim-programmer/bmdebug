@@ -105,6 +105,14 @@ struct LiveSampler::Swo {
     double soonest = 1e9, since = 0, last = 0;
     uint64_t bytes = 0, overflows = 0, lost = 0;
     double nextChange = 0;
+    std::vector<unsigned> watchpoints = {}; // for SwoConfig::traced
+
+    void clearWatchpoints(RunControl &core)
+    {
+        const size_t n = std::exchange(watchpoints, {}).size();
+        for (size_t i = 0; i < n; i++)
+            core.clearWatchpoint(config->traced[i].address, config->traced[i].size, RunControl::Access::Trace);
+    }
 
     double at(uint64_t cycles, double now)
     {
@@ -628,10 +636,11 @@ void LiveSampler::setUpSwo(Connection &connection, const TimeLine &time)
         return;
     const bool again = m_swo && m_swo->config == wanted;
     if (!again && m_swo && m_swo->port) {
+        m_swo->clearWatchpoints(core);
         m_swo->setup.undo(mem);
         m_swo->port->stop();
     }
-    std::string error;
+    std::string error, writesError;
     if (!wanted) {
         m_swo.reset();
     } else {
@@ -651,6 +660,17 @@ void LiveSampler::setUpSwo(Connection &connection, const TimeLine &time)
             m_swo->decoder = {};
             log(m_swo->setup.apply(mem, *wanted, baud, time.hz));
             m_swo->port = port;
+            if (!again) {
+                try {
+                    for (const auto &t : wanted->traced)
+                        m_swo->watchpoints.push_back(core.traceWrites(t.address, t.size));
+                } catch (const std::exception &e) { // the rest works without them
+                    writesError = e.what();
+                    mem.clearErrors();
+                    m_swo->clearWatchpoints(core);
+                    logProblem("Writes are not recorded: " + writesError);
+                }
+            }
         } catch (const std::exception &e) {
             error = e.what();
             mem.clearErrors();
@@ -662,6 +682,8 @@ void LiveSampler::setUpSwo(Connection &connection, const TimeLine &time)
     const std::lock_guard lock(m_mutex);
     m_status.swo = !wanted ? Status::Swo::Off : m_swo->port ? Status::Swo::Running : Status::Swo::Failed;
     m_status.swoError = error;
+    if (!again)
+        m_status.swoWritesError = writesError;
     m_status.swoSamples = m_swo ? m_swo->setup.samples() : 0;
     if (!again)
         m_status.swoBytes = m_status.swoOverflows = m_status.swoLost = 0;
@@ -718,6 +740,10 @@ void LiveSampler::readSwo(Memory &mem, TimeLine &time)
             if (!i.id)
                 data.events.push_back({.kind = Event::Threads, .cycles = uint32_t(i.cycles), .time = t});
             break;
+        case Kind::Write:
+            if (const auto w = std::find(swo.watchpoints.begin(), swo.watchpoints.end(), i.id); w != swo.watchpoints.end())
+                data.writes.push_back({swo.config->traced[size_t(w - swo.watchpoints.begin())].address, i.value, i.size, t});
+            break;
         case Kind::Overflow: swo.overflows++; break;
         case Kind::Lost: swo.lost++; break;
         }
@@ -729,12 +755,13 @@ void LiveSampler::readSwo(Memory &mem, TimeLine &time)
     m_status.swoOverflows = swo.overflows;
     m_status.swoLost = swo.lost;
     constexpr size_t kMost = 1'000'000; // pollSwo() is not called
-    if (m_swoData.counters.size() + m_swoData.texts.size() + m_swoData.events.size() > kMost)
+    if (m_swoData.counters.size() + m_swoData.texts.size() + m_swoData.events.size() + m_swoData.writes.size() > kMost)
         return;
     const auto add = [](auto &to, auto &from) { to.insert(to.end(), std::make_move_iterator(from.begin()), std::make_move_iterator(from.end())); };
     add(m_swoData.texts, data.texts);
     add(m_swoData.counters, data.counters);
     add(m_swoData.events, data.events);
+    add(m_swoData.writes, data.writes);
 }
 
 // The core was just halted, or goes on.

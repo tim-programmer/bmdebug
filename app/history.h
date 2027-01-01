@@ -20,6 +20,10 @@ public:
     // column are ignored; columns missing from `source` get NaN.
     void append(const std::vector<probe::Variable> &source, std::span<const double> rows);
 
+    // Each value holds until the next one, as all changes are in here. Without, what is between two samples is not known.
+    void setSteps(bool on) { m_steps = on; }
+    bool steps() const { return m_steps; }
+
     // Samples are numbered from the start of the recording; [begin, end) are still held.
     uint64_t begin() const { return m_end > m_time.size() ? m_end - m_time.size() : 0; }
     uint64_t end() const { return m_end; }
@@ -32,6 +36,7 @@ public:
 private:
     size_t m_mask;
     uint64_t m_end = 0;
+    bool m_steps = false;
     std::vector<double> m_time;
     std::vector<probe::Variable> m_variables;
     std::vector<std::vector<double>> m_values;

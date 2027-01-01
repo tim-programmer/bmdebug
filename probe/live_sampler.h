@@ -79,6 +79,7 @@ public:
         uint64_t swoBytes = 0;     // received so far
         uint64_t swoOverflows = 0; // times that the chip had too much to say
         uint64_t swoLost = 0;      // times that bytes were missing or made no sense
+        std::string swoWritesError; // why SwoConfig::traced is not sent, if so
         double swoSamples = 0;     // of the program counter, per second, as set up
 
         uint64_t dropped = 0;         // samples thrown away because poll() was not called
@@ -120,6 +121,13 @@ public:
         std::vector<Text> texts;
         std::vector<double> counters;      // of the program: time and address, over and over
         std::vector<TargetEvent> events;   // interrupts
+        struct Write {
+            uint32_t address; // as in SwoConfig::traced
+            uint32_t value;
+            uint8_t size;      // can be less than that of the variable, if only a part was written
+            double time;
+        };
+        std::vector<Write> writes;
     };
     SwoData pollSwo(); // on the time line of the samples
 

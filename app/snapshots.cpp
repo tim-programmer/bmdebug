@@ -377,6 +377,8 @@ void MainWindow::showRecording(Recording recording)
     m_ownPlotted.clear();
     for (const auto &v : m_selected)
         m_ownPlotted << QString::fromStdString(v.name);
+    m_ownTraced = tracedNames();
+    clearTraced();
     m_recording = std::move(recording);
     m_eventLog = std::exchange(m_recording->events, {});
     m_selected = m_recording->samples.variables;
@@ -422,6 +424,8 @@ void MainWindow::leaveRecording()
     applySelection();
     for (const auto &name : std::exchange(m_ownPlotted, {}))
         setPlotted(name, true);
+    for (const auto &name : std::exchange(m_ownTraced, {}))
+        setTraced(name, true);
 }
 
 bool MainWindow::refuseInSnapshot()

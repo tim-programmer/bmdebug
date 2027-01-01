@@ -34,6 +34,7 @@ struct SwoItem {
         Pc,       // `value`: a sample of the program counter
         Asleep,   // instead of one
         Enter, Exit, Return, // interrupt `id`, by exception number. Return: goes on with this one, 0 for none
+        Write,    // `value`: what was written (`size` bytes) to the variable that watchpoint `id` is set to
         Overflow, // the chip had more to say than the pin can carry
         Lost,     // bytes went missing on the way
     };
@@ -61,11 +62,17 @@ private:
 };
 
 struct SwoConfig {
+    struct Traced {
+        uint32_t address, size; // 1, 2 or 4 aligned bytes
+        bool operator==(const Traced &) const = default;
+    };
+    static constexpr size_t kMostTraced = 4; // as many as there are watchpoints, or fewer
     uint32_t baud = 4'000'000;
     bool text = true, profile = false, interrupts = false;
     // To route the trace clock and the pin. Empty: as is known for this chip, if it is.
     std::vector<std::pair<uint32_t, uint32_t>> writes = {};
     uint32_t traceHz = 0; // 0: as is known for this chip, or else the core's clock
+    std::vector<Traced> traced = {}; // every write to these
     bool operator==(const SwoConfig &) const = default;
 };
 // "0x40000268 = 0x0", one to a line, with # for comments. Throws std::runtime_error that names a line that is wrong.

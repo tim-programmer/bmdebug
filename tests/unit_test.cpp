@@ -2114,6 +2114,14 @@ private slots:
             check(all, 0);
             QCOMPARE(decoder.skipped(), 0u);
         }
+        // Writes to variables, as the MCXN947 sent them: 4 bytes to the one of watchpoint 0, and where that came from. Then one byte of watchpoint 3.
+        probe::SwoDecoder traced;
+        std::vector<probe::SwoItem> writes;
+        traced.feed(probe::Bytes{0x8f, 0x69, 0xd9, 0x06, 0x00, 0xc0, 0xbf, 0x25, 0x47, 0x24, 0x02, 0x02, 0x20, 0x8f, 0x6a, 0xd9, 0x06, 0x00, 0xbd, 0x07, 0xc0, 0xbf, 0x25}, writes);
+        QCOMPARE(writes.size(), 3u);
+        QVERIFY(writes[0].kind == Kind::Write && writes[0].id == 0 && writes[0].size == 4 && writes[0].value == 0x6d969 && writes[0].cycles == 4800);
+        QVERIFY(writes[1].kind == Kind::Write && writes[1].value == 0x6d96a && writes[2].id == 3 && writes[2].size == 1 && writes[2].value == 7 && writes[2].cycles == 9600);
+        QCOMPARE(traced.skipped(), 0u);
         // After a loss it goes on at the next synchronisation, and says so.
         probe::SwoDecoder decoder;
         std::vector<probe::SwoItem> all;

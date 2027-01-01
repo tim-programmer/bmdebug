@@ -7,10 +7,13 @@
 #include "probe/variables.h"
 
 #include <algorithm>
+#include <array>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <numbers>
 #include <string>
 #include <thread>
 
@@ -64,6 +67,7 @@ int main(int argc, char **argv)
             all.texts.insert(all.texts.end(), d.texts.begin(), d.texts.end());
             all.counters.insert(all.counters.end(), d.counters.begin(), d.counters.end());
             all.events.insert(all.events.end(), d.events.begin(), d.events.end());
+            all.writes.insert(all.writes.end(), d.writes.begin(), d.writes.end());
         }
         for (const auto &e : takeLog())
             std::printf("      %s\n", e.text.c_str());
@@ -186,7 +190,74 @@ int main(int argc, char **argv)
     std::printf("      the last one is %.1f ms before the last sample\n", 1000 * late);
     CHECK(std::abs(late) < 0.05);
 
+    std::puts("-- each write to some variables");
+    const auto ticks = program.find("g_motor.ticks"), phase = program.find("g_points[1].y"), sine = program.find("g_sine");
+    const std::vector<SwoConfig::Traced> traced{{counter->address, 4}, {ticks->address, 4}, {sine->address, 4}, {phase->address, 2}};
+    const auto writes = [&](size_t n, bool others) {
+        sampler.setSwo(SwoConfig{.text = others, .interrupts = others, .traced = {traced.begin(), traced.begin() + long(n)}});
+        run(0.5);
+        run(2);
+        s = status();
+        size_t count = 0, gaps = 0;
+        double wrong = 0, behind = 0;
+        const LiveSampler::SwoData::Write *last = nullptr;
+        std::array<size_t, 4> each{};
+        std::vector<LiveSampler::SwoData::Write> first;
+        for (const auto &w : all.writes) {
+            each[size_t(std::find_if(traced.begin(), traced.end(), [&](const auto &v) { return v.address == w.address; }) - traced.begin())]++;
+            if (w.address != counter->address)
+                continue;
+            first.push_back(w);
+            count++;
+            if (last) {
+                gaps += w.value != last->value + 1;
+                wrong = std::max(wrong, std::abs(w.time - last->time - period));
+            }
+            last = &w;
+        }
+        // The sine is that of the counter just before it.
+        size_t right = 0;
+        for (size_t i = 0, n0 = 0; i < all.writes.size(); i++)
+            if (all.writes[i].address == counter->address)
+                n0 = all.writes[i].value;
+            else if (all.writes[i].address == sine->address && n0)
+                right += std::abs(std::bit_cast<float>(all.writes[i].value) - std::sin(2 * std::numbers::pi * double(n0 % 1000) / 1000)) < 1e-4;
+        for (size_t i = 2, k = 0; i + 1 < rows.size(); i += 2) { // the same by polling
+            while (k < first.size() && first[k].value < rows[i + 1])
+                k++;
+            if (k < first.size() && first[k].value == rows[i + 1] && rows[i - 1] < rows[i + 1])
+                behind = std::max(behind, std::abs(first[k].time - rows[i]));
+        }
+        std::printf("      %zu writes, %zu gaps, the time between two off by at most %.2f us, %.3f ms from when it was polled\n", count, gaps, 1e6 * wrong, 1e3 * behind);
+        CHECK(s.swoWritesError.empty() && s.swoLost == 0 && s.swoOverflows == 0);
+        CHECK(std::abs(double(count) * period / 2 - 1) < 0.05 && gaps == 0 && wrong < (n == 1 ? 1e-6 : 60e-6) && behind < 2e-3);
+        std::printf("      %zu, %zu, %zu and %zu writes, %zu right sines\n", each[0], each[1], each[2], each[3], right);
+        for (size_t i = 0; i < n; i++)
+            CHECK(each[i] + 2 > count && each[i] < count + 2);
+        CHECK(n < 3 || right + 5 > count);
+    };
+    writes(1, true);
+    writes(4, false);
+    // They take the watchpoints, and do not count as a reason to halt. A reset keeps them.
+    sampler.call([&](Memory &, RunControl &c) {
+        bool full = false;
+        try {
+            c.setWatchpoint(counter->address, 4, RunControl::Access::Write);
+        } catch (const std::exception &) {
+            full = true;
+        }
+        CHECK(full && c.state() != RunControl::State::Halted);
+    });
+    sampler.setSwo(SwoConfig{.text = false});
+    run(0.3);
+    sampler.call([&](Memory &, RunControl &c) { c.setWatchpoint(0x20030000, 4, RunControl::Access::Write); }); // nothing is there
+    sampler.setSwo(SwoConfig{.text = false, .traced = traced});
+    run(0.5);
+    CHECK(sampler.status().swoWritesError.find("in use") != std::string::npos && sampler.status().swo == S::Swo::Running);
+    sampler.call([&](Memory &, RunControl &c) { c.clearWatchpoint(0x20030000, 4, RunControl::Access::Write); });
+
     std::puts("-- without anything to sample, and off");
+    sampler.setSwo(SwoConfig{.profile = true});
     sampler.setVariables({});
     run(1);
     CHECK(all.counters.size() > 1000);
