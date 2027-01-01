@@ -12,7 +12,7 @@ class TrafficPanel : public QWidget {
     Q_OBJECT
 public:
     // The first three are read with each sample, and so slow down each other the most.
-    enum Use { Plot, Timeline, Profile, Stream, Events, Values, Tasks, Registers, Memory, Terminal, Script, Other, Uses };
+    enum Use { Plot, Timeline, Profile, Stream, Events, Values, Tasks, Registers, Memory, Terminal, Swo, Script, Other, Uses };
 
     explicit TrafficPanel(QWidget *parent = nullptr);
 

@@ -31,6 +31,8 @@ TrafficPanel::TrafficPanel(QWidget *parent) : QWidget(parent)
         {tr("Peripheral registers"), tr("Those in view, while Peripherals is open")},
         {tr("Memory"), tr("What the Memory windows show, as often as each is set to")},
         {tr("Terminal"), tr("Text through RTT, while Terminal is open. Nothing is sent either while this is off")},
+        {tr("SWO"), tr("What the chip sends by itself, once SWO is on in the Target menu. Looking for it makes short breaks between the samples,\n"
+                       "also when there is little to fetch. The profile and the events then go without it, and no writes are recorded")},
         {tr("Script"), tr("What a script samples at the moment")},
         {tr("Status and times"), tr("The time of each sample, and whether the core was reset or is in a fault. Always on")}};
     for (int i = 0; i < Uses; i++) {

@@ -49,7 +49,7 @@ All asked for on 2026-12-29, in this order:
      runs: not every RISC-V chip allows that, and live plots depend on it.
   2. Halting, stepping, breakpoints, registers, explained faults and call stacks, with a GDB for RISC-V.
   3. Other 32-bit chips. Most need JTAG, which the app does not have yet, and a way to program their flash.
-- **Recorded writes (SWO) in scripts**, and a **row for SWO** in the Bandwidth window.
+- **Recorded writes (SWO) in scripts**.
 - **More of SWO**: through SEGGER's GDB server, and a J-Link that is wired for it to try it with.
 
 ## Not planned

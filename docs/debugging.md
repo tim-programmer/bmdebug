@@ -362,6 +362,8 @@ something to stop reading it, and the rest gets more. Its panel can stay open, a
   costs 4 bytes per variable and sample, or nothing if another one reads the same word. With two variables plotted and
   Profile open, switching Profile off took sampling from 10,600 to 15,200 samples a second.
 - The others are read a few times a second, or as the firmware produces the data, and only while their panel is open.
+- **SWO** fetches what the chip sends, once it is on in the Target menu. It makes short breaks between the samples, also when there is little
+  to fetch: with it, 29,600 samples a second became 28,200. Switched off here, it stays as it was set up, for when you tick it again.
 - **Status and times** is mostly the clock that each sample reads, for its exact time.
 - The numbers are the data itself. Addresses, which the probe has to send as well, are not counted, and neither is what the
   source debugger or a GDB asks for.

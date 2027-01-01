@@ -1,6 +1,7 @@
 // The window with SWO, on a board whose probe can receive it: swo_window_test POC_ELF SCREENSHOT_DIR
 #include "app/event_panel.h"
 #include "app/main_window.h"
+#include "app/traffic_panel.h"
 #include "app/plot_widget.h"
 #include "app/profile_panel.h"
 #include "app/terminal_panel.h"
@@ -12,6 +13,7 @@
 #include <QPlainTextEdit>
 #include <QSettings>
 #include <QTemporaryDir>
+#include <QStatusBar>
 #include <QTest>
 #include <QTreeWidget>
 #include <cmath>
@@ -177,6 +179,27 @@ int main(int argc, char **argv)
     CHECK(w.tracedNames() == QStringList("g_counter"));
     WAIT(w.writes(0).end() > 5000);
     CHECK(w.setTraced("g_counter", false) && w.tracedNames().isEmpty());
+
+    std::puts("-- switched off in the Bandwidth window, for now");
+    auto &traffic = *w.traffic();
+    w.findChild<QDockWidget *>("bandwidth")->show();
+    WAIT(traffic.rate(TrafficPanel::Swo) > 1000);
+    CHECK(w.setTraced("g_counter", true));
+    traffic.setOn(TrafficPanel::Swo, false);
+    WAIT(w.status().swo == Swo::Off);
+    WAIT(traffic.row(TrafficPanel::Swo)->text(1).startsWith("off, was "));
+    CHECK(QSettings().value("swo").toBool() && w.statusBar()->currentMessage().contains("Bandwidth"));
+    const auto dropped = w.status().dropped;
+    emit profile->startOver();
+    QTest::qWait(1200);
+    CHECK(1 - profile->share("start") > 0 && w.status().dropped == dropped); // by reading
+    traffic.setOn(TrafficPanel::Swo, true);
+    WAIT(w.status().swo == Swo::Running && w.status().swoBytes > 1000);
+    WAIT(w.writes(0).end() > 1000);
+    CHECK(!w.statusBar()->currentMessage().contains("No writes"));
+    CHECK(w.setTraced("g_counter", false));
+    WAIT(traffic.rate(TrafficPanel::Swo) > 1000);
+    traffic.grab().save(shots + "/bandwidth-swo.png");
 
     std::puts("-- off: the profile goes on by reading");
     settings.on = false;

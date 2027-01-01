@@ -1322,6 +1322,7 @@ void MainWindow::updateTraffic(const probe::LiveSampler::Status &status)
     };
     m_read[T::Events] += more(status.eventBytes, m_eventBytes);
     m_read[T::Stream] += more(status.streamBytes, m_streamBytes);
+    m_read[T::Swo] += more(status.swoBytes, m_swoBytes);
     if (!m_trafficTimer.isValid()) {
         m_readBefore = m_read;
         m_trafficTimer.start();
@@ -1348,6 +1349,7 @@ void MainWindow::updateTraffic(const probe::LiveSampler::Status &status)
     wanted[T::Registers] = m_registers->isVisible();
     wanted[T::Memory] = std::any_of(m_memories.begin(), m_memories.end(), [](const auto *m) { return m->isVisible(); });
     wanted[T::Terminal] = !m_terminalDock->isHidden();
+    wanted[T::Swo] = m_swo.on;
     wanted[T::Other] = true;
     m_traffic->show(rates, wanted, samples);
 }
@@ -3246,6 +3248,8 @@ void MainWindow::askTraced(const QString &path, bool on)
             return;
         setSwo(dialog.settings());
     }
+    if (on)
+        m_traffic->setOn(TrafficPanel::Swo, true);
     QString error;
     if (!setTraced(path, on, &error))
         statusBar()->showMessage(tr("Cannot record each write to %1: %2").arg(path, error), 15000);
@@ -3347,13 +3351,15 @@ void MainWindow::setSwo(const SwoSettings &settings)
 {
     m_swo = settings;
     m_swo.save();
+    if (m_swo.on)
+        m_traffic->setOn(TrafficPanel::Swo, true);
     m_swoSilent.invalidate();
 }
 
 QString MainWindow::swoNote(const probe::LiveSampler::Status &status) const
 {
     using S = probe::LiveSampler::Status::Swo;
-    if (!m_swo.on || status.state != State::Running || status.recorded)
+    if (!swoOn() || status.state != State::Running || status.recorded)
         return {};
     if (status.swo == S::Failed)
         return tr("No SWO: %1.").arg(QString::fromStdString(status.swoError));
@@ -3367,7 +3373,7 @@ void MainWindow::updateSwo(const probe::LiveSampler::Status &status)
     std::optional<probe::SwoConfig> wanted;
     const auto &program = runningProgramData();
     const bool sysview = program.rttAddress && program.find("_SYSVIEW_Globals.LastTxTimeStamp");
-    if (m_swo.on) {
+    if (swoOn()) {
         try {
             wanted = m_swo.config();
             wanted->profile = !m_profileDock->isHidden() && reads(TrafficPanel::Profile);
@@ -3381,7 +3387,7 @@ void MainWindow::updateSwo(const probe::LiveSampler::Status &status)
     }
     m_sampler.setSwo(wanted);
     m_swoEvents = wanted && wanted->interrupts;
-    m_terminal->setSwo(m_swo.on);
+    m_terminal->setSwo(swoOn());
 
     // With the interrupts or samples on, there is always something. The synchronisation comes anyway.
     if (status.swo != probe::LiveSampler::Status::Swo::Running || status.core != probe::RunControl::State::Running || std::exchange(m_swoSeen, status.swoBytes) != status.swoBytes)
@@ -3391,10 +3397,12 @@ void MainWindow::updateSwo(const probe::LiveSampler::Status &status)
 
     if (const QString note = m_traced.empty() || m_recording || status.state != State::Running ? QString()
                              : !m_swo.on ? tr("Writes are only recorded with SWO on, in the Target menu.")
+                             : !swoOn() ? tr("No writes are recorded while SWO is off in the Bandwidth window.")
                              : !swoNote(status).isEmpty() ? swoNote(status)
                              : !status.swoWritesError.empty() ? tr("Writes are not recorded: %1.").arg(QString::fromStdString(status.swoWritesError)) : QString();
         note != m_writesNote) {
-        m_writesNote = note;
+        if (statusBar()->currentMessage() == std::exchange(m_writesNote, note))
+            statusBar()->clearMessage(); // it is over
         if (!note.isEmpty())
             statusBar()->showMessage(note, 15000);
     }

@@ -205,7 +205,7 @@ private:
     std::array<uint64_t, TrafficPanel::Uses> m_read{}, m_readBefore{}; // bytes, of what is not sampled
     std::array<uint32_t, TrafficPanel::Uses> m_asked{};                // the same in the round under way
     std::array<uint32_t, TrafficPanel::Uses> m_perSample{};            // bytes
-    uint64_t m_eventBytes = 0, m_streamBytes = 0;                      // as last seen
+    uint64_t m_eventBytes = 0, m_streamBytes = 0, m_swoBytes = 0;                 // as last seen
     QElapsedTimer m_trafficTimer;
     bool reads(TrafficPanel::Use use) const; // whether it is switched on
     void updateTraffic(const probe::LiveSampler::Status &status);
@@ -239,7 +239,8 @@ private:
     void askSwo();
     void updateSwo(const probe::LiveSampler::Status &status);
     QString swoNote(const probe::LiveSampler::Status &status) const; // empty: all is well
-    bool swoProfile() const { return m_swo.on && m_sampler.status().swo == probe::LiveSampler::Status::Swo::Running && m_sampler.status().swoSamples > 0; }
+    bool swoOn() const { return m_swo.on && reads(TrafficPanel::Swo); }
+    bool swoProfile() const { return swoOn() && m_sampler.status().swo == probe::LiveSampler::Status::Swo::Running && m_sampler.status().swoSamples > 0; }
     void updateFault(const probe::LiveSampler::Status &status);
     void showFault(const probe::FaultReport &report, bool withGdb, bool lockedUp);
     QString haltText(const probe::LiveSampler::Status &status);
