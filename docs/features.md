@@ -46,8 +46,18 @@ All asked for on 2026-12-29, in this order:
 ## Later, in no order yet
 
 - **RISC-V**, in this order:
-  1. The RISC-V cores of the RP2350, which should be within reach of the same two pins. First measure how fast memory can be read while a core
-     runs: not every RISC-V chip allows that, and live plots depend on it.
+  1. Live plots of the RISC-V cores of the RP2350. Measured on 2027-01-02 with a prototype: the chip reads its memory for the debugger while
+     the cores run, without slowing the program by a measurable amount (under 0.03%) and without a wrong value. With a Pico as the probe
+     and SWD at 16 MHz, in samples/s:
+
+     | Variables | RISC-V | Arm, same chip |
+     |---|---|---|
+     | 1 | 102,000 | 42,600 |
+     | 3 next to each other | 19,100 | 24,800 |
+     | 3 apart | 8,300 | 14,100 |
+     | 6 apart | 4,200 | 6,500 |
+
+     One variable is that quick because its address is only sent once. Arm would gain from that, too.
   2. Halting, stepping, breakpoints, registers, explained faults and call stacks, with a GDB for RISC-V.
   3. Other 32-bit chips. Most need JTAG, which the app does not have yet, and a way to program their flash.
 - **More of SWO**: through SEGGER's GDB server, and a J-Link that is wired for it to try it with.
