@@ -202,7 +202,7 @@ What is different:
   those and connects again, and the plot goes on. It is slower than through the Arm cores, as the boot ROM emulates Arm code for it and the flash is read back more slowly.
 - **The chip can change its cores by itself**, such as when a reset starts a program for the other ones. The app then connects again too. GDB has to start anew for that.
 - Faults go to the program's own handler. Once halted, *mcause*, *mepc* and *mtval* among the registers tell about the last one.
-- Snapshots and the call stacks of waiting tasks do not work yet.
+- Snapshots do not work yet, and the call stacks of waiting tasks only with [ESP-IDF](#esp32-c6).
 
 Checked with `poc/riscv` in RAM, by `riscv_test` and `riscv_window_test`, and with a program of the Pico SDK on both cores in flash (`poc/rp2040/flash`), by
 `change_test` and `rp2040_flash_test.py`. Not checked: an RTOS, and a J-Link.
@@ -222,7 +222,7 @@ other, and 7,900 of 4 words apart. The clock can be chosen as for SWD; more than
 - **GDB's `load`** through Serve GDB does not program this chip, as GDB would write what the ELF describes.
 - **Programs of ESP-IDF** notice the debugger, and ask it for things by halting ("semihosting"). The app answers, and lets them go on. If one crashes, it halts where
   that was, and its own reason, if it gives one, is in the log. Watchpoints that a program wants for itself, such as to guard stacks, it does not get.
-- **Stop at main** stops at `app_main`. The tasks of ESP-IDF's FreeRTOS are shown, but not the call stacks of waiting ones.
+- **Stop at main** stops at `app_main`. The tasks of ESP-IDF's FreeRTOS are shown, and where waiting ones are, as on Arm cores.
 - While the core is halted, the app has the chip's **watchdogs** wait, so that it does not start over. They go on with the program.
 - **Times of samples** are right to about 1 ms, and about 1 sample in 200 of several variables has up to 0.2 ms between the first and the last: the USB of the
   chip pauses at times.
@@ -231,7 +231,7 @@ other, and 7,900 of 4 words apart. The clock can be chosen as for SWD; more than
 - The low-power core cannot be debugged yet, and a program that sleeps takes the USB along.
 
 Checked with `poc/riscv` in RAM (`make -C poc/riscv CHIP=esp32c6`), by `riscv_test` and `riscv_window_test` with `esp`, and with `poc/espidf` in flash, built with
-ESP-IDF 6.1, by `esp_flash_test` and `esp_window_test`. Not checked: programs with Wi-Fi or Bluetooth, updates over the air, and the other chips with the same USB, such as the ESP32-C3, H2 and P4. The Xtensa ones, such as the ESP32-S3, have it too, but cannot work.
+ESP-IDF 6.1, by `esp_flash_test` and `esp_window_test`. The latter also works with that program in RAM, built with `ram.defaults`. Not checked: programs with Wi-Fi or Bluetooth, updates over the air, and the other chips with the same USB, such as the ESP32-C3, H2 and P4. The Xtensa ones, such as the ESP32-S3, have it too, but cannot work.
 
 ## Several programs in one target
 

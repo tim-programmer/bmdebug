@@ -1,0 +1,3 @@
+# To run from RAM: add -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;ram.defaults"
+CONFIG_APP_BUILD_TYPE_RAM=y
+CONFIG_APP_BUILD_TYPE_PURE_RAM_APP=y

@@ -24,6 +24,7 @@ public:
     bool recover() override;
     bool unlock() override;
     void prepareFlash() override;
+    void prepareRam() override;
     uint32_t readRegister(uint8_t number) override;
     std::vector<uint32_t> readRegisters(std::span<const uint8_t> numbers) override;
     void writeRegister(uint8_t number, uint32_t value) override;

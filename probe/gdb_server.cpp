@@ -491,6 +491,8 @@ std::string Session::monitor(const std::string &command)
         core([&](Memory &m, RunControl &c) {
             needHalt(c);
             m_saved = readSavedRegisters(m, *saved);
+            if (m_saved && c.riscv())
+                (*m_saved)[3] = c.readRegister(3);
         });
         if (!m_saved)
             throw std::runtime_error("no saved registers there");

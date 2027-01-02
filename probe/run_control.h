@@ -50,6 +50,8 @@ public:
     virtual bool unlock() { return false; }
     // For our own flash routines: has a chip that was halted at a reset get ready for them, and leaves it halted. Throws if its flash must not be written.
     virtual void prepareFlash() { }
+    // The same for a program in RAM: some need the boot ROM to have started.
+    virtual void prepareRam() { }
 
     // Numbered as in the core's DCRSR: 0-15, 16 xPSR, 17 MSP, 18 PSP, 20 CONTROL to
     // PRIMASK, 33 FPSCR, 64-95 S0-S31. The core must be halted.

@@ -700,6 +700,8 @@ ProgramResult programTarget(Memory &memory, RunControl &core, std::span<const Fl
     core.setEntry(first ? first : image.entry);
     if ((result.written > 0 || mapped) && !checked) // leave nothing behind of the routines
         resetIfPossible();
+    if (ram.size() == image.segments.size() && fresh)
+        core.prepareRam();
     for (const Segment *s : ram)
         memory.writeBytes(s->address, s->data);
 
@@ -714,6 +716,8 @@ ProgramResult programTarget(Memory &memory, RunControl &core, std::span<const Fl
     if (ram.size() < image.segments.size() && fresh) {
         // It starts by itself.
     } else if (core.riscv()) {
+        const uint8_t status = uint8_t(RunControl::Csr::Mstatus); // no interrupts, as after a reset
+        core.writeRegister(status, core.readRegister(status) & ~8u);
         core.writeRegister(RunControl::kRiscvPc, image.entry);
     } else { // nothing would start it after a reset, or there was none
         clearInterrupts(memory);

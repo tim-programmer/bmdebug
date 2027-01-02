@@ -1,5 +1,6 @@
-// A program of ESP-IDF in the window: programmed into the flash of an ESP32-C6, which overwrites what is there, with its source and its tasks.
-// Needs a GDB for RISC-V. Usage: esp_window_test ELF SCREENSHOT_DIR, with the ELF of poc/espidf in its build folder
+// A program of ESP-IDF in the window, on an ESP32-C6, with its source and its tasks. Needs a GDB for RISC-V.
+// Usage: esp_window_test ELF SCREENSHOT_DIR, with the ELF of poc/espidf in its build folder. That is programmed into the flash, which overwrites what
+// is there, unless it was built with poc/espidf/ram.defaults: then it goes into the RAM, and the program in flash is started again at the end.
 #include "app/debugger.h"
 #include "app/main_window.h"
 #include "app/task_panel.h"
@@ -83,12 +84,46 @@ int main(int argc, char **argv)
             std::printf("      %s %s:%d\n", qPrintable(f.function), qPrintable(f.file), f.line);
         QTest::qWait(500);
         w.grab().save(QString(argv[2]) + "/esp-tasks.png");
+        // Where the tasks wait.
+        for (const QString task : {"fast", "slow", "esp_timer"}) {
+            const QAbstractItemModel *const m = view->model();
+            for (int r = 0; r < m->rowCount(); r++)
+                if (m->index(r, 0).data().toString() == task)
+                    emit w.tasks()->table()->activated(m->index(r, 0));
+            WAIT(gdb.shownTask() == task);
+            QTest::qWait(500); // the frames follow
+            std::printf("      %s, at frame %d:\n", qPrintable(task), gdb.currentFrame());
+            QStringList functions;
+            for (const auto &f : gdb.frames()) {
+                std::printf("        %s:%d\n", qPrintable(f.function), f.line);
+                functions << f.function;
+            }
+            CHECK(functions.contains(task == "esp_timer" ? QString("timer_task") : task) && functions.back() == "vPortTaskWrapper");
+            CHECK(task == "esp_timer" || functions.value(gdb.currentFrame()) == task);
+        }
+        w.grab().save(QString(argv[2]) + "/esp-waiting.png");
+        gdb.showCore();
+        WAIT(gdb.shownTask().isEmpty() && !gdb.frames().empty());
+        CHECK(!gdb.frames().empty() && gdb.frames().back().function == "vPortTaskWrapper");
         QTest::keyClick(&w, Qt::Key_F8);
         WAIT(gdb.state() == State::Running);
         w.stop();
         WAIT(sampler.status().state != probe::LiveSampler::State::Running);
         for (const auto &l : probe::takeLog())
             std::printf("      log: %s\n", l.text.c_str());
+    }
+    try {
+        probe::Endpoint e;
+        e.kind = probe::Endpoint::Kind::EspJtag;
+        const auto c = probe::connect(e);
+        c->core().reset(false);
+        QTest::qWait(1000);
+        c->core().halt();
+        CHECK(c->core().pc() >= 0x40800000); // not stuck in the boot ROM
+        c->core().detach();
+    } catch (const std::exception &e) {
+        std::printf("FAIL  starting the program in flash: %s\n", e.what());
+        failures++;
     }
     QSettings().clear();
     std::printf("%d failure(s)\n", failures);

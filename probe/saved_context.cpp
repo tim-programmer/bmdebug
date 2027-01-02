@@ -1,4 +1,5 @@
 #include "probe/saved_context.h"
+#include "probe/run_control.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -76,6 +77,26 @@ std::optional<Registers> fromFrame(Memory &memory, uint32_t frame, bool fpu, uin
     return r;
 }
 
+// The program counter, and X1 to X31.
+std::optional<Registers> ofEspressif(Memory &memory, uint32_t sp)
+{
+    constexpr uint32_t kSize = 128;
+    if (sp & 15)
+        return std::nullopt;
+    const auto saved = readWords(memory, sp, 32);
+    const uint32_t pc = saved[0];
+    if ((pc & 1) || !((pc >= 0x40000000 && pc < 0x40880000) || (pc >= 0x42000000 && pc < 0x43000000)))
+        return std::nullopt;
+    Registers r{{uint8_t(0), 0u}};
+    for (uint8_t i = 1; i < 32; i++)
+        if (i != 3)
+            r[i] = saved[i];
+    if (saved[2] <= sp || saved[2] > sp + 2 * kSize) // it was not put there, which is only for debuggers
+        r[2] = sp + kSize;
+    r[RunControl::kRiscvPc] = pc;
+    return r;
+}
+
 } // namespace
 
 std::optional<Registers> readSavedRegisters(Memory &memory, uint32_t sp)
@@ -100,6 +121,8 @@ std::optional<Registers> readSavedRegisters(Memory &memory, const SavedContext &
     const uint32_t sp = memory.read32(saved.pointer);
     if (saved.order == SavedContext::Order::Stack)
         return readSavedRegisters(memory, sp);
+    if (saved.order == SavedContext::Order::Espressif)
+        return ofEspressif(memory, sp);
     if (sp & 3)
         return std::nullopt;
     const bool fpu = saved.returnByte && !(memory.readBytes(saved.returnByte, 1).at(0) & 0x10);
@@ -113,6 +136,8 @@ std::string toText(const SavedContext &saved)
     char text[80];
     if (saved.order == SavedContext::Order::Stack)
         std::snprintf(text, sizeof text, "%x", saved.pointer);
+    else if (saved.order == SavedContext::Order::Espressif)
+        std::snprintf(text, sizeof text, "%x espressif", saved.pointer);
     else if (saved.order == SavedContext::Order::Rtx)
         std::snprintf(text, sizeof text, "%x rtx %x", saved.pointer, saved.returnByte);
     else
@@ -136,7 +161,9 @@ std::optional<SavedContext> savedContextFrom(const std::string &text)
     };
     if (!next(c.pointer))
         return std::nullopt;
-    if (in >> order) {
+    if (in >> order && order == "espressif") {
+        c.order = SavedContext::Order::Espressif;
+    } else if (!order.empty()) {
         c.order = order == "rtx" ? SavedContext::Order::Rtx : SavedContext::Order::Zephyr;
         if ((order != "rtx" && order != "zephyr") || !next(c.returnByte) || (order == "zephyr" && !(next(c.low) && next(c.high))))
             return std::nullopt;

@@ -2608,6 +2608,24 @@ private slots:
                     QCOMPARE((*saved)[uint8_t(64 + i)], 0x200u + i);
                 QCOMPARE((*saved).contains(33), fpu);
             }
+        { // a RISC-V core's, by ESP-IDF
+            Ram ram;
+            const SavedContext c{SavedContext::Order::Espressif, 0x20000000};
+            const auto back = probe::savedContextFrom(probe::toText(c));
+            QVERIFY(back && back->order == c.order && back->pointer == c.pointer);
+            ram.words[0] = 0x20000010;
+            ram.words[4] = 0x42001234;
+            for (uint32_t i = 1; i < 32; i++)
+                ram.words[4 + i] = 0x100 + i;
+            ram.words[4 + 2] = 0x20000090;
+            auto saved = readSavedRegisters(ram, *back);
+            QVERIFY(saved && (*saved)[probe::RunControl::kRiscvPc] == 0x42001234 && (*saved)[1] == 0x101 && (*saved)[31] == 0x11F && (*saved)[2] == 0x20000090 && !saved->contains(3));
+            ram.words[4 + 2] = 0; // not there
+            saved = readSavedRegisters(ram, *back);
+            QVERIFY(saved && (*saved)[2] == 0x20000090);
+            ram.words[4] = 0x60000000; // no code
+            QVERIFY(!readSavedRegisters(ram, *back));
+        }
         const auto plain = probe::savedContextFrom("0x20000040");
         QVERIFY(plain && plain->pointer == 0x20000040 && plain->order == SavedContext::Order::Stack);
         for (const char *bad : {"", "x", "20000000 rtx", "20000000 other 1", "20000000 zephyr 1 2", "20000000 rtx 1 2"})

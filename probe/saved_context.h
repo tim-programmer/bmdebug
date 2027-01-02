@@ -15,6 +15,7 @@ struct SavedContext {
         Stack,  // all are on the task's stack, in one of the orders that FreeRTOS and ThreadX have
         Rtx,    // on the stack, but the exception's return value is in the control block
         Zephyr, // R4-R11 and the stack pointer are in the control block, and S16-S31 too
+        Espressif, // a RISC-V core's, on the stack as ESP-IDF has them
     } order = Order::Stack;
     uint32_t pointer = 0; // address of the task's saved stack pointer; 0 if there is nothing to find
     uint32_t returnByte = 0; // address of the exception's return value, its low byte (Rtx, and Zephyr if it uses the FPU)
@@ -23,7 +24,7 @@ struct SavedContext {
 
 // `sp` is where the kernel left the task's stack pointer. Knows FreeRTOS's ports for GCC and
 // clang without MPU wrappers, for all of ARMv6-M to ARMv8-M, and ThreadX's. Numbered as for RunControl.
-// Nothing if it does not look like saved registers.
+// Nothing if it does not look like saved registers. Of a RISC-V core without GP, which never changes.
 std::optional<std::map<uint8_t, uint32_t>> readSavedRegisters(Memory &memory, uint32_t sp);
 std::optional<std::map<uint8_t, uint32_t>> readSavedRegisters(Memory &memory, const SavedContext &saved);
 

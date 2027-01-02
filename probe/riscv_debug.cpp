@@ -106,17 +106,25 @@ bool RiscvDebug::unlock()
     return true;
 }
 
-// The ROM's functions for the flash of an ESP32-C6 need its variables, and the program in flash must not run. So have it start as if to wait for a download.
 void RiscvDebug::prepareFlash()
 {
     if (!m_mem.isC6())
         return;
-    constexpr uint32_t kFuses1 = 0x600B0834, kFuses2 = 0x600B0838, kStartup = 0x600B1034, kDownload = 1u << 30; // as in ESP-IDF's headers
+    constexpr uint32_t kFuses1 = 0x600B0834, kFuses2 = 0x600B0838; // as in ESP-IDF's headers
     const uint32_t crypt = m_mem.read32(kFuses1) >> 18 & 7;
     if (crypt == 1 || crypt == 2 || crypt == 4 || crypt == 7)
         throw std::runtime_error("this chip encrypts its flash, so a program has to be written with ESP-IDF's tools. Nothing was changed");
     if (m_mem.read32(kFuses2) >> 20 & 1)
         throw std::runtime_error("this chip only starts signed programs (secure boot), so they have to be written with ESP-IDF's tools. Nothing was changed");
+    prepareRam();
+}
+
+// Functions in the ROM of an ESP32-C6 need its variables, and the program in flash must not run. So have it start as if to wait for a download.
+void RiscvDebug::prepareRam()
+{
+    if (!m_mem.isC6())
+        return;
+    constexpr uint32_t kStartup = 0x600B1034, kDownload = 1u << 30;
     const uint32_t old = m_mem.read32(kStartup);
     m_mem.write32(kStartup, old | kDownload);
     try {
@@ -129,7 +137,7 @@ void RiscvDebug::prepareFlash()
     }
     m_mem.write32(kStartup, old & ~kDownload);
     if (pc() - 0x40000000 >= 0x50000)
-        throw std::runtime_error("the chip's boot ROM did not wait for a download. Nothing was changed");
+        throw std::runtime_error("the chip's boot ROM did not wait for a download");
 }
 
 RiscvDebug::State RiscvDebug::state()
@@ -276,6 +284,7 @@ void RiscvDebug::halt()
 
 void RiscvDebug::go(bool single)
 {
+    m_ebreaks = !m_leaving;
     const uint32_t d = csr(DCSR), wanted = (d & ~(kStepOne | kEbreaks)) | (m_leaving ? 0 : kEbreaks) | (single ? kStepOne : 0);
     if (d != wanted)
         setCsr(DCSR, wanted);
@@ -589,11 +598,27 @@ void RiscvDebug::detach()
     if (state() == State::Halted)
         resume();
     // Or a program with an EBREAK would wait for a debugger that is gone. Some also ask whether there is one.
-    if (m_ebreaks) {
-        m_leaving = true;
-        halted([] { });
-        m_leaving = m_ebreaks = false;
+    if (!m_ebreaks)
+        return;
+    // It may be asking for several things in a row just now.
+    const auto end = Clock::now() + std::chrono::milliseconds(300);
+    for (auto last = Clock::now(); Clock::now() < end && Clock::now() - last < std::chrono::milliseconds(20);)
+        if (status() & kHalted) {
+            if (state() == State::Halted)
+                resume();
+            last = Clock::now();
+        }
+    m_leaving = true;
+    try {
+        if (!(status() & kHalted))
+            stopNow();
+        answer();
+        go(false);
+    } catch (...) {
+        m_leaving = false;
+        throw;
     }
+    m_leaving = false;
 }
 
 } // namespace probe

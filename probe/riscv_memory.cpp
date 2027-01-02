@@ -234,6 +234,11 @@ void RiscvMemory::restartByPin(bool stop)
     openModule();
     for (int i = 0; i < 100 && !(module(DMSTATUS) & 1u << 9); i++)
         pauseFor(std::chrono::milliseconds(1));
+    // This reset leaves clocks as they were. Programs in RAM can turn off that of the flash, and the boot ROM would wait for it forever.
+    constexpr uint32_t kFlashClock = 0x60096018;
+    if (isC6())
+        if (const uint32_t v = read32(kFlashClock); !(v & 1))
+            write32(kFlashClock, v | 1);
     if (!stop)
         setModule(DMCONTROL, control() | kClearResetHalt);
 }
