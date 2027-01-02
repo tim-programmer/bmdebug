@@ -207,7 +207,7 @@ What is different:
   moment: as GDB connects, and 0.3 s after a reset. If the program uses the same address for interrupts, or calls of the system (`ecall`) come by there, as with
   some RTOS, the app gives up on that and says so in the log. Programs of the Pico SDK and ESP-IDF have a table, which keeps interrupts apart. Without GDB,
   faults are not noticed.
-- Snapshots do not work yet, and the call stacks of waiting tasks only with [ESP-IDF](#esp32-c6).
+- The call stacks of waiting tasks only work with [ESP-IDF](#esp32-c6).
 
 Checked with `poc/riscv` in RAM, by `riscv_test` and `riscv_window_test`, and with a program of the Pico SDK on both cores in flash (`poc/rp2040/flash`), by
 `change_test` and `rp2040_flash_test.py`. Not checked: an RTOS, and a J-Link.
@@ -523,10 +523,12 @@ changed then. **Close** ends that.
   profile if their panels were open. The table and messages of the events, and the whole profile, cover all the time since the start or **Start over**.
   Opening it shows what was plotted then; your own choice of variables comes back with **Connect**. Only variables that were
   plotted have a past: tick them before the crash. Terminal text that was already read is not kept.
-- The file is an ELF core file. GDB can open it: `arm-none-eabi-gdb app.elf crash.core`. The app also opens those that
+- The file is an ELF core file. GDB can open it: `arm-none-eabi-gdb app.elf crash.core`, or with a GDB for RISC-V. The app also opens those that
   GDB wrote with `generate-core-file`. They hold less, so variables or tasks may be missing.
 - Tested on the MCXN947 with a fault, 18 FreeRTOS tasks and RTT text: RAM, registers, call stacks and the task table
   were the same as live. The plot and events, about 1.5 MB for two variables, a stream and 13,000 events a second, were the same too. Also with a crashed application that is back in its bootloader. Not tested with external RAM.
+  Also tested on the RP2350's RISC-V cores and the ESP32-C6, with crashes, and there with the tasks of ESP-IDF. They have no registers for faults and interrupts at fixed addresses, so those of interrupt
+  controllers are only in it if you tick them as peripherals.
 
 ## Run control
 

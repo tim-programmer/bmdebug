@@ -3540,13 +3540,38 @@ private slots:
         QVERIFY_THROWS_EXCEPTION(std::runtime_error, c->core().resume());
         QVERIFY_THROWS_EXCEPTION(std::runtime_error, c->core().writeRegister(0, 1));
 
+        { // of a RISC-V core, whose registers have other numbers
+            CoreFile other;
+            other.riscv = true;
+            other.reason = RunControl::Reason::Fault;
+            other.memory = {{0x40800000, Bytes(64, 7)}};
+            for (uint8_t i = 0; i <= uint8_t(RunControl::Csr::Mscratch); i++)
+                other.registers[i] = i ? 0x500u + i : 0;
+            const Bytes whole = writeCoreFile(other);
+            save(whole);
+            QVERIFY(isCoreFile(path.toStdString()));
+            const CoreFile read = readCoreFile(path.toStdString());
+            QVERIFY(read.riscv && read.registers == other.registers && read.memory[0].data == other.memory[0].data);
+            const auto core = openCoreFile(path.toStdString());
+            QVERIFY(core->core().riscv() && !core->core().hasFpu() && core->core().pc() == 0x520);
+            QVERIFY(core->core().reason() == RunControl::Reason::Fault);
+            Bytes foreign = whole; // as if another program had written it
+            const std::string name = "BMDEBUG";
+            const auto at = std::search(foreign.begin(), foreign.end(), name.begin(), name.end());
+            QVERIFY(at != foreign.end());
+            *at = 'X';
+            save(foreign);
+            const CoreFile plain = readCoreFile(path.toStdString());
+            QVERIFY(plain.riscv && plain.reason == RunControl::Reason::Fault && plain.registers.size() == 32 && plain.registers.at(32) == 0x520 && plain.registers.at(31) == 0x51F);
+        }
+
         // Damaged files are refused or read, but nothing worse.
         for (const size_t size : {size_t(0), size_t(3), size_t(51), size_t(60), size_t(400), bytes.size() / 2}) {
             save(Bytes(bytes.begin(), bytes.begin() + ptrdiff_t(size)));
             QVERIFY_THROWS_EXCEPTION(std::runtime_error, readCoreFile(path.toStdString()));
         }
         std::mt19937 random(1);
-        const Bytes small = writeCoreFile({{{0x20000000, Bytes(64)}}, file.registers, file.reason, 0, "", "", {}, {}});
+        const Bytes small = writeCoreFile({false, {{0x20000000, Bytes(64)}}, file.registers, file.reason, 0, "", "", {}, {}});
         for (int i = 0; i < 3000; i++) {
             Bytes broken = small;
             for (int k = 0; k < 3; k++)

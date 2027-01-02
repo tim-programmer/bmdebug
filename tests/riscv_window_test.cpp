@@ -15,7 +15,9 @@
 
 #include <QApplication>
 #include <QFile>
+#include <QFileInfo>
 #include <QLabel>
+#include <QProcess>
 #include <QSettings>
 #include <QStandardPaths>
 #include <QStatusBar>
@@ -165,8 +167,38 @@ int main(int argc, char **argv)
         std::printf("%s\n      status: %s\n", qPrintable(dialog->text()), qPrintable(status()));
         const auto said = dialog->content();
         CHECK(said.what == (esp ? "Illegal instruction" : "Jump to where no code can run") && said.hint.contains("function pointer") && said.where.contains("no code of this program") && said.where.contains("called from main") && said.canShow);
-        CHECK(status().contains(esp ? "illegal instruction" : "jump to where no code can run") && (!esp || gdb.frames()[size_t(gdb.currentFrame())].function == "main")); // GDB needs to read something there to go on from it
+        CHECK(status().contains(esp ? "illegal instruction" : "jump to where no code can run") && gdb.frames()[size_t(gdb.currentFrame())].function == "main");
         dialog->grab().save(shots + (esp ? "/esp-fault.png" : "/riscv-fault.png"));
+        dialog->close();
+
+        const QString core = shots + "/riscv.core";
+        constexpr uint32_t kPart = 0x8000;
+        const auto registers_ = [&] {
+            std::vector<uint32_t> values;
+            w.sampler().call([&](probe::Memory &, probe::RunControl &c) {
+                for (uint8_t i = 0; i <= uint8_t(probe::RunControl::Csr::Mscratch); i++)
+                    values.push_back(c.readRegister(i));
+            });
+            return values;
+        };
+        const auto ram = [&] {
+            probe::Bytes data;
+            w.sampler().call([&](probe::Memory &m, probe::RunControl &) { data = m.readBytes(ask & ~0xFFFFFu, kPart); });
+            return data;
+        };
+        const auto stack = [&] {
+            QStringList all;
+            for (const auto &x : gdb.frames())
+                all << QString("%1 %2:%3").arg(x.address, 0, 16).arg(x.function).arg(x.line);
+            return all;
+        };
+        const auto liveRegisters = registers_();
+        const auto liveRam = ram();
+        const auto liveStack = stack();
+        CHECK(liveRegisters[32] != 0 && !liveStack.isEmpty() && w.saveSnapshot(core));
+        WAIT(!w.savingSnapshot());
+        std::printf("      %lld KB, %s\n", static_cast<long long>(QFileInfo(core).size() / 1024), qPrintable(w.snapshotError()));
+        CHECK(w.snapshotError().isEmpty() && registers_() == liveRegisters);
         dialog->close();
         gdb.resume(); // its handler goes on
         WAIT(gdb.state() == State::Running);
@@ -175,6 +207,28 @@ int main(int argc, char **argv)
         QTest::keyClick(&w, Qt::Key_F5, Qt::ShiftModifier);
         w.stop();
         QTest::qWait(300);
+
+        // The same again from the file, without the board.
+        CHECK(w.openSnapshot(core));
+        WAIT(w.status().state == probe::LiveSampler::State::Running && w.status().recorded && halted() && gdb.faulted() && dialog->isVisible());
+        CHECK(registers_() == liveRegisters);
+        CHECK(ram() == liveRam);
+        std::printf("      live: %s\n      here: %s\n", qPrintable(liveStack.join(", ")), qPrintable(stack().join(", ")));
+        CHECK(stack() == liveStack);
+        for (size_t i = 0; i < liveRegisters.size(); i++)
+            if (const uint32_t now = registers_()[i]; now != liveRegisters[i])
+                std::printf("      register %zu: 0x%08x live, 0x%08x here\n", i, liveRegisters[i], now);
+        std::printf("      %s\n", qPrintable(status()));
+        CHECK(dialog->content().what == said.what && dialog->content().where == said.where && dialog->content().saved == said.saved);
+        CHECK(status().contains(esp ? "fault: illegal instruction" : "fault: jump to where no code can run"));
+        dialog->close();
+        QProcess p; // it is a file for GDB, too
+        p.setProcessChannelMode(QProcess::MergedChannels);
+        p.start(GdbSession::findGdb(true), {"-nx", "-batch", argv[1], "-core", core, "-ex", "p/x $pc", "-ex", "p/x $ra", "-ex", "p g_ask", "-ex", "info symbol $ra"});
+        p.waitForFinished(20000);
+        const QString said_ = QString::fromUtf8(p.readAll());
+        std::printf("%s\n", qPrintable(said_));
+        CHECK(said_.contains(QString("$1 = 0x%1").arg(liveRegisters[32], 0, 16)) && said_.contains(QString("$2 = 0x%1").arg(liveRegisters[1], 0, 16)) && said_.contains("$3 = 4") && said_.contains("main"));
     } catch (const std::exception &e) {
         std::printf("FAIL  %s\n", e.what());
         failures++;

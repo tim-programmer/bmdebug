@@ -111,6 +111,27 @@ int main(int argc, char **argv)
         // Crashes, which halt before the handler of ESP-IDF.
         const uint32_t crash = probe::readVariables(argv[1]).at("g_crash").address;
         FaultDialog *const dialog = w.faultDialog();
+        const QString core = QString(argv[2]) + "/idf.core";
+        QStringList crashTasks, crashStack;
+        const auto tasks = [&] {
+            QStringList all;
+            for (const QString &r : rows(view))
+                all << r.section(" | ", 0, 2);
+            all.sort();
+            return all;
+        };
+        const auto stackOf = [&](const QString &task) {
+            const QAbstractItemModel *const m = view->model();
+            for (int r = 0; r < m->rowCount(); r++)
+                if (m->index(r, 0).data().toString() == task)
+                    emit w.tasks()->table()->activated(m->index(r, 0));
+            WAIT(gdb.shownTask() == task);
+            QTest::qWait(500);
+            QStringList all;
+            for (const auto &f : gdb.frames())
+                all << QString("%1 %2:%3").arg(f.address, 0, 16).arg(f.function).arg(f.line);
+            return all;
+        };
         for (const uint32_t how : {2u, 1u}) { // an illegal instruction, and abort()
             gdb.resume();
             WAIT(gdb.state() == State::Running);
@@ -122,6 +143,15 @@ int main(int argc, char **argv)
             CHECK(said.where.contains("slow (main.c:") && said.where.contains("in the task slow") && said.canShow);
             CHECK(gdb.frames()[size_t(gdb.currentFrame())].function == "slow" && gdb.frames().back().function == "vPortTaskWrapper");
             dialog->close();
+            if (how == 2) {
+                crashTasks = tasks();
+                crashStack = stackOf("fast");
+                gdb.showCore();
+                CHECK(w.saveSnapshot(core));
+                WAIT(!w.savingSnapshot());
+                CHECK(w.snapshotError().isEmpty());
+                WAIT(gdb.shownTask().isEmpty() && !gdb.frames().empty());
+            }
             w.sampler().call([&](probe::Memory &m, probe::RunControl &c) {
                 m.write32(crash, 0);
                 if (how == 2) // go past it
@@ -138,6 +168,19 @@ int main(int argc, char **argv)
         }
         w.stop();
         WAIT(sampler.status().state != probe::LiveSampler::State::Running);
+
+        // The first of them from its file.
+        CHECK(w.openSnapshot(core));
+        WAIT(w.status().recorded && gdb.state() == State::Halted && gdb.faulted() && dialog->isVisible());
+        std::printf("      %s\n", qPrintable(dialog->content().where));
+        CHECK(dialog->content().what == "Illegal instruction" && dialog->content().where.contains("slow (main.c:") && dialog->content().where.contains("in the task slow"));
+        dialog->close();
+        WAIT(tasks() == crashTasks);
+        std::printf("      %s\n", qPrintable(tasks().join(", ")));
+        const QStringList there = stackOf("fast");
+        std::printf("      %s\n", qPrintable(there.join(", ")));
+        CHECK(there.size() > 2 && there == crashStack);
+        w.stop();
         for (const auto &l : probe::takeLog())
             std::printf("      log: %s\n", l.text.c_str());
     }

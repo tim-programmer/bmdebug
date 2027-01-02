@@ -81,6 +81,17 @@ std::string riscvXml(const std::vector<Reg> &regs)
     return xml + "</feature></target>";
 }
 
+bool readable(Memory &m, uint32_t address)
+{
+    try {
+        m.readBytes(address, 2);
+        return true;
+    } catch (const std::runtime_error &) {
+        m.clearErrors();
+        return false;
+    }
+}
+
 std::string targetXml(const std::vector<Reg> &regs)
 {
     if (regs.front().name == std::string("zero"))
@@ -797,7 +808,20 @@ std::string Session::handle(std::string_view p)
         p.remove_prefix(1);
         const uint32_t address = number(p), length = std::min<uint32_t>(number(p), 0x7F0);
         std::vector<uint8_t> data;
-        core([&](Memory &m, RunControl &) { data = m.readBytes(address, length); });
+        core([&](Memory &m, RunControl &c) {
+            try {
+                data = m.readBytes(address, length);
+            } catch (const std::runtime_error &) {
+                // After a jump into nowhere, GDB wants to see code there, or in the first 100 bytes of all, before it goes on to the caller.
+                m.clearErrors();
+                if (!c.riscv() || length > 8 || c.state() != State::Halted || c.reason() != Reason::Fault)
+                    throw;
+                const uint32_t pc = c.pc();
+                if (address - pc >= 8 && (address >= 0x100 || readable(m, pc)))
+                    throw;
+                data.assign(length, 0);
+            }
+        });
         return hex(data);
     }
     case 'M':

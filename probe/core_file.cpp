@@ -17,15 +17,14 @@ namespace {
 constexpr uint32_t CPUID = 0xE000ED00;
 constexpr uint32_t kBlock = 4096, kLeast = 64;            // read at once, and when looking for what can be read
 constexpr uint32_t kGap = 16;                            // blocks without memory until the rest is given up
-constexpr uint32_t kRamStart = 0x20000000, kRamEnd = 0x40000000;
 constexpr uint32_t kMostAround = 2 << 20;                 // in each direction
 constexpr const char *kOurs = "BMDEBUG";
 constexpr uint32_t kOurNote = 1, kElfNote = 2, kRecordingNote = 3; // text, the number of a program followed by its copy, and `recording`
 // Linux's struct elf_prstatus for ARM, which GDB expects for bare metal too.
 constexpr size_t kStatusSize = 148, kStatusSignal = 12, kStatusPid = 24, kStatusRegisters = 72;
 constexpr size_t kFpSize = 260;
-
-bool inRam(uint32_t address) { return address >= kRamStart && address < kRamEnd; }
+constexpr size_t kRiscvStatusSize = 204; // the same for RISC-V: the program counter, and then X1 to X31
+constexpr uint8_t kPc = RunControl::kRiscvPc;
 
 // Reads a target in aligned blocks, each of them once.
 class Reader {
@@ -62,8 +61,8 @@ public:
         const uint32_t start = address & ~(kBlock - 1);
         if (!block(start))
             return;
-        for (uint32_t a = start + kBlock; a < kRamEnd && a - start <= kMostAround && block(a); a += kBlock) { }
-        for (uint32_t a = start; a > kRamStart && start - a < kMostAround && block(a - kBlock); a -= kBlock) { }
+        for (uint32_t a = start + kBlock; m_memory.isRam(a) && a - start <= kMostAround && block(a); a += kBlock) { }
+        for (uint32_t a = start; m_memory.isRam(a - kBlock) && start - a < kMostAround && block(a - kBlock); a -= kBlock) { }
     }
     // Registers, one by one if need be.
     void words(uint32_t address, uint32_t count)
@@ -234,9 +233,10 @@ private:
 
 class FileCore final : public RunControl {
 public:
-    FileCore(std::map<uint8_t, uint32_t> registers, Reason reason, uint32_t address)
-        : m_registers(std::move(registers)), m_reason(reason), m_address(address) { }
+    FileCore(bool riscv, std::map<uint8_t, uint32_t> registers, Reason reason, uint32_t address)
+        : m_riscv(riscv), m_registers(std::move(registers)), m_reason(reason), m_address(address) { }
 
+    bool riscv() const override { return m_riscv; }
     State state() override { return State::Halted; }
     Reason reason(uint32_t *address) override
     {
@@ -264,6 +264,7 @@ public:
     void detach() override { }
 
 private:
+    bool m_riscv;
     std::map<uint8_t, uint32_t> m_registers;
     Reason m_reason;
     uint32_t m_address;
@@ -272,7 +273,7 @@ private:
 class FileConnection final : public Connection {
 public:
     FileConnection(CoreFile file, std::string name)
-        : m_name(std::move(name)), m_memory(std::move(file.memory)), m_core(std::move(file.registers), file.reason, file.reasonAddress) { }
+        : m_name(std::move(name)), m_memory(std::move(file.memory)), m_core(file.riscv, std::move(file.registers), file.reason, file.reasonAddress) { }
     std::string name() const override { return m_name; }
     Memory &memory() override { return m_memory; }
     RunControl &core() override { return m_core; }
@@ -291,15 +292,15 @@ CoreFile capture(Memory &memory, RunControl &core, std::span<const Program::Segm
 {
     if (core.state() != RunControl::State::Halted)
         throw std::runtime_error("the core has to be halted for a snapshot");
-    if (core.riscv())
-        throw std::runtime_error("snapshots of RISC-V cores do not work yet");
     CoreFile file;
+    file.riscv = core.riscv();
     file.reason = core.reason(&file.reasonAddress);
     std::vector<uint8_t> numbers;
-    for (uint8_t i = 0; i <= 18; i++)
+    for (uint8_t i = 0; i <= (file.riscv ? uint8_t(RunControl::Csr::Mscratch) : 18); i++)
         numbers.push_back(i);
-    numbers.push_back(20);
-    if (core.hasFpu()) {
+    if (!file.riscv)
+        numbers.push_back(20);
+    if (!file.riscv && core.hasFpu()) {
         numbers.push_back(33);
         for (uint8_t i = 64; i < 96; i++)
             numbers.push_back(i);
@@ -312,14 +313,15 @@ CoreFile capture(Memory &memory, RunControl &core, std::span<const Program::Segm
     // Those of the core, all without side effects: SysTick, interrupts, SCB, MPU, SAU, FPU.
     for (const auto &[address, count] : {std::pair(0xE000E010u, 4u), {0xE000E100u, 16u}, {0xE000E200u, 16u}, {0xE000E300u, 16u},
                                          {0xE000E400u, 124u}, {0xE000ED00u, 60u}, {0xE000EF34u, 3u}})
-        reader.words(address, count);
+        if (!file.riscv)
+            reader.words(address, count);
     for (const auto &s : segments)
         reader.segment(s.address, s.size);
     for (const auto &s : segments)
-        if (s.writable && inRam(s.address))
+        if (s.writable && memory.isRam(s.address))
             reader.around(s.address);
-    for (const uint8_t pointer : {17, 18})
-        if (const uint32_t sp = file.registers[pointer]; sp > kRamStart && sp <= kRamEnd)
+    for (const uint8_t pointer : file.riscv ? std::vector<uint8_t>{2} : std::vector<uint8_t>{17, 18})
+        if (const uint32_t sp = file.registers[pointer]; memory.isRam(sp - 4))
             reader.around(sp - 4); // they point behind what is in use
     file.memory = reader.take();
     return file;
@@ -409,14 +411,14 @@ Bytes writeCoreFile(const CoreFile &core)
         const auto it = core.registers.find(number);
         return it != core.registers.end() ? it->second : 0;
     };
-    Bytes notes, status(kStatusSize);
+    Bytes notes, status(core.riscv ? kRiscvStatusSize : kStatusSize);
     using Reason = RunControl::Reason;
     put(status, kStatusSignal, uint16_t(core.reason == Reason::Fault ? 11 : core.reason == Reason::Request ? 2 : 5));
     put(status, kStatusPid, uint32_t(1));
-    for (uint8_t i = 0; i < 17; i++)
-        put(status, kStatusRegisters + 4 * i, reg(i));
+    for (uint8_t i = 0; i < (core.riscv ? 32 : 17); i++)
+        put(status, kStatusRegisters + 4 * i, reg(core.riscv && i == 0 ? kPc : i));
     addNote(notes, "CORE", NT_PRSTATUS, status);
-    if (core.registers.contains(64)) {
+    if (!core.riscv && core.registers.contains(64)) {
         Bytes fp(kFpSize);
         for (uint8_t i = 0; i < 32; i++)
             put(fp, 4 * i, reg(uint8_t(64 + i)));
@@ -454,10 +456,10 @@ Bytes writeCoreFile(const CoreFile &core)
     header.e_ident[EI_DATA] = ELFDATA2LSB;
     header.e_ident[EI_VERSION] = EV_CURRENT;
     header.e_type = ET_CORE;
-    header.e_machine = EM_ARM;
+    header.e_machine = core.riscv ? EM_RISCV : EM_ARM;
     header.e_version = EV_CURRENT;
     header.e_phoff = header.e_ehsize = sizeof(Elf32_Ehdr);
-    header.e_flags = EF_ARM_EABI_VER5;
+    header.e_flags = core.riscv ? 1 : EF_ARM_EABI_VER5; // with compressed instructions
     header.e_phentsize = sizeof(Elf32_Phdr);
     header.e_phnum = uint16_t(count);
     put(out, 0, header);
@@ -520,8 +522,8 @@ Elf32_Ehdr readHeader(std::istream &file)
     Elf32_Ehdr header{};
     file.read(reinterpret_cast<char *>(&header), sizeof header);
     if (!file || std::memcmp(header.e_ident, ELFMAG, SELFMAG) != 0 || header.e_ident[EI_CLASS] != ELFCLASS32 ||
-        header.e_ident[EI_DATA] != ELFDATA2LSB || header.e_type != ET_CORE || header.e_machine != EM_ARM)
-        throw std::runtime_error("this is not a snapshot of an ARM target");
+        header.e_ident[EI_DATA] != ELFDATA2LSB || header.e_type != ET_CORE || (header.e_machine != EM_ARM && header.e_machine != EM_RISCV))
+        throw std::runtime_error("this is not a snapshot of an Arm or RISC-V target");
     return header;
 }
 
@@ -554,6 +556,7 @@ CoreFile readCoreFile(const std::string &path)
     const auto get = [&]<typename T>(size_t offset, T &value) { std::memcpy(&value, part(offset, sizeof value).data(), sizeof value); };
 
     CoreFile core;
+    core.riscv = header.e_machine == EM_RISCV;
     std::optional<std::string> ours;
     std::map<uint32_t, Bytes> copies;
     bool status = false;
@@ -579,13 +582,14 @@ CoreFile readCoreFile(const std::string &path)
                     std::memcpy(&v, &content[offset], 4);
                     return v;
                 };
-                if (n.n_type == NT_PRSTATUS && n.n_descsz == kStatusSize && !std::exchange(status, true)) {
-                    for (uint8_t r = 0; r < 17; r++)
-                        core.registers[r] = word(kStatusRegisters + 4 * r);
-                    core.registers[17] = core.registers[18] = core.registers[13]; // which of them it is, nobody noted
+                if (n.n_type == NT_PRSTATUS && n.n_descsz == (core.riscv ? kRiscvStatusSize : kStatusSize) && !std::exchange(status, true)) {
+                    for (uint8_t r = 0; r < (core.riscv ? 32 : 17); r++)
+                        core.registers[core.riscv && r == 0 ? kPc : r] = word(kStatusRegisters + 4 * r);
+                    if (!core.riscv)
+                        core.registers[17] = core.registers[18] = core.registers[13]; // which of them it is, nobody noted
                     if ((word(kStatusSignal) & 0xFFFF) == 11)
                         core.reason = RunControl::Reason::Fault;
-                } else if (n.n_type == NT_ARM_VFP && n.n_descsz == kFpSize) {
+                } else if (!core.riscv && n.n_type == NT_ARM_VFP && n.n_descsz == kFpSize) {
                     for (uint8_t r = 0; r < 32; r++)
                         core.registers[uint8_t(64 + r)] = word(4 * r);
                     core.registers[33] = word(256);
@@ -604,7 +608,7 @@ CoreFile readCoreFile(const std::string &path)
     for (auto &[i, copy] : copies)
         if (i < core.programs.size())
             core.programs[i].copy = std::move(copy);
-    if (!core.registers.contains(15) || core.memory.empty())
+    if (!core.registers.contains(core.riscv ? kPc : 15) || core.memory.empty())
         throw std::runtime_error("there are no registers or no memory in it");
 
     // Others may write them in any order, and sections that touch or overlap.

@@ -15,6 +15,7 @@
 namespace probe {
 
 struct CoreFile {
+    bool riscv = false; // or a Cortex-M
     std::vector<Segment> memory; // in ascending order, and apart from each other
     std::map<uint8_t, uint32_t> registers; // numbered as in RunControl
     RunControl::Reason reason = RunControl::Reason::None;
