@@ -370,6 +370,20 @@ struct LiveSampler::TimeLine {
         checkedNow = now;
         return wrong;
     }
+    std::optional<double> chipStart = {}; // when the timer behind Memory::times() was at 0
+    // The time of a sample by that timer. `anew` if there may have been a pause, in which it need not go on.
+    double byTimer(double seconds, bool anew)
+    {
+        if (!chipStart || (anew && std::abs(host() - seconds - *chipStart) > 0.05))
+            chipStart = std::max(now + 1e-6, host()) - seconds;
+        return now = std::max(now + 1e-9, seconds + *chipStart);
+    }
+    // This computer's clock differs a little, so has it follow.
+    void followTimer()
+    {
+        const double behind = host() - now;
+        start += std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(behind - std::clamp(behind, 0.0, 0.03)));
+    }
     double at(uint32_t count)
     {
         // The counter may have wrapped if nothing was read for long, so then rejoin the
@@ -1175,8 +1189,9 @@ bool LiveSampler::sampleFast(Memory &mem, const VariableList &vars, TimeLine &ti
     const bool swo = m_swo && m_swo->port;
     bool more = false; // only stopped for SWO
     double lastSwo = began;
-    bool standstill = false;
+    bool standstill = false, anew = true;
     const auto take = [&](std::span<const uint32_t> raw) {
+        const auto times = mem.times();
         rows.clear();
         const size_t samples = raw.size() / width;
         const double arrival = time.host();
@@ -1204,6 +1219,7 @@ bool LiveSampler::sampleFast(Memory &mem, const VariableList &vars, TimeLine &ti
             if (std::exchange(time.interrupted, false)) {
                 rows.push_back(time.now + 1e-9);
                 rows.insert(rows.end(), vars->size(), std::numeric_limits<double>::quiet_NaN());
+                time.chipStart.reset();
             }
             if (base && sample[0] == time.cycles && time.seen >= 0) {
                 standstill = true; // halted, most likely: the caller finds out
@@ -1216,15 +1232,20 @@ bool LiveSampler::sampleFast(Memory &mem, const VariableList &vars, TimeLine &ti
             }
             if (base)
                 time.at(sample[0]);
+            else if (!times.empty())
+                time.byTimer(times[s], std::exchange(anew, false));
             else // spread the packet's samples over the time it took
                 time.now = lastArrival + (arrival - lastArrival) * double(s + 1) / double(samples);
             rows.push_back(time.now);
             for (size_t v = 0; v < vars->size(); v++)
                 rows.push_back(words.value(v, sample + base));
         }
+        if (!times.empty())
+            time.followTimer();
         lastArrival = arrival;
 
         const std::lock_guard lock(m_mutex);
+        m_status.chipTimer = !times.empty();
         queue(m_batches, vars, rows);
         standstill = standstill || time.drifted();
         // Without a cycle counter, go and look for a halt now and then.

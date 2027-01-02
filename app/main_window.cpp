@@ -3157,6 +3157,7 @@ void MainWindow::showStatus(const probe::LiveSampler::Status &status)
                              .arg(QString::fromStdString(status.connection)).arg(m_rate, 0, 'f', 0)
                              .arg(plotRate() > 0 && plotRate() < m_rate ? tr(", %L1 kept").arg(plotRate()) : QString())
                              .arg(status.coreHz > 0 ? tr("target clock %1 MHz").arg(status.coreHz / 1e6, 0, 'f', 2)
+                                                    : status.chipTimer ? tr("timed by the chip")
                                                     : (status.sleeps ? tr("the cycle counter stops while the core sleeps, times are approximate") : tr("no steady cycle counter, times are approximate"))) +
                          streamText(status));
         if (!halted && !m_others.empty() && !m_running.isEmpty())

@@ -73,6 +73,10 @@ public:
                         const std::function<bool(std::span<const uint32_t>)> &onSamples,
                         bool prompt = false, Errands *errands = nullptr) = 0;
 
+    // While repeat() calls `onSamples`: when those samples were taken, in seconds by a timer of the chip that starts anywhere.
+    // Empty if there is no such timer, or the samples have one of their own.
+    virtual std::span<const double> times() const { return {}; }
+
     // Whether repeat() returns soon after the core has halted or was reset.
     virtual bool seesHalts() const { return false; }
 

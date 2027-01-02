@@ -282,10 +282,13 @@ int main(int argc, char **argv)
                 for (const auto &[t, v] : times)
                     off.push_back((t - first) - (v - firstValue) / hz);
                 std::sort(off.begin(), off.end());
+                // A tick is 100 us, so 98 us is as good as it gets. The USB of an ESP32-C6 pauses at times.
+                const bool timer = !std::getenv("BMDEBUG_NO_CYCLE_COUNTER");
+                CHECK(!off.empty() && (!timer || off[off.size() * 99 / 100] - off[off.size() / 100] < (esp ? 400e-6 : 200e-6)));
                 if (!off.empty())
                     std::printf("                 times are %.0f us apart from the program's in half of the cases, and %.0f us in 98%%\n", 1e6 * (off[off.size() * 3 / 4] - off[off.size() / 4]), 1e6 * (off[off.size() * 99 / 100] - off[off.size() / 100]));
                 // The USB of an ESP32-C6 pauses at times, in the middle of a sample. What it reads after that is later.
-                CHECK(rate > c.least && std::abs(hz / 10000 - 1) < 0.005 && wrong <= (esp ? samples / 100 : 0) && others > 5 && bad == 0 && gap < 0.03);
+                CHECK(rate > c.least && std::abs(hz / 10000 - 1) < 0.005 && wrong <= (esp ? samples / 100 : 0) && others > 5 && bad == 0 && gap < (timer ? 0.003 : 0.03));
             }
             s.setVariables({count});
             pause(50);

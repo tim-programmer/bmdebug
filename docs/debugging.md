@@ -195,7 +195,8 @@ extension of VS Code put theirs. To use another one, set `gdbRiscv` in the same 
 
 What is different:
 
-- **Times of samples** come from the computer, as the core's cycle counter cannot be read while it runs. They are right to about 0.1 ms.
+- **Times of samples** come from the chip's TIMER0, as the core's cycle counter cannot be read while it runs. They are right to some 0.02 ms. That timer has to
+  run at 1 MHz, which the Pico SDK sees to. Otherwise, and while a stream is read too, the computer's clock is used, which is right to about 0.1 ms.
 - There are 4 breakpoints, and **no watchpoints**. Setting a breakpoint while the core runs halts it for some milliseconds.
 - There is **no profile, no SWO and no interrupt row**, as the cores have nothing to tell that with.
 - **Programming**: choose the chip *RP2350*, as for its Arm cores. The ELF says which cores it is for. If the chip runs the others, the app resets it to run
@@ -224,7 +225,8 @@ other, and 7,900 of 4 words apart. The clock can be chosen as for SWD; more than
   that was, and its own reason, if it gives one, is in the log. Watchpoints that a program wants for itself, such as to guard stacks, it does not get.
 - **Stop at main** stops at `app_main`. The tasks of ESP-IDF's FreeRTOS are shown, and where waiting ones are, as on Arm cores.
 - While the core is halted, the app has the chip's **watchdogs** wait, so that it does not start over. They go on with the program.
-- **Times of samples** are right to about 1 ms, and about 1 sample in 200 of several variables has up to 0.2 ms between the first and the last: the USB of the
+- **Times of samples** come from the chip's system timer, and are right to about 0.1 ms. While a stream is read too, the computer's clock is used, which is
+  right to about 1 ms. To read the timer, bmdebug has it show its current value, as programs do too. About 1 sample in 200 of several variables has up to 0.2 ms between the first and the last: the USB of the
   chip pauses at times.
 - Where there is no memory, the chip gives 0 instead of an error.
 - A variable smaller than a word is written by writing all of its word. If the program changes the rest of that in the same microseconds, that change is lost.

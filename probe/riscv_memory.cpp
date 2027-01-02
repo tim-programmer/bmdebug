@@ -32,6 +32,10 @@ constexpr Watchdog kC6Watchdogs[] = {
     {0x600B1C1C, 0x600B1C20, 0, 0, 1u << 18}, // the super watchdog can be fed by the chip itself
 };
 
+// Timers that programs usually have running: the system timer, of which ESP-IDF uses this half for the time since the start and which is
+// read by its "update" bit, and TIMER0 of the RP2350.
+constexpr uint32_t kLatch = 1u << 30;
+
 // Registers of the Debug Module.
 constexpr uint32_t DMCONTROL = 0x10, DMSTATUS = 0x11, SBCS = 0x38, SBADDRESS0 = 0x39, SBDATA0 = 0x3C;
 constexpr uint32_t kHalted = 1u << 9, kUnavailable = 1u << 12, kNonexistent = 1u << 14, kWasReset = 1u << 19; // in DMSTATUS
@@ -106,6 +110,7 @@ public:
 
     std::vector<Bytes> packets;
     std::vector<size_t> expected; // words in each response
+    size_t length = 0;            // so far, in transfers
     const Setting &setting() const { return m_setting; }
 
 private:
@@ -126,6 +131,7 @@ private:
         Bytes &p = packets.back();
         p.push_back(reg);
         p[2]++;
+        length++;
         if (value)
             put32(p, *value);
         else
@@ -527,6 +533,61 @@ void RiscvMemory::write32(uint32_t addr, uint32_t value)
     }
 }
 
+const RiscvMemory::Timer &RiscvMemory::chipTimer() const
+{
+    static constexpr Timer c6{0x6000A044, 0x6000A004, 16e6}, rp2350{0x400B0028, 0, 1e6};
+    return isC6() ? c6 : rp2350;
+}
+
+uint32_t RiscvMemory::readTimer()
+{
+    const Timer &t = chipTimer();
+    if (t.latch)
+        write32(t.latch, kLatch);
+    return read32(t.address);
+}
+
+bool RiscvMemory::timerWorks()
+{
+    if (m_timer != TimerState::Unknown)
+        return m_timer == TimerState::Good;
+    using Clock = std::chrono::steady_clock;
+    struct Mark { Clock::time_point at; double took; uint32_t ticks; };
+    const auto mark = [&] { // the quickest of several
+        Mark best{{}, 1e9, 0};
+        for (int i = 0; i < 5; i++) {
+            const auto from = Clock::now();
+            const uint32_t ticks = readTimer();
+            const auto took = Clock::now() - from;
+            if (const double s = std::chrono::duration<double>(took).count(); s < best.took)
+                best = {from + took / 2, s, ticks};
+        }
+        return best;
+    };
+    try {
+        if (std::getenv("BMDEBUG_NO_CYCLE_COUNTER")) { // for testing
+            m_timer = TimerState::Bad;
+            return false;
+        }
+        const uint32_t before = readTimer();
+        const Mark a = mark();
+        if (a.ticks == before) // the program may start it later
+            return false;
+        pauseFor(std::chrono::milliseconds(40));
+        const Mark b = mark();
+        const double rate = double(b.ticks - a.ticks) / std::chrono::duration<double>(b.at - a.at).count(), hz = chipTimer().hz;
+        m_timer = std::abs(rate / hz - 1) < 0.03 ? TimerState::Good : TimerState::Bad;
+        char text[160];
+        std::snprintf(text, sizeof text, m_timer == TimerState::Good ? "The times of samples come from a timer of the chip, at %.0f MHz" :
+                      "A timer of the chip runs at %.3f MHz, which is not as expected. The times of samples come from this computer's clock instead", (m_timer == TimerState::Good ? hz : rate) / 1e6);
+        log(text);
+    } catch (const std::exception &) { // the program may have switched it off altogether
+        clearErrors();
+        m_timer = TimerState::Bad;
+    }
+    return m_timer == TimerState::Good;
+}
+
 void RiscvMemory::repeat(std::span<const uint32_t> addrs, const std::function<bool(std::span<const uint32_t>)> &onSamples, bool prompt, Errands *errands)
 {
     // Reads that follow on from each other are much quicker, but that reads one word too many. So only in RAM, short of its end.
@@ -548,6 +609,7 @@ void RiscvMemory::repeat(std::span<const uint32_t> addrs, const std::function<bo
         ops.push_back({r.address, uint32_t(r.words)});
     batch(ops); // throws at once if there is nothing
 
+    const bool timed = timerWorks();
     const size_t size = m_dap.packetSize();
     const auto settle = [&](Script &s) {
         s.mode(mode);
@@ -578,16 +640,33 @@ void RiscvMemory::repeat(std::span<const uint32_t> addrs, const std::function<bo
             }
         }
     };
-    // One round is as many samples as fit into a packet, or one that takes several.
+    // One round is as many samples as fit into a packet, or one that takes several. It starts with a look at the timer, in the mode
+    // that the samples need: at most, that reads the timer or its neighbour once more.
     Script round(settled, size);
     size_t samples = 0;
+    const size_t together = timed && mode == kAgain && size < 256 && !prompt ? 3 : 1; // packets, as the timer takes a third of a small one
+    std::vector<double> places; // of the samples in a round, as parts of it. The timer's is 0
+    if (timed) {
+        const Timer &t = chipTimer();
+        if (t.latch) {
+            round.address(mode == kRun ? t.latch - 4 : t.latch); // that reads, and then goes on to the next address
+            round.setModule(SBDATA0, kLatch);
+        }
+        round.address(t.address);
+        round.data();
+        if (mode == kAgain)
+            round.address(addrs[0]);
+    }
     for (const size_t most = prompt ? std::max<size_t>(1, 60 / (4 * addrs.size())) : 1000; samples < most; samples++) {
         Script more = round;
         sample(more);
-        if (samples && more.packets.size() > 1)
+        if (samples && more.packets.size() > together)
             break;
+        places.push_back(double(round.length + more.length) / 2);
         round = std::move(more);
     }
+    for (double &p : places)
+        p /= double(round.length);
     // Now and then a look whether all of that worked.
     const auto other = [&](std::span<const uint32_t> words) {
         Script s({}, size);
@@ -604,7 +683,7 @@ void RiscvMemory::repeat(std::span<const uint32_t> addrs, const std::function<bo
     const Script look = other({});
     const size_t limit = [&] { // in transfers, as Errands counts them: two for a word, and one if it follows on
         const size_t around = look.packets.back().size() + 10;
-        return 2 * (size - 1 > around ? std::max<size_t>(1, (size - 1 - around) / 16) : 1);
+        return 2 * (size - 1 > around ? std::clamp<size_t>((size - 1 - around) / 16, 1, 12) : 1); // large packets would hold up the samples for long
     }();
 
     enum class Kind { Sample, Look, Errand };
@@ -619,6 +698,8 @@ void RiscvMemory::repeat(std::span<const uint32_t> addrs, const std::function<bo
     std::deque<Sent> sent;
     std::deque<Sent> queue; // packets of an errand that are to go next
     int since = 0, looked = 0;
+    double usual = 0; // ticks that a round takes if nothing comes in between. Errands wait until that is known
+    int still = 0;    // rounds in which the timer did not go on
     size_t part = 0;
     const auto next = [&](Bytes &request) {
         if (queue.empty() && part == 0) {
@@ -629,7 +710,7 @@ void RiscvMemory::repeat(std::span<const uint32_t> addrs, const std::function<bo
             if (++looked >= kLookEvery) {
                 looked = 0;
                 add(look, Kind::Look, 0);
-            } else if (errands && ++since > kEvery) {
+            } else if (errands && (!timed || usual > 0 || still > 0) && since++ * int(together) >= kEvery) {
                 if (const auto words = errands->next(limit); !words.empty()) {
                     since = 0;
                     add(other(words), Kind::Errand, words.size());
@@ -650,6 +731,53 @@ void RiscvMemory::repeat(std::span<const uint32_t> addrs, const std::function<bo
     bool failed = false, stopped = false;
     std::string problem;
     std::vector<uint32_t> raw, got;
+    // With the timer, the samples of a round wait for what it says at the start of the next one.
+    std::vector<uint32_t> held;
+    uint64_t heldFrom = 0;
+    auto arrived = std::chrono::steady_clock::now();
+    const auto pass = [&](std::optional<double> ticks) {
+        if (held.empty())
+            return true;
+        // If it took much longer, there was a pause, most likely between the two.
+        const bool smooth = ticks && (usual == 0 || *ticks < 1.5 * usual);
+        if (smooth)
+            usual = usual == 0 || *ticks < usual / 1.5 ? *ticks : usual + (*ticks - usual) / 16;
+        else if (ticks)
+            usual *= 1.01; // or it is always that slow now
+        const double length = smooth ? *ticks : usual;
+        m_times.clear();
+        if (length > 0)
+            for (const double p : places)
+                m_times.push_back((double(heldFrom) + p * length) / chipTimer().hz);
+        const bool on = length <= 0 || onSamples(held);
+        m_times.clear();
+        held.clear();
+        return on;
+    };
+    const auto take = [&]() { // the samples in `raw`
+        if (!timed)
+            return onSamples(raw);
+        const auto now = std::chrono::steady_clock::now();
+        const uint32_t passed = raw[0] - std::exchange(m_lastTicks, raw[0]);
+        const bool first = heldFrom == 0;
+        m_ticks += passed;
+        // After a reset it starts over, which would look like a long time.
+        if (!first && passed / chipTimer().hz > std::chrono::duration<double>(now - arrived).count() + 0.05) {
+            m_timer = TimerState::Unknown;
+            return false;
+        }
+        arrived = now;
+        if (!first && passed == 0) { // halted, most likely
+            held.clear();
+            still++;
+            return true;
+        }
+        still = 0;
+        const bool on = pass(double(passed));
+        held.assign(raw.begin() + 1, raw.end());
+        heldFrom = m_ticks;
+        return on;
+    };
     m_setting = {};
     m_dap.stream(round.packets[0], prompt ? 2 : m_dap.packetCount(), [&](std::span<const uint8_t> response) {
         const Sent s = std::move(sent.front());
@@ -663,7 +791,7 @@ void RiscvMemory::repeat(std::span<const uint32_t> addrs, const std::function<bo
         if (!s.last)
             return true;
         if (s.kind == Kind::Sample) {
-            stopped = !onSamples(raw);
+            stopped = !take();
             raw.clear();
             return !stopped;
         }
@@ -673,8 +801,16 @@ void RiscvMemory::repeat(std::span<const uint32_t> addrs, const std::function<bo
             problem = s.kind == Kind::Look ? busError(status) : std::string();
             return false;
         }
+        if (!pass({}))
+            stopped = true;
         if (s.kind == Kind::Look && (got.at(1) & (kHalted | kWasReset)))
             stopped = true;
+        else if (s.kind == Kind::Look && still > 10) { // the program has stopped it
+            m_timer = ++m_stops < 3 ? TimerState::Unknown : TimerState::Bad;
+            stopped = true;
+        }
+        if (s.kind == Kind::Look && (got.at(1) & kWasReset))
+            m_timer = TimerState::Unknown;
         if (s.kind == Kind::Errand)
             errands->done({got.data(), s.asked});
         got.clear();

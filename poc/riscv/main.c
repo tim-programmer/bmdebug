@@ -95,6 +95,10 @@ static void set_up(void)
 {
     REG(0x40048000) = 0xFABAA0u;                      /* the crystal */
     while (!(REG(0x40048004) >> 31)) { }
+    REG(0x40023000) = 1u << 23;                       /* TIMER0 counts microseconds of the crystal's 12 MHz */
+    while (!(REG(0x40020008) & 1u << 23)) { }
+    REG(0x4010801C) = 12;
+    REG(0x40108018) = 1;
     REG(0x4001003C) = 0;                              /* clk_sys from clk_ref */
     while (!(REG(0x40010044) & 1u)) { }
     REG(0x40010030) = 2;                              /* clk_ref from the crystal */

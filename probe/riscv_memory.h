@@ -50,6 +50,7 @@ public:
     void write32(uint32_t addr, uint32_t value) override;
     std::vector<uint32_t> batch(std::span<const Op> ops) override;
     bool seesHalts() const override { return true; }
+    std::span<const double> times() const override { return m_times; }
     void repeat(std::span<const uint32_t> addrs, const std::function<bool(std::span<const uint32_t>)> &onSamples, bool prompt = false,
                 Errands *errands = nullptr) override;
 
@@ -60,6 +61,14 @@ private:
         std::optional<uint32_t> tar, mode;
     };
     void restartByPin(bool stop);
+    // A counter that runs at a fixed speed, whatever the core does.
+    struct Timer {
+        uint32_t address, latch; // writing kLatch to the latter, if any, has the former show the current value
+        double hz;
+    };
+    const Timer &chipTimer() const;
+    uint32_t readTimer();
+    bool timerWorks(); // the program may not have started it
     std::vector<uint32_t> run(const Script &script);
     std::vector<uint32_t> runAll(std::span<const Op> ops);
     void openModule();
@@ -73,6 +82,11 @@ private:
     unsigned m_core;
     uint32_t m_dpIdr = 0, m_apIdr = 0;
     Setting m_setting;
+    enum class TimerState { Unknown, Good, Bad } m_timer = TimerState::Unknown; // until the next reset
+    std::vector<double> m_times;
+    uint64_t m_ticks = 0;     // of the timer, without wrapping
+    uint32_t m_lastTicks = 0;
+    int m_stops = 0; // how often it stood still while the core ran
 };
 
 } // namespace probe

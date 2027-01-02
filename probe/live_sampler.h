@@ -57,6 +57,7 @@ public:
         bool recorded = false; // see Connection::recorded()
         bool liveReads = true; // false: nothing can be sampled over this connection
         double coreHz = 0;            // 0: no usable cycle counter, so times come from the host
+        bool chipTimer = false;       // it has none, but the times of samples come from another timer of the chip
         bool sleeps = false;          // which is because it stands still while the core sleeps
         bool programMismatch = false; // target memory differs from Config::code
         std::vector<bool> othersMismatch; // the same for Config::others
