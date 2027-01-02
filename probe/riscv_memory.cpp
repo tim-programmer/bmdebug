@@ -19,7 +19,7 @@ constexpr uint32_t kArchsel = 0x40120158, kArchselStatus = 0x4012015C;
 constexpr uint32_t kRamStart = 0x20000000, kRamEnd = 0x20082000;
 
 // The ESP32-C6, from its technical reference manual.
-constexpr uint32_t kC6 = 0x0000DC25, kC6RamStart = 0x40800000, kC6RamEnd = 0x40880000;
+constexpr uint32_t kC6 = 0x0000DC25, kC6RamStart = 0x40800000, kC6RamEnd = 0x40880000, kC6LowPowerRam = 0x50000000;
 constexpr uint32_t kUnlock = 0x50D83AA1;
 struct Watchdog {
     uint32_t setup, lock, feed;
@@ -190,6 +190,8 @@ void RiscvMemory::openModule()
         throw std::runtime_error("the chip's debug module cannot read memory by itself, which is the only way that this app knows");
     else
         m_sizes = sizes;
+    if (status & kUnavailable && canBeOff())
+        return;
     if (status & kUnavailable && m_dap.jtag())
         throw CoreOff("core " + std::to_string(m_core) + " is off now: another core has not started it, or it sleeps");
     if (status & kUnavailable)
@@ -210,11 +212,24 @@ void RiscvMemory::freeBus()
 
 bool RiscvMemory::isC6() const { return m_dpIdr == kC6; }
 
-bool RiscvMemory::isRam(uint32_t address) const { return isC6() ? address >= kC6RamStart && address < kC6RamEnd : Memory::isRam(address); }
+bool RiscvMemory::isRam(uint32_t address) const 
+{
+    return isC6() ? (address >= kC6RamStart && address < kC6RamEnd) || (address >= kC6LowPowerRam && address < kC6LowPowerRam + 0x4000) : Memory::isRam(address);
+}
+
+bool RiscvMemory::sleepsDeeply()
+{
+    // ESP-IDF has it start from the beginning when it wakes up, but not if there was a debugger, for the sake of breakpoints. Then it is stuck after the first time.
+    constexpr uint32_t kStartsAnew = 1u << 30;
+    const uint32_t v = read32(kLowPower);
+    if (!(v & kStartsAnew))
+        write32(kLowPower, v | kStartsAnew);
+    return v & 1;
+}
 
 void RiscvMemory::holdWatchdogs(bool on)
 {
-    if (!isC6() || on != m_watchdogs.empty())
+    if (!isC6() || m_core > 0 || on != m_watchdogs.empty()) // the other core goes on, and sees to them
         return;
     if (!on) {
         batch(std::exchange(m_watchdogs, {}));
@@ -238,13 +253,35 @@ void RiscvMemory::restartByPin(bool stop)
 {
     m_watchdogs.clear(); // they start anew
     // Always halts it first. A core that was halted before would otherwise come back half halted, and hang at the first access to a register.
-    setModule(DMCONTROL, control() | 1u << 28 | kResetHalt); // has seen earlier resets
+    // The reset leaves the low-power core as it is. It would go on while the main one writes its program anew, so end it first, as ESP-IDF does. And let it go if
+    // it is halted: the debug module would say so forever, whatever it does.
+    if (isC6())
+        try {
+            clearErrors();
+            constexpr uint32_t kLowPowerCore = 1 | 1u << 16;
+            setModule(DMCONTROL, kLowPowerCore); // the request is for the one that was chosen before
+            if (module(DMSTATUS) & kHalted) {
+                setModule(DMCONTROL, kLowPowerCore | 1u << 30);
+                pauseFor(std::chrono::milliseconds(1));
+            }
+            setModule(DMCONTROL, control());
+            write32(kLowPower + 4, 1u << 31);
+            pauseFor(std::chrono::milliseconds(1));
+        } catch (const std::exception &) { // a reset is often wanted because something is wrong
+            clearErrors();
+        }
+    if (canBeOff()) { // the other one has to start it
+        setModule(DMCONTROL, 1u | 1u << 28 | kClearResetHalt);
+        setModule(DMCONTROL, control() | 1u << 28 | (stop ? kResetHalt : kClearResetHalt));
+    } else {
+        setModule(DMCONTROL, control() | 1u << 28 | kResetHalt); // has seen earlier resets
+    }
     m_dap.holdReset(true);
     pauseFor(std::chrono::milliseconds(1));
     m_dap.holdReset(false);
     pauseFor(std::chrono::milliseconds(1));
     openModule();
-    for (int i = 0; i < 100 && !(module(DMSTATUS) & 1u << 9); i++)
+    for (int i = 0; i < 100 && !canBeOff() && !(module(DMSTATUS) & 1u << 9); i++)
         pauseFor(std::chrono::milliseconds(1));
     // This reset leaves clocks as they were. Programs in RAM can turn off that of the flash, and the boot ROM would wait for it forever.
     constexpr uint32_t kFlashClock = 0x60096018;

@@ -32,6 +32,10 @@ public:
     // `stop`, this one halts before its first instruction.
     void restartChip(bool stop);
     bool isC6() const; // an ESP32-C6
+    bool canBeOff() const { return m_core > 0 && m_dap.jtag(); } // the low-power core of one, which the program of the other core starts. Its memory can be read anyway
+    // That core, as the power unit has it. It is off if nothing can wake it up.
+    bool sleepsDeeply();
+    bool nothingWakes() { return !(read32(kLowPower + 4) & 0xFFFF); }
     bool hasResetLine() const { return m_dap.jtag(); }
     // Resets an RP2350, whatever it runs, and has it start the cores in `riscv` as RISC-V ones and the others as Arm ones. Those
     // RISC-V ones in `stop` halt before their first instruction. Bit 0 is for core 0. If all are Arm ones, `stop` has them wait in the boot ROM.
@@ -80,6 +84,7 @@ private:
     swd::DebugPort m_swd;
     DapLink &m_dap;
     uint32_t m_clockHz;
+    static constexpr uint32_t kLowPower = 0x600B017C;
     unsigned m_core;
     uint32_t m_dpIdr = 0, m_apIdr = 0;
     Setting m_setting;

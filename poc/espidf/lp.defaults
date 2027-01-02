@@ -1,0 +1,4 @@
+# Also starts a program on the low-power core: add lp.defaults to SDKCONFIG_DEFAULTS. Its ELF is in BUILD_FOLDER/esp-idf/main/lp_part.
+CONFIG_ULP_COPROC_ENABLED=y
+CONFIG_ULP_COPROC_TYPE_LP_CORE=y
+CONFIG_ULP_COPROC_RESERVE_MEM=8192

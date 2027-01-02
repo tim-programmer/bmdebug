@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.22)
+project(${ULP_APP_NAME})
+add_executable(${ULP_APP_NAME} main.c)
+include(IDFULPProject)
+ulp_apply_default_options(${ULP_APP_NAME})
+ulp_apply_default_sources(${ULP_APP_NAME})
+ulp_add_build_binary_targets(${ULP_APP_NAME})
+target_compile_options(${ULP_APP_NAME} PRIVATE -O1 -g3)

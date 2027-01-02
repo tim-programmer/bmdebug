@@ -17,6 +17,7 @@ public:
     bool riscv() const override { return true; }
     unsigned number() const override { return m_mem.core(); }
     State state() override;
+    bool readsWhileHeld() const override { return m_mem.canBeOff(); }
     Reason reason(uint32_t *address = nullptr) override;
     void halt() override;
     void resume() override;
@@ -87,6 +88,10 @@ private:
     std::optional<std::chrono::steady_clock::time_point> m_lookAt; // for the handler, after a reset
     bool m_told = false;   // about watchpoints that the program did not get
     bool m_found = false;  // the triggers
+    bool isOff(); // only for a core that can be: see there
+    bool wokeUp();
+    bool m_off = false, m_asleep = false, m_wasOff = false, m_pending = false; // the latter: asked to halt when it wakes up
+    bool m_unsure = false; // "halted" may be from before a reset
     bool m_watches = false; // they can also compare addresses of data
     bool m_hold = false;   // it is to stay halted, also if it is reset meanwhile
     bool m_stepped = false, m_atReset = false, m_catchingResets = false;

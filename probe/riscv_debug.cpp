@@ -54,6 +54,7 @@ RiscvDebug::RiscvDebug(RiscvMemory &mem) : m_mem(mem)
     command(kSeenReset | kNoResetHalt); // earlier resets do not count
     command(0);
     m_mem.setModule(ABSTRACTCS, kCommandError); // nor do errors of an earlier connection
+    m_unsure = m_mem.canBeOff() && (status() & kHalted);
 }
 
 RiscvDebug::HaltFlag RiscvDebug::haltFlag() const { return {RiscvMemory::moduleAddress(DMSTATUS), kHalted, kWasReset}; }
@@ -66,11 +67,59 @@ void RiscvDebug::waitFor(uint32_t bits, const char *what)
             throw std::runtime_error(what);
 }
 
+// The low-power core of an ESP32-C6 is off until the program of the other core starts it, and looks as if it runs while it sleeps. It starts from its beginning
+// when it wakes up, and has lost its breakpoints then. So leave it a request to halt, which it gets to as it starts, and state() gives them back. Only if there
+// are any: a program that is only watched is not disturbed.
+bool RiscvDebug::isOff()
+{
+    if (!m_mem.canBeOff())
+        return false;
+    const uint32_t s = status();
+    m_off = s & kUnavailable || m_mem.nothingWakes();
+    m_asleep = !m_off && m_mem.sleepsDeeply() && (m_unsure || !(s & kHalted));
+    if (!m_off && !m_asleep)
+        return false;
+    m_wasOff = m_wasOff || m_off;
+    if (m_triggers.empty())
+        m_triggers.resize(2);
+    bool wanted = m_hold || (m_off && m_catchingResets);
+    for (Trigger &t : m_triggers)
+        if (t.faults)
+            t = {};
+        else
+            wanted = wanted || t.used;
+    m_lookAt = Clock::now() + kSettled; // if it stays awake for that long
+    if (wanted || m_pending)
+        command(wanted ? kHaltRequest : 0);
+    m_pending = wanted;
+    return true;
+}
+
+// The request above got through: it is at its very first instruction. Returns whether it is to stay there.
+bool RiscvDebug::wokeUp()
+{
+    m_pending = false;
+    if (std::exchange(m_unsure, false))
+        pauseFor(std::chrono::milliseconds(2));
+    waitFor(kHalted, "the core did not halt as it woke up");
+    command(kSeenReset);
+    command(0);
+    m_found = false;
+    findTriggers();
+    const bool stay = m_hold || (std::exchange(m_wasOff, false) && m_catchingResets);
+    if (!stay)
+        go(false);
+    else
+        setCsr(DCSR, csr(DCSR) | kEbreaks);
+    return stay;
+}
+
 void RiscvDebug::noteRestart()
 {
     command(kSeenReset);
     command(0);
-    m_restarts++;
+    if (!m_mem.canBeOff()) // that one starts as often as it wakes up
+        m_restarts++;
     m_crashAt = 0;
     m_atFault = false;
     m_notAt = 0;
@@ -146,6 +195,20 @@ void RiscvDebug::prepareRam()
 
 RiscvDebug::State RiscvDebug::state()
 {
+    if (isOff())
+        return m_off ? State::Held : State::Sleeping;
+    if (!m_pending && std::exchange(m_unsure, false)) { // then the module said so, but it need not be true
+        command(kHaltRequest);
+        pauseFor(std::chrono::milliseconds(2));
+        command(0);
+        go(false);
+    }
+    if (m_pending) {
+        if (!wokeUp())
+            return State::Running;
+        m_hold = m_atReset = true;
+        return State::Halted;
+    }
     uint32_t s = status();
     if (s & kUnavailable)
         m_mem.reconnect(); // throws if that is still so
@@ -239,6 +302,10 @@ bool RiscvDebug::answer()
 // Exceptions have an address of their own if the handler is a table, as in programs of ESP-IDF and the Pico SDK. Otherwise interrupts get there too.
 void RiscvDebug::placeCatch()
 {
+    if (m_off || m_asleep) {
+        m_lookAt = Clock::now() + kSettled;
+        return;
+    }
     findTriggers();
     const uint32_t handler = csr(csrOf(uint8_t(Csr::Mtvec))) & ~3u;
     const auto old = std::find_if(m_triggers.begin(), m_triggers.end(), [](const Trigger &t) { return t.faults; });
@@ -335,7 +402,7 @@ void RiscvDebug::stopNow()
 
 void RiscvDebug::halted(const std::function<void()> &f)
 {
-    if (status() & kHalted) {
+    if (isOff() || status() & kHalted) {
         f();
         return;
     }
@@ -352,6 +419,15 @@ void RiscvDebug::halted(const std::function<void()> &f)
 void RiscvDebug::halt()
 {
     m_stepped = false;
+    if (m_mem.canBeOff()) {
+        m_hold = true;
+        const auto end = Clock::now() + std::chrono::seconds(1);
+        while (isOff()) { // it halts as soon as it starts
+            if (m_off || Clock::now() > end)
+                return;
+            pauseFor(std::chrono::milliseconds(1));
+        }
+    }
     if (state() != State::Halted)
         stopNow();
     m_hold = true;
@@ -449,6 +525,15 @@ void RiscvDebug::reset(bool stop)
     m_notAt = 0;
     m_lookAt = Clock::now() + kSettled;
     m_mem.restartChip(stop || m_catchingResets);
+    if (m_mem.canBeOff()) { // and now the program of the other core has to start this one
+        m_hold = stop;
+        const auto end = Clock::now() + std::chrono::seconds(1);
+        while (isOff() && Clock::now() < end)
+            pauseFor(std::chrono::milliseconds(1));
+        state();
+        m_atReset = stop && !m_off;
+        return;
+    }
     if (stop || m_catchingResets)
         waitFor(kHalted, "the core did not halt after the reset");
     command(kSeenReset | (m_catchingResets ? 0 : kNoResetHalt)); // it was ours
@@ -566,7 +651,7 @@ void RiscvDebug::writeRegister(uint8_t number, uint32_t value)
 // Empties them, except for those in use here: another debugger may have left some set. The core must be halted.
 void RiscvDebug::findTriggers()
 {
-    if (std::exchange(m_found, true))
+    if (m_off || m_asleep || std::exchange(m_found, true))
         return;
     size_t count = 0;
     for (; count < 16; count++) {
@@ -586,6 +671,8 @@ void RiscvDebug::findTriggers()
 
 void RiscvDebug::writeTrigger(size_t slot)
 {
+    if (m_off || m_asleep) // once it starts
+        return;
     const Trigger &t = m_triggers[slot];
     setCsr(TSELECT, uint32_t(slot));
     setCsr(TDATA1, 2u << 28 | 1u << 27);
@@ -667,6 +754,8 @@ void RiscvDebug::clearWatchpoint(uint32_t address, uint32_t size, Access access)
 bool RiscvDebug::catchResets(bool on)
 {
     m_catchingResets = on;
+    if (m_mem.canBeOff()) // see isOff()
+        return true;
     command(on ? kResetHalt : kNoResetHalt);
     command(0);
     return true;
@@ -692,6 +781,8 @@ void RiscvDebug::detach()
     leaveHalted();
     if (state() == State::Halted)
         resume();
+    if (isOff())
+        return;
     // Or a program with an EBREAK would wait for a debugger that is gone. Some also ask whether there is one.
     if (!m_ebreaks)
         return;

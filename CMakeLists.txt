@@ -170,6 +170,8 @@ add_executable(riscv_rtos_test tests/riscv_rtos_test.cpp)
 target_link_libraries(riscv_rtos_test PRIVATE gui Qt6::Test)
 add_executable(change_test tests/change_test.cpp)
 target_link_libraries(change_test PRIVATE gui Qt6::Test)
+add_executable(esp_lp_test tests/esp_lp_test.cpp)
+target_link_libraries(esp_lp_test PRIVATE gui Qt6::Test)
 add_executable(esp_window_test tests/esp_window_test.cpp)
 target_link_libraries(esp_window_test PRIVATE gui Qt6::Test)
 # Values in the variable tree and the watch list. Needs the board.

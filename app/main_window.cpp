@@ -3172,7 +3172,7 @@ void MainWindow::showStatus(const probe::LiveSampler::Status &status)
         if (halted)
             m_state->setText(QStringLiteral("%1  ·  %2").arg(QString::fromStdString(status.connection), haltText(status)));
         else if (status.core == probe::RunControl::State::Held)
-            m_state->setText(tr("%1  ·  this core is held in reset, until another core starts it").arg(QString::fromStdString(status.connection)));
+            m_state->setText(tr("%1  ·  this core is off or held in reset, until another core starts it").arg(QString::fromStdString(status.connection)));
         else if (!status.liveReads)
             m_state->setText(tr("%1  ·  running").arg(QString::fromStdString(status.connection)));
         if (!halted) {

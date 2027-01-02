@@ -231,6 +231,16 @@ other, and 7,900 of 4 words apart. The clock can be chosen as for SWD; more than
   that was. Without **Any fault**, or if Continue has its handler run, its own reason, if it gives one, is in the log. Watchpoints that a program wants for itself, such as to guard stacks, it does not get.
 - **Peripheral registers** need no file and no choice of the chip: the app has Espressif's description in it. `MCPWM0` and `IEEE802154` are only read on request,
   as they never answer while their clock is off. If that happens with any register, it says *cannot be read*, and the rest goes on.
+- **The low-power core** is core 1, next to the clock. Open its own ELF, which ESP-IDF builds in `esp-idf/main/NAME/NAME.elf` of the build folder. Plots, halting,
+  stepping, registers and breakpoints work, of which it has 2. One of those catches faults, unless **Any fault** is off. To plot variables of both programs at
+  once, open the ELF of the main one and add the other to it; the core that you choose is the one that halts.
+  - It can be off until the main program starts it, or sleep and wake up every so often. Its variables can be read all the time. **Halt** then has it halt at
+    its first instruction, when it starts or wakes up next.
+  - It starts from its beginning whenever it wakes up, and loses its breakpoints. The app gives them back each time, for which it halts the core for a moment. That
+    only works if it sleeps for more than some milliseconds. Without breakpoints it is not disturbed.
+  - ESP-IDF turns that new start off if it notices a debugger (`CONFIG_ULP_NORESET_UNDER_DEBUG`), and a program that sleeps then runs only once. The app turns it
+    on again while connected to this core. When connected to the main one, turn that option off in the program instead.
+  - Every reset of the chip also ends its program, which the main program then loads again.
 - **Stop at main** stops at `app_main`. The tasks of ESP-IDF's FreeRTOS are shown, and where waiting ones are, as on Arm cores.
 - While the core is halted, the app has the chip's **watchdogs** wait, so that it does not start over. They go on with the program.
 - **Times of samples** come from the chip's system timer, and are right to about 0.1 ms. While a stream is read too, the computer's clock is used, which is
@@ -241,7 +251,7 @@ other, and 7,900 of 4 words apart. The clock can be chosen as for SWD; more than
 - The low-power core cannot be debugged yet, and a program that sleeps takes the USB along.
 
 Checked with `poc/riscv` in RAM (`make -C poc/riscv CHIP=esp32c6`), by `riscv_test` and `riscv_window_test` with `esp`, and with `poc/espidf` in flash, built with
-ESP-IDF 6.1, by `esp_flash_test` and `esp_window_test`. The latter also works with that program in RAM, built with `ram.defaults`. Not checked: programs with Wi-Fi or Bluetooth, updates over the air, and the other chips with the same USB, such as the ESP32-C3, H2 and P4. The Xtensa ones, such as the ESP32-S3, have it too, but cannot work.
+ESP-IDF 6.1, by `esp_flash_test` and `esp_window_test`. The low-power core by `esp_lp_test`, with `lp.defaults`. The latter also works with that program in RAM, built with `ram.defaults`. Not checked: programs with Wi-Fi or Bluetooth, updates over the air, and the other chips with the same USB, such as the ESP32-C3, H2 and P4. The Xtensa ones, such as the ESP32-S3, have it too, but cannot work.
 
 ## Several programs in one target
 

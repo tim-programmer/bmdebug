@@ -1010,7 +1010,7 @@ void LiveSampler::sampleUntilError(Connection &connection, TimeLine &time)
             standstill = true;
             if (!held)
                 m_started(mem);
-            log(held ? "The core is held in reset, until another core starts it" : "The core was started");
+            log(!held ? "The core was started" : core.readsWhileHeld() ? "The core is off, until another core starts it or its timer wakes it" : "The core is held in reset, until another core starts it");
         }
         if (restarted) {
             restarts = core.restarts();
@@ -1092,7 +1092,7 @@ void LiveSampler::sampleUntilError(Connection &connection, TimeLine &time)
             time.comparePause = 0.1;
             time.compareAt = time.host() + time.comparePause;
         }
-        if (time.compareAt && !held && time.host() >= *time.compareAt) {
+        if (time.compareAt && (!held || core.readsWhileHeld()) && time.host() >= *time.compareAt) {
             time.comparePause *= 2;
             time.compareAt = time.comparePause < 2 ? std::optional(time.host() + time.comparePause) : std::nullopt;
             if (!status().programMismatch) {
@@ -1105,7 +1105,7 @@ void LiveSampler::sampleUntilError(Connection &connection, TimeLine &time)
             }
         }
 
-        if (live && !held) {
+        if (live && (!held || core.readsWhileHeld())) {
             setUpSwo(connection, time);
             readSwo(mem, time);
         }
@@ -1139,7 +1139,7 @@ void LiveSampler::sampleUntilError(Connection &connection, TimeLine &time)
         }
         if (!live) {
             // Only run control works.
-        } else if (held) { // nothing can be read
+        } else if (held && !core.readsWhileHeld()) { // nothing can be read
             pauseFor(std::chrono::milliseconds(2));
         } else if (source || (events && events->error.empty())) {
             if (source && !reader)
