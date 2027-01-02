@@ -133,6 +133,7 @@ struct Program {
     std::vector<std::pair<uint32_t, uint32_t>> spots; // more words, from all over the code: address and value
     std::vector<Segment> segments; // memory that the program occupies
     bool espressif = false;        // for an ESP32-C6
+    bool riscv = false;            // for a RISC-V core, such as that one's
     bool inRam(uint32_t a) const { return espressif ? a >= 0x40800000 && a < 0x40880000 : a >= 0x20000000 && a < 0x40000000; }
     std::map<std::string, int> kernelTypes; // structs that an RTOS only has pointers to, if any
 

@@ -1,5 +1,11 @@
-/* FreeRTOS on core 0 of the MCXN947, at the 12 MHz it has after a debugger's reset. */
+/* FreeRTOS on core 0 of the MCXN947, at the 12 MHz it has after a debugger's reset. Or on a RISC-V core of the RP2350, at the same speed. */
 #pragma once
+
+#ifdef __riscv
+#define configMTIME_BASE_ADDRESS 0xD00001B0UL
+#define configMTIMECMP_BASE_ADDRESS 0xD00001B8UL
+#define configISR_STACK_SIZE_WORDS 512
+#endif
 
 #define configCPU_CLOCK_HZ 12000000
 #define configTICK_RATE_HZ 1000
@@ -16,7 +22,11 @@
 #define configRUN_FREERTOS_SECURE_ONLY 1
 #define configENABLE_TRUSTZONE 0
 #define configENABLE_MPU 0
+#ifdef __riscv
+#define configENABLE_FPU 0
+#else
 #define configENABLE_FPU 1
+#endif
 #define configENABLE_MVE 0
 #define configCHECK_HANDLER_INSTALLATION 0
 
@@ -42,9 +52,14 @@
 #define configUSE_TRACE_FACILITY 1
 /* Counts each task's time in cycles, to check the debugger's figures. */
 #define configGENERATE_RUN_TIME_STATS 1
+#ifdef __riscv
+#define portCONFIGURE_TIMER_FOR_RUN_TIME_STATS() (void)0
+#define portGET_RUN_TIME_COUNTER_VALUE() ({ unsigned cycles_; __asm volatile("csrr %0, mcycle" : "=r"(cycles_)); cycles_; })
+#else
 #define portCONFIGURE_TIMER_FOR_RUN_TIME_STATS() \
     (*(volatile unsigned *)0xE000EDFCu |= 1u << 24, *(volatile unsigned *)0xE0001000u |= 1u)
 #define portGET_RUN_TIME_COUNTER_VALUE() (*(volatile unsigned *)0xE0001004u)
+#endif
 #endif
 
 #define configASSERT(x) ((x) ? (void)0 : __builtin_trap())

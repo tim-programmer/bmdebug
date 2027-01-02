@@ -46,9 +46,8 @@ All asked for on 2026-12-29, in this order:
 ## Later, in no order yet
 
 - **More of RISC-V**. Live plots and debugging work on the RP2350's RISC-V cores, see `docs/debugging.md`. In this order:
-  1. The call stacks of waiting tasks with other FreeRTOS ports than ESP-IDF's.
-  2. On the ESP32-C6, which works through its own USB: the chip's description of its registers, and the low-power core.
-  3. Other 32-bit chips. Most need JTAG through a probe, which the app does not have yet, and a way to program their flash.
+  1. On the ESP32-C6, which works through its own USB: the chip's description of its registers, and the low-power core.
+  2. Other 32-bit chips. Most need JTAG through a probe, which the app does not have yet, and a way to program their flash.
 - **Quicker plots of a single variable on Arm**, by sending its address only once. On RISC-V that is why one variable is so quick.
 - **More of SWO**: through SEGGER's GDB server, and a J-Link that is wired for it to try it with.
 

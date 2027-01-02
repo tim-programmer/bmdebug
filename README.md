@@ -391,6 +391,8 @@ programs in the board's RAM. The first loads its own, and load the PoC program a
     make -C poc/rtos FREERTOS_DIR=...     # and once more with MINIMAL=1, for build/minimal.elf, and TICK16=1 for ticks16.elf
     poc/.venv/bin/python poc/host/load.py poc/rtos/build/rtos.elf
     QT_QPA_PLATFORM=offscreen build/rtos_test poc/rtos/build/rtos.elf /tmp    # add "minimal" for that one, "wrap" for ticks16.elf, and "other" while another program runs
+    make -C poc/rtos riscv                   # the same for the RP2350's RISC-V cores. The next line loads it itself
+    QT_QPA_PLATFORM=offscreen build/riscv_rtos_test poc/rtos/build/riscv.elf /tmp
     make -C poc/threadx THREADX_DIR=...    # and "threadx" for its build/threadx.elf
     make -C poc/rtx RTX_DIR=... CMSIS_DIR=...    # and "rtx" for its build/rtx.elf
     make -C poc/cmsis FREERTOS_DIR=... CMSIS_DIR=... WRAPPER_DIR=...    # and "cmsis" for its build/cmsis.elf

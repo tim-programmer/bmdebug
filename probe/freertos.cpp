@@ -468,7 +468,7 @@ private:
         t.id = tcb;
         t.name = nameOf(s, tcb);
         t.idle = std::any_of(m_idle.begin(), m_idle.end(), [&](uint32_t a) { return word(s, a) == tcb; });
-        t.saved = {m_program.espressif ? SavedContext::Order::Espressif : SavedContext::Order::Stack, tcb + m_top};
+        t.saved = {m_program.espressif ? SavedContext::Order::Espressif : m_program.riscv ? SavedContext::Order::Riscv : SavedContext::Order::Stack, tcb + m_top};
         t.priority = *priority;
         t.basePriority = m_base ? word(s, tcb + m_base->offset).value_or(*priority) : *priority;
         bool notify = false;

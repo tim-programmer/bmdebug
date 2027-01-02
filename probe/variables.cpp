@@ -623,6 +623,7 @@ void readCode(const std::string &path, Program &program)
     for (const auto &ph : loads)
         if (ph.p_memsz > 0)
             program.segments.push_back({ph.p_vaddr, ph.p_memsz, (ph.p_flags & PF_W) != 0});
+    program.riscv = file.riscv();
     program.espressif = std::any_of(program.segments.begin(), program.segments.end(), [](const auto &s) { return s.address >= 0x40800000 && s.address < 0x40880000; });
     for (const auto &ph : loads)
         if ((ph.p_flags & PF_X) && ph.p_filesz >= 4) {

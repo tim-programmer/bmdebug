@@ -6,9 +6,13 @@
 #include "semphr.h"
 #include "task.h"
 
+#ifndef __riscv
 #define SYST_CSR (*(volatile uint32_t *)0xE000E010u)
 #define ICSR (*(volatile uint32_t *)0xE000ED04u)
 #define VTOR (*(volatile uint32_t *)0xE000ED08u)
+#else
+#define REG(a) (*(volatile uint32_t *)(a))
+#endif
 
 QueueHandle_t g_commands;       /* always empty */
 struct { QueueHandle_t full; } g_queues; /* always full */
@@ -98,14 +102,34 @@ static void churn(void *p)
 }
 
 extern uint32_t __bss_start__, __bss_end__, __stack_top__;
+#ifndef __riscv
 extern void (*const g_vectors[16])(void);
+static void set_up(void)
+{
+    SYST_CSR = 0; /* a tick left on by the previous program must not come before the kernel is ready */
+    ICSR = 1u << 25 | 1u << 27;
+    VTOR = (uint32_t)g_vectors;
+}
+#else
+/* A RISC-V core of the RP2350, at the 12 MHz of its crystal. The RISC-V timer counts the same cycles. */
+extern void freertos_risc_v_trap_handler(void);
+static void set_up(void)
+{
+    REG(0x40048000) = 0xFABAA0u;
+    while (!(REG(0x40048004) >> 31)) { }
+    REG(0x4001003C) = 0;
+    while (!(REG(0x40010044) & 1u)) { }
+    REG(0x40010030) = 2;
+    while (!(REG(0x40010038) & 4u)) { }
+    REG(0xD00001A4) = 3;
+    __asm volatile("csrw mcountinhibit, zero\n csrw mtvec, %0" : : "r"(freertos_risc_v_trap_handler));
+}
+#endif
 
 __attribute__((noreturn, used)) static void run(void)
 {
     for (uint32_t *b = &__bss_start__; b < &__bss_end__; b++) *b = 0;
-    SYST_CSR = 0; /* a tick left on by the previous program must not come before the kernel is ready */
-    ICSR = 1u << 25 | 1u << 27;
-    VTOR = (uint32_t)g_vectors;
+    set_up();
     g_commands = xQueueCreate(4, 1);
     g_queues.full = xQueueCreate(1, 1);
     char c = 0;
@@ -134,6 +158,12 @@ __attribute__((noreturn, used)) static void run(void)
     for (;;) ;
 }
 
+#ifdef __riscv
+__attribute__((naked, used, section(".first"))) void _start(void)
+{
+    __asm volatile("csrci mstatus, 8\n la sp, __stack_top__\n j run");
+}
+#else
 void SVC_Handler(void);
 void PendSV_Handler(void);
 void SysTick_Handler(void);
@@ -146,3 +176,4 @@ __attribute__((naked, noreturn, used)) void Reset_Handler(void)
 __attribute__((section(".vectors"), used)) void (*const g_vectors[16])(void) = {
     (void (*)(void))&__stack_top__, Reset_Handler, fault, fault, fault, fault, fault, 0, 0, 0, 0,
     SVC_Handler, fault, 0, PendSV_Handler, SysTick_Handler};
+#endif

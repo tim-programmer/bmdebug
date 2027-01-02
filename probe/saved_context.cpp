@@ -97,6 +97,24 @@ std::optional<Registers> ofEspressif(Memory &memory, uint32_t sp)
     return r;
 }
 
+// The program counter, X1, X5 to X31, how deep it is in critical sections, and mstatus. V11.3 has the latter before X1, and V10.4 has no depth.
+std::optional<Registers> ofRiscvPort(Memory &memory, uint32_t sp)
+{
+    if (sp & 3)
+        return std::nullopt;
+    const auto saved = readWords(memory, sp, 31);
+    const auto isStatus = [](uint32_t w) { return (w & 0x1800) == 0x1800 && w < 0x8000; }; // of a task in machine mode, and no address
+    const size_t status = isStatus(saved[1]) && saved[30] < 0x100 ? 1 : isStatus(saved[29]) ? 29 : 30;
+    if ((saved[0] & 1) || !saved[0] || !isStatus(saved[status]))
+        return std::nullopt;
+    Registers r{{uint8_t(0), 0u}, {uint8_t(2), sp + (status == 29 ? 120 : 124)}, {RunControl::kRiscvPc, saved[0]}, {uint8_t(RunControl::Csr::Mstatus), saved[status]}};
+    size_t next = status == 1 ? 2 : 1;
+    r[1] = saved[next++];
+    for (uint8_t i = 5; i < 32; i++)
+        r[i] = saved[next++];
+    return r;
+}
+
 } // namespace
 
 std::optional<Registers> readSavedRegisters(Memory &memory, uint32_t sp)
@@ -123,6 +141,8 @@ std::optional<Registers> readSavedRegisters(Memory &memory, const SavedContext &
         return readSavedRegisters(memory, sp);
     if (saved.order == SavedContext::Order::Espressif)
         return ofEspressif(memory, sp);
+    if (saved.order == SavedContext::Order::Riscv)
+        return ofRiscvPort(memory, sp);
     if (sp & 3)
         return std::nullopt;
     const bool fpu = saved.returnByte && !(memory.readBytes(saved.returnByte, 1).at(0) & 0x10);
@@ -138,6 +158,8 @@ std::string toText(const SavedContext &saved)
         std::snprintf(text, sizeof text, "%x", saved.pointer);
     else if (saved.order == SavedContext::Order::Espressif)
         std::snprintf(text, sizeof text, "%x espressif", saved.pointer);
+    else if (saved.order == SavedContext::Order::Riscv)
+        std::snprintf(text, sizeof text, "%x riscv", saved.pointer);
     else if (saved.order == SavedContext::Order::Rtx)
         std::snprintf(text, sizeof text, "%x rtx %x", saved.pointer, saved.returnByte);
     else
@@ -163,6 +185,8 @@ std::optional<SavedContext> savedContextFrom(const std::string &text)
         return std::nullopt;
     if (in >> order && order == "espressif") {
         c.order = SavedContext::Order::Espressif;
+    } else if (order == "riscv") {
+        c.order = SavedContext::Order::Riscv;
     } else if (!order.empty()) {
         c.order = order == "rtx" ? SavedContext::Order::Rtx : SavedContext::Order::Zephyr;
         if ((order != "rtx" && order != "zephyr") || !next(c.returnByte) || (order == "zephyr" && !(next(c.low) && next(c.high))))

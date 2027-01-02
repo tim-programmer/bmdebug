@@ -166,6 +166,7 @@ private:
     void execute(const QString &command);
     void clearViews();
     void refresh();
+    void showFrames();
     void readLocals();
     void leaveTask();
     int firstOwnFrame() const;

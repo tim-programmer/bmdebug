@@ -207,7 +207,9 @@ What is different:
   moment: as GDB connects, and 0.3 s after a reset. If the program uses the same address for interrupts, or calls of the system (`ecall`) come by there, as with
   some RTOS, the app gives up on that and says so in the log. Programs of the Pico SDK and ESP-IDF have a table, which keeps interrupts apart. Without GDB,
   faults are not noticed.
-- The call stacks of waiting tasks only work with [ESP-IDF](#esp32-c6).
+- **Call stacks of waiting tasks** work with [ESP-IDF](#esp32-c6), and with FreeRTOS's own RISC-V port and the RP2350's, which save registers alike. Tested on the
+  RP2350 with FreeRTOS's own, V11.1 and V11.3 (`make -C poc/rtos riscv`, then `riscv_rtos_test`). V10.2 to V10.4 are tested with made-up stacks. Not for chips
+  whose port saves registers of their own, and not for tasks that use the FPU with V11.3.
 
 Checked with `poc/riscv` in RAM, by `riscv_test` and `riscv_window_test`, and with a program of the Pico SDK on both cores in flash (`poc/rp2040/flash`), by
 `change_test` and `rp2040_flash_test.py`. Not checked: an RTOS, and a J-Link.

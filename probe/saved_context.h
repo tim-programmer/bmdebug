@@ -16,6 +16,7 @@ struct SavedContext {
         Rtx,    // on the stack, but the exception's return value is in the control block
         Zephyr, // R4-R11 and the stack pointer are in the control block, and S16-S31 too
         Espressif, // a RISC-V core's, on the stack as ESP-IDF has them
+        Riscv,     // the same, as FreeRTOS's own port and that of the RP2350 have them
     } order = Order::Stack;
     uint32_t pointer = 0; // address of the task's saved stack pointer; 0 if there is nothing to find
     uint32_t returnByte = 0; // address of the exception's return value, its low byte (Rtx, and Zephyr if it uses the FPU)

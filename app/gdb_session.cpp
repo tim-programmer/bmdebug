@@ -449,40 +449,60 @@ void GdbSession::refresh()
         m_frames.clear();
         for (const QVariant &f : r.data[QStringLiteral("stack")].toList())
             m_frames.push_back(frameOf(f.toMap()));
-        const auto end = std::find_if(m_frames.begin(), m_frames.end(), [this](const Frame &f) { return m_taskEnd && f.address == m_taskEnd; });
+        // Nothing called a task: it has a return address of 0, or that of a function that complains.
+        const auto end = std::find_if(m_frames.begin(), m_frames.end(), [this](const Frame &f) { return !f.address || (m_taskEnd && f.address == m_taskEnd); });
         if (end != m_frames.begin()) // not if it really is there
             m_frames.erase(end, m_frames.end());
-        // The handler says little. Show the code that went wrong, which is below the exception.
-        if (!m_task.isEmpty() && m_frames.size() > 1) {
-            if ((m_frame = firstOwnFrame()) > 0) {
-                m_epoch++;
-                readLocals();
-            }
-        } else if (m_faulted && std::none_of(m_frames.begin(), m_frames.end(), [](const Frame &f) { return f.function == QLatin1String("<signal handler called>"); })) {
-            // A RISC-V core halts where it went wrong. Or nowhere, or in what programs call on purpose to end.
-            static const QStringList ends{"panic_abort", "esp_system_abort", "abort", "__assert_func", "__assert"};
-            size_t i = 0;
-            while (i < m_frames.size() && (m_frames[i].file.isEmpty() || ends.contains(m_frames[i].function)))
-                i++;
-            if (i > 0 && i < m_frames.size()) {
-                m_frame = int(i);
-                m_epoch++;
-                readLocals();
-            }
-        } else if (m_faulted)
-            for (size_t i = 0; i + 1 < m_frames.size(); i++)
-                if (m_frames[i].function == QLatin1String("<signal handler called>")) {
-                    while (++i < m_frames.size() && m_frames[i].file.isEmpty()) { } // it may have jumped into nowhere
-                    if (i < m_frames.size()) {
-                        m_frame = int(i);
-                        m_epoch++;
-                        readLocals();
-                    }
-                    break;
-                }
-        emit framesChanged();
+        if (m_task.isEmpty() || m_frames.size() < 2)
+            return showFrames();
+        // FreeRTOS's RISC-V port starts the first task by returning to it, so that one seems to have been called from its own start. Not if there is a call before it.
+        const uint32_t from = m_frames.back().address;
+        send(QStringLiteral("-data-evaluate-expression \"(unsigned long)&'%1' == %2 && (*(unsigned short *)%3 & 0xfff) != 0xe7 && (*(unsigned short *)%3 & 0xfff) != 0xef && "
+                            "(*(unsigned short *)%4 & 0xe003) != 0x2001 && (*(unsigned short *)%4 & 0xf07f) != 0x9002\"")
+                 .arg(m_frames[m_frames.size() - 2].function).arg(from).arg(from - 4).arg(from - 2),
+             [this, epoch](const MiRecord &called) {
+            if (epoch != m_epoch)
+                return;
+            if (called.data[QStringLiteral("value")].toString() == QLatin1String("1"))
+                m_frames.pop_back();
+            showFrames();
+        });
     });
     readLocals();
+}
+
+// Chooses one of them to begin with.
+void GdbSession::showFrames()
+{
+    // The handler says little. Show the code that went wrong, which is below the exception.
+    if (!m_task.isEmpty() && m_frames.size() > 1) {
+        if ((m_frame = firstOwnFrame()) > 0) {
+            m_epoch++;
+            readLocals();
+        }
+    } else if (m_faulted && std::none_of(m_frames.begin(), m_frames.end(), [](const Frame &f) { return f.function == QLatin1String("<signal handler called>"); })) {
+        // A RISC-V core halts where it went wrong. Or nowhere, or in what programs call on purpose to end.
+        static const QStringList ends{"panic_abort", "esp_system_abort", "abort", "__assert_func", "__assert"};
+        size_t i = 0;
+        while (i < m_frames.size() && (m_frames[i].file.isEmpty() || ends.contains(m_frames[i].function)))
+            i++;
+        if (i > 0 && i < m_frames.size()) {
+            m_frame = int(i);
+            m_epoch++;
+            readLocals();
+        }
+    } else if (m_faulted)
+        for (size_t i = 0; i + 1 < m_frames.size(); i++)
+            if (m_frames[i].function == QLatin1String("<signal handler called>")) {
+                while (++i < m_frames.size() && m_frames[i].file.isEmpty()) { } // it may have jumped into nowhere
+                if (i < m_frames.size()) {
+                    m_frame = int(i);
+                    m_epoch++;
+                    readLocals();
+                }
+                break;
+            }
+    emit framesChanged();
 }
 
 // A waiting task is always somewhere inside the kernel. What called that is of more interest.

@@ -503,7 +503,8 @@ std::string Session::monitor(const std::string &command)
             needHalt(c);
             m_saved = readSavedRegisters(m, *saved);
             if (m_saved && c.riscv())
-                (*m_saved)[3] = c.readRegister(3);
+                for (const uint8_t n : {3, 4}) // GP never changes, and not every kernel saves TP
+                    m_saved->try_emplace(n, c.readRegister(n));
         });
         if (!m_saved)
             throw std::runtime_error("no saved registers there");

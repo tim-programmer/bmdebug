@@ -2626,6 +2626,26 @@ private slots:
             ram.words[4] = 0x60000000; // no code
             QVERIFY(!readSavedRegisters(ram, *back));
         }
+        for (const int status : {29, 30, 1}) { // by FreeRTOS's own port, up to V10.4, V11.2, and since
+            Ram ram;
+            const auto back = probe::savedContextFrom(probe::toText(SavedContext{SavedContext::Order::Riscv, 0x20000000}));
+            QVERIFY(back && back->order == SavedContext::Order::Riscv);
+            ram.words[0] = 0x20000010;
+            uint32_t *const w = &ram.words[4];
+            w[0] = 0x10001234;
+            uint32_t *next = w + (status == 1 ? 2 : 1);
+            *next++ = 0x101;
+            for (uint32_t i = 5; i < 32; i++)
+                *next++ = 0x100 + i;
+            w[30] = status == 29 ? 0x20001000 : 0; // another stack frame, or the depth
+            w[status] = 0x1880;
+            auto saved = readSavedRegisters(ram, *back);
+            QVERIFY(saved && (*saved)[probe::RunControl::kRiscvPc] == 0x10001234 && (*saved)[1] == 0x101 && (*saved)[5] == 0x105 && (*saved)[31] == 0x11F);
+            QCOMPARE((*saved)[2], status == 29 ? 0x20000088u : 0x2000008Cu);
+            QVERIFY(!saved->contains(3) && !saved->contains(4));
+            w[status] = 0x20000040; // no status
+            QVERIFY(!readSavedRegisters(ram, *back));
+        }
         { // where a RISC-V instruction reads or writes, as encoded by the assembler
             std::vector<uint32_t> x(32);
             for (uint32_t i = 1; i < 32; i++)
