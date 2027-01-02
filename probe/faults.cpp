@@ -101,9 +101,36 @@ FaultReport readFaultReport(Memory &memory, RunControl &core)
             return std::nullopt;
         }
     };
-    if (core.riscv())
-        throw std::runtime_error("this only explains faults of Cortex-M cores. On a RISC-V one, see mcause, mepc and mtval among its registers");
     FaultReport report;
+    if (core.riscv()) {
+        report.riscv = true;
+        report.halted = core.state() == RunControl::State::Halted;
+        if (!report.halted || core.reason() != RunControl::Reason::Fault)
+            return report;
+        using Csr = RunControl::Csr;
+        FaultReport::RiscvFault f;
+        f.cause = core.readRegister(uint8_t(Csr::Mcause)) & 0xFFF;
+        f.value = core.readRegister(uint8_t(Csr::Mtval));
+        f.status = core.readRegister(uint8_t(Csr::Mstatus));
+        std::array<uint8_t, 33> numbers;
+        for (uint8_t i = 0; i < numbers.size(); i++)
+            numbers[i] = i;
+        const auto values = core.readRegisters(numbers);
+        std::copy(values.begin(), values.end(), f.registers.begin());
+        report.pc = f.registers[32];
+        if ((f.cause >= 4 && f.cause <= 7) || f.cause == 13 || f.cause == 15) {
+            try {
+                const uint32_t low = memory.readUnit(report.pc, 2);
+                f.address = riscvAccess((low & 3) == 3 ? low | memory.readUnit(report.pc + 2, 2) << 16 : low, std::span(f.registers).first(32));
+            } catch (const std::exception &) {
+                memory.clearErrors();
+            }
+            if (f.value)
+                f.address = f.value;
+        }
+        report.riscvFault = f;
+        return report;
+    }
     auto &r = report.registers;
     r.icsr = memory.read32(ICSR);
     const uint32_t part = read(0xE000ED00).value_or(0) >> 4 & 0xFFF;
@@ -149,6 +176,63 @@ FaultReport readFaultReport(Memory &memory, RunControl &core)
     frame.sp = sp + (report.lr & 16 ? 32 : 104) + (frame.words[7] >> 9 & 1) * 4; // with the FPU's, and aligned
     report.frame = frame;
     return report;
+}
+
+std::optional<uint32_t> riscvAccess(uint32_t i, std::span<const uint32_t> x)
+{
+    const auto bits = [&](int from, int count, int to) { return (i >> from & ((1u << count) - 1)) << to; };
+    const uint32_t kind = i >> 13 & 7;
+    switch (i & 3) {
+    case 0: { // the short ones
+        const uint32_t base = x[8 + (i >> 7 & 7)];
+        if (kind == 2 || kind == 6)
+            return base + (bits(10, 3, 3) | bits(6, 1, 2) | bits(5, 1, 6));
+        if (kind == 4 && (i >> 10 & 7) < 4) // bytes and halfwords
+            return base + (bits(5, 1, 1) | (i >> 10 & 1 ? 0 : bits(6, 1, 0)));
+        return std::nullopt;
+    }
+    case 1: return std::nullopt;
+    case 2:
+        if (kind == 2)
+            return x[2] + (bits(12, 1, 5) | bits(4, 3, 2) | bits(2, 2, 6));
+        if (kind == 6)
+            return x[2] + (bits(9, 4, 2) | bits(7, 2, 6));
+        return std::nullopt;
+    default: break;
+    }
+    const uint32_t base = x[i >> 15 & 31];
+    switch (i & 0x7F) {
+    case 0x03: return base + uint32_t(int32_t(i) >> 20);
+    case 0x23: return base + (uint32_t(int32_t(i) >> 25) << 5 | (i >> 7 & 31));
+    case 0x2F: return base; // atomic
+    default: return std::nullopt;
+    }
+}
+
+std::string riscvCause(uint32_t cause)
+{
+    static const char *const names[] = {"instruction address misaligned", "instruction access fault", "illegal instruction", "breakpoint", "load address misaligned", "load access fault",
+                                        "store address misaligned", "store access fault", "call from user mode", "call from supervisor mode", "", "call from machine mode", "instruction page fault",
+                                        "load page fault", "", "store page fault"};
+    return cause < std::size(names) && *names[cause] ? names[cause] : "cause " + std::to_string(cause) + ", defined by the chip's maker";
+}
+
+std::string describeFault(const FaultReport::RiscvFault &f)
+{
+    const std::string where = f.address ? " " + at(*f.address) : " the address used";
+    switch (f.cause) {
+    case 0: return "jump to an address that is not aligned";
+    case 1:
+    case 12: return "jump to where no code can run";
+    case 2: return "illegal instruction";
+    case 4: return "unaligned read at" + where;
+    case 6: return "unaligned write at" + where;
+    case 5:
+    case 13: return "nothing that can be read at" + where;
+    case 7:
+    case 15: return "nothing that can be written at" + where;
+    default: return riscvCause(f.cause);
+    }
 }
 
 std::string describeFault(const FaultRegisters &r)

@@ -496,6 +496,8 @@ private:
     std::shared_ptr<probe::FaultReport> m_faultReport;
     std::future<void> m_faultRead;
     CodePlace m_faultPlace;
+    unsigned m_taskRounds = 0, m_taskRoundsBefore = 0; // updates of m_rtos, and as of the last fault
+    QString m_riscvFault; // the same for a RISC-V core that is halted at a fault
     QString m_fault; // what is wrong while the core is in a fault handler, or else empty
     bool m_tasksAsked = false; // whether the round under way is for the tasks as well
     PlotWidget *m_plot;

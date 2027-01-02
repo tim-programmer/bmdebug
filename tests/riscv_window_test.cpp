@@ -3,11 +3,13 @@
 // Usage: riscv_window_test ELF SCREENSHOT_DIR [esp], with BMDEBUG_PROBE set to the serial number of the RP2350's probe
 #include "app/cpu_panel.h"
 #include "app/debugger.h"
+#include "app/fault_dialog.h"
 #include "app/main_window.h"
 #include "app/plot_widget.h"
 #include "app/source_view.h"
 #include "probe/cmsis_dap.h"
 #include "probe/connection.h"
+#include "probe/elf_symbols.h"
 #include "probe/flash.h"
 #include "probe/riscv_memory.h"
 
@@ -153,6 +155,20 @@ int main(int argc, char **argv)
         d.toggleBreakpoint(path, call);
         WAIT(gdb.breakpoints().empty());
         gdb.resume();
+        WAIT(gdb.state() == State::Running);
+
+        // What went wrong, and where.
+        const uint32_t ask = probe::readVariables(argv[1]).at("g_ask").address;
+        FaultDialog *const dialog = w.faultDialog();
+        w.sampler().call([&](probe::Memory &m, probe::RunControl &) { m.write32(ask, 4); });
+        WAIT(halted() && gdb.faulted() && dialog->isVisible());
+        std::printf("%s\n      status: %s\n", qPrintable(dialog->text()), qPrintable(status()));
+        const auto said = dialog->content();
+        CHECK(said.what == (esp ? "Illegal instruction" : "Jump to where no code can run") && said.hint.contains("function pointer") && said.where.contains("no code of this program") && said.where.contains("called from main") && said.canShow);
+        CHECK(status().contains(esp ? "illegal instruction" : "jump to where no code can run") && (!esp || gdb.frames()[size_t(gdb.currentFrame())].function == "main")); // GDB needs to read something there to go on from it
+        dialog->grab().save(shots + (esp ? "/esp-fault.png" : "/riscv-fault.png"));
+        dialog->close();
+        gdb.resume(); // its handler goes on
         WAIT(gdb.state() == State::Running);
         const auto samples = w.history().end();
         WAIT(w.history().end() > samples + 10000); // the plot goes on

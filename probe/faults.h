@@ -5,6 +5,7 @@
 #include <array>
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -49,7 +50,20 @@ struct FaultReport {
         uint32_t sp;
     };
     std::optional<Frame> frame;
+    // Of a RISC-V core, only if it is halted at a fault. The rest is for Cortex-M then.
+    struct RiscvFault {
+        uint32_t cause = 0, value = 0, status = 0; // mcause, mtval and mstatus
+        std::array<uint32_t, 33> registers = {};   // X0 to X31, and the program counter
+        std::optional<uint32_t> address;           // of the access, which not all cores tell: then from the instruction
+    };
+    bool riscv = false;
+    std::optional<RiscvFault> riscvFault;
 };
+// The address that a RISC-V instruction for memory would use, given X0 to X31. Nothing for other instructions.
+std::optional<uint32_t> riscvAccess(uint32_t instruction, std::span<const uint32_t> registers);
+std::string describeFault(const FaultReport::RiscvFault &f);
+std::string riscvCause(uint32_t cause); // as the architecture names them, such as "load access fault"
+
 // Changes nothing. Throws if not even ICSR can be read.
 FaultReport readFaultReport(Memory &memory, RunControl &core);
 

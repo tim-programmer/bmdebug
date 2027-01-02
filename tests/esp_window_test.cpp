@@ -2,9 +2,11 @@
 // Usage: esp_window_test ELF SCREENSHOT_DIR, with the ELF of poc/espidf in its build folder. That is programmed into the flash, which overwrites what
 // is there, unless it was built with poc/espidf/ram.defaults: then it goes into the RAM, and the program in flash is started again at the end.
 #include "app/debugger.h"
+#include "app/fault_dialog.h"
 #include "app/main_window.h"
 #include "app/task_panel.h"
 #include "probe/connection.h"
+#include "probe/elf_symbols.h"
 #include "probe/live_sampler.h"
 #include "probe/log.h"
 
@@ -105,8 +107,35 @@ int main(int argc, char **argv)
         gdb.showCore();
         WAIT(gdb.shownTask().isEmpty() && !gdb.frames().empty());
         CHECK(!gdb.frames().empty() && gdb.frames().back().function == "vPortTaskWrapper");
-        QTest::keyClick(&w, Qt::Key_F8);
-        WAIT(gdb.state() == State::Running);
+
+        // Crashes, which halt before the handler of ESP-IDF.
+        const uint32_t crash = probe::readVariables(argv[1]).at("g_crash").address;
+        FaultDialog *const dialog = w.faultDialog();
+        for (const uint32_t how : {2u, 1u}) { // an illegal instruction, and abort()
+            gdb.resume();
+            WAIT(gdb.state() == State::Running);
+            w.sampler().call([&](probe::Memory &m, probe::RunControl &) { m.write32(crash, how); });
+            WAIT(gdb.state() == State::Halted && gdb.faulted() && dialog->isVisible());
+            std::printf("%s\n", qPrintable(dialog->text()));
+            const auto said = dialog->content();
+            CHECK(said.what == (how == 1 ? "The program gave up by itself, with abort() or a failed assert" : "Illegal instruction"));
+            CHECK(said.where.contains("slow (main.c:") && said.where.contains("in the task slow") && said.canShow);
+            CHECK(gdb.frames()[size_t(gdb.currentFrame())].function == "slow" && gdb.frames().back().function == "vPortTaskWrapper");
+            dialog->close();
+            w.sampler().call([&](probe::Memory &m, probe::RunControl &c) {
+                m.write32(crash, 0);
+                if (how == 2) // go past it
+                    c.writeRegister(probe::RunControl::kRiscvPc, c.pc() + 4);
+            });
+            if (how == 1) {
+                gdb.resume(); // its handler has the program halt there once more
+                WAIT(gdb.state() == State::Running);
+                WAIT(gdb.state() == State::Halted);
+                QTest::qWait(300);
+                std::printf("      after going on: %s, %zu frames\n", gdb.frames().empty() ? "?" : qPrintable(gdb.frames()[0].function), gdb.frames().size());
+                CHECK(!gdb.faulted());
+            }
+        }
         w.stop();
         WAIT(sampler.status().state != probe::LiveSampler::State::Running);
         for (const auto &l : probe::takeLog())

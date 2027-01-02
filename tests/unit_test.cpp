@@ -2626,6 +2626,16 @@ private slots:
             ram.words[4] = 0x60000000; // no code
             QVERIFY(!readSavedRegisters(ram, *back));
         }
+        { // where a RISC-V instruction reads or writes, as encoded by the assembler
+            std::vector<uint32_t> x(32);
+            for (uint32_t i = 1; i < 32; i++)
+                x[i] = 0x1000 * i;
+            const std::pair<uint32_t, uint32_t> cases[] = {{0xffc5a503u, 0xaffcu}, {0xfcae2e23u, 0x1bfdcu}, {0x7ff94503u, 0x127ffu}, {0x80a89023u, 0x10800u}, {0x42e8u, 0xd044u}, {0xdc68u, 0x807cu}, {0x557eu, 0x20fcu}, {0xc5aau, 0x20c8u}, {0x81e8u, 0xb003u}, {0x85e8u, 0xb002u}, {0x8bc8u, 0xf001u}, {0x8fa8u, 0xf002u}, {0x00b6252fu, 0xc000u}, {0x1009a52fu, 0x13000u}};
+            for (const auto &[code, address] : cases)
+                QCOMPARE(probe::riscvAccess(code, x).value_or(1), address);
+            for (const uint32_t code : {0x00b50533u, 0x0001u, 0x8082u, 0x952eu}) // add, nop, ret, and a short add
+                QVERIFY(!probe::riscvAccess(code, x));
+        }
         const auto plain = probe::savedContextFrom("0x20000040");
         QVERIFY(plain && plain->pointer == 0x20000040 && plain->order == SavedContext::Order::Stack);
         for (const char *bad : {"", "x", "20000000 rtx", "20000000 other 1", "20000000 zephyr 1 2", "20000000 rtx 1 2"})

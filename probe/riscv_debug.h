@@ -3,6 +3,7 @@
 #include "probe/riscv_memory.h"
 #include "probe/run_control.h"
 
+#include <chrono>
 #include <functional>
 #include <optional>
 #include <vector>
@@ -38,7 +39,9 @@ public:
     void clearBreakpoint(uint32_t address) override;
     void setWatchpoint(uint32_t address, uint32_t size, Access access) override;
     void clearWatchpoint(uint32_t address, uint32_t size, Access access) override;
-    void catchFaults(bool) override { } // they go to the program's handler
+    // With a breakpoint where the program has its handler, if one is free. Where that is can only be read while the core is halted, so some time after
+    // a reset it halts for a moment to look. At a fault, the registers are those of the code that caused it, and the handler runs if the core goes on.
+    void catchFaults(bool on) override;
     bool catchResets(bool on) override;
     void leaveHalted() override;
     void detach() override;
@@ -50,6 +53,7 @@ private:
         uint32_t address = 0, size = 0; // 0 for a breakpoint
         Access access = Access::Any;
         bool used = false;
+        bool faults = false; // for the handler
     };
     uint32_t status() { return m_mem.module(0x11); }
     void command(uint32_t bits) { m_mem.setModule(0x10, m_mem.control() | bits); }
@@ -67,12 +71,20 @@ private:
     size_t freeTrigger();
     void clearAll();
     bool skipEbreak();
+    void placeCatch(); // these need the core to be halted
+    void dropCatch();
+    bool atHandler();  // it just got there
 
     RiscvMemory &m_mem;
     std::vector<Trigger> m_triggers;
     bool answer();
     bool m_ebreaks = false, m_leaving = false; // EBREAK halts the core
     uint32_t m_crashAt = 0; // the program wants to halt there, with the first trigger
+    bool m_catching = false; // faults
+    bool m_atFault = false;  // halted before the handler, which is where its own program counter is
+    uint32_t m_faultPc = 0, m_notAt = 0; // no catching with a handler at the latter, which has to do with more than faults
+    int m_otherTraps = 0;
+    std::optional<std::chrono::steady_clock::time_point> m_lookAt; // for the handler, after a reset
     bool m_told = false;   // about watchpoints that the program did not get
     bool m_found = false;  // the triggers
     bool m_watches = false; // they can also compare addresses of data

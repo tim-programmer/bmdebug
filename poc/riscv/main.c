@@ -24,7 +24,7 @@ volatile live_t g_live;
 volatile uint32_t g_far[4][256]; /* [i][0]: the counter plus i */
 volatile uint32_t g_loops;       /* rounds of the main loop since the start */
 volatile uint32_t g_depth;       /* of the last call to descend() */
-volatile uint32_t g_ask;         /* the host sets it: 1 runs into an EBREAK, 2 into an illegal instruction, 3 reads a bad address */
+volatile uint32_t g_ask;         /* the host sets it: 1 runs into an EBREAK, 2 into an illegal instruction, 3 reads a bad address, 4 calls one, 5 uses ECALL ten times */
 volatile uint32_t g_answered;
 volatile uint32_t g_trapped;     /* mcause of the last exception */
 __attribute__((used)) volatile uint32_t g_tick_hz = TICK_HZ;
@@ -64,10 +64,11 @@ __attribute__((noinline)) void tick(uint32_t n)
 /* Notes what happened, and goes on after the instruction. */
 __attribute__((interrupt("machine"), aligned(256))) static void trap(void)
 {
-    uint32_t cause, at;
-    __asm volatile("csrr %0, mcause\n csrr %1, mepc" : "=r"(cause), "=r"(at));
+    uint32_t cause, at, from;
+    __asm volatile("csrr %0, mcause\n csrr %1, mepc\n mv %2, ra" : "=r"(cause), "=r"(at), "=r"(from));
     g_trapped = cause;
-    at += (*(volatile uint16_t *)at & 3u) == 3u ? 4u : 2u;
+    if (at == 0xF0000000u) at = from; /* there is no instruction there */
+    else at += (*(volatile uint16_t *)at & 3u) == 3u ? 4u : 2u;
     __asm volatile("csrw mepc, %0" : : "r"(at));
 }
 
@@ -129,6 +130,8 @@ int main(void)
             if (ask == 1) __asm volatile("ebreak");
             if (ask == 2) __asm volatile(".half 0");
             if (ask == 3) (void)REG(BAD_ADDRESS);
+            if (ask == 4) ((void (*)(void))0xF0000000u)();
+            if (ask == 5) for (int i = 0; i < 10; i++) __asm volatile("ecall");
             g_answered = ask;
         }
         if ((int32_t)(cycles() - next) < 0) continue;

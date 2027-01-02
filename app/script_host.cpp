@@ -708,8 +708,12 @@ QJsonObject ScriptHost::state()
             reason = c.reason();
             pc = c.pc();
         }
-        if (c.riscv())
+        if (c.riscv()) {
+            if (reason == RunControl::Reason::Fault)
+                if (const auto report = readFaultReport(m, c); report.riscvFault)
+                    fault = describeFault(*report.riscvFault);
             return;
+        }
         try {
             for (const uint32_t w : words)
                 values.push_back(m.read32(w));

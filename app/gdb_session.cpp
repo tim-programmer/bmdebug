@@ -458,6 +458,17 @@ void GdbSession::refresh()
                 m_epoch++;
                 readLocals();
             }
+        } else if (m_faulted && std::none_of(m_frames.begin(), m_frames.end(), [](const Frame &f) { return f.function == QLatin1String("<signal handler called>"); })) {
+            // A RISC-V core halts where it went wrong. Or nowhere, or in what programs call on purpose to end.
+            static const QStringList ends{"panic_abort", "esp_system_abort", "abort", "__assert_func", "__assert"};
+            size_t i = 0;
+            while (i < m_frames.size() && (m_frames[i].file.isEmpty() || ends.contains(m_frames[i].function)))
+                i++;
+            if (i > 0 && i < m_frames.size()) {
+                m_frame = int(i);
+                m_epoch++;
+                readLocals();
+            }
         } else if (m_faulted)
             for (size_t i = 0; i + 1 < m_frames.size(); i++)
                 if (m_frames[i].function == QLatin1String("<signal handler called>")) {

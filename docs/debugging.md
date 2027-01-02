@@ -195,14 +195,18 @@ extension of VS Code put theirs. To use another one, set `gdbRiscv` in the same 
 
 What is different:
 
-- **Times of samples** come from the chip's TIMER0, as the core's cycle counter cannot be read while it runs. They are right to some 0.02 ms. That timer has to
+- **Times of samples** come from the chip's TIMER0, as the core's cycle counter cannot be read while it runs. They are right to some 0.04 ms. That timer has to
   run at 1 MHz, which the Pico SDK sees to. Otherwise, and while a stream is read too, the computer's clock is used, which is right to about 0.1 ms.
 - There are 4 breakpoints, and **no watchpoints**. Setting a breakpoint while the core runs halts it for some milliseconds.
 - There is **no profile, no SWO and no interrupt row**, as the cores have nothing to tell that with.
 - **Programming**: choose the chip *RP2350*, as for its Arm cores. The ELF says which cores it is for. If the chip runs the others, the app resets it to run
   those and connects again, and the plot goes on. It is slower than through the Arm cores, as the boot ROM emulates Arm code for it and the flash is read back more slowly.
 - **The chip can change its cores by itself**, such as when a reset starts a program for the other ones. The app then connects again too. GDB has to start anew for that.
-- Faults go to the program's own handler. Once halted, *mcause*, *mepc* and *mtval* among the registers tell about the last one.
+- **Faults** are explained as on Arm cores, see [Faults](#faults), and the core halts where it went wrong, with the registers as they were. Continue has the
+  program's handler run. That takes one of the 4 breakpoints while it is free, at the address of the handler, which the app looks up by halting the core for a
+  moment: as GDB connects, and 0.3 s after a reset. If the program uses the same address for interrupts, or calls of the system (`ecall`) come by there, as with
+  some RTOS, the app gives up on that and says so in the log. Programs of the Pico SDK and ESP-IDF have a table, which keeps interrupts apart. Without GDB,
+  faults are not noticed.
 - Snapshots do not work yet, and the call stacks of waiting tasks only with [ESP-IDF](#esp32-c6).
 
 Checked with `poc/riscv` in RAM, by `riscv_test` and `riscv_window_test`, and with a program of the Pico SDK on both cores in flash (`poc/rp2040/flash`), by
@@ -222,7 +226,7 @@ other, and 7,900 of 4 words apart. The clock can be chosen as for SWD; more than
 - **Refused**: chips that encrypt their flash or only start signed programs (secure boot). Use ESP-IDF's tools for those.
 - **GDB's `load`** through Serve GDB does not program this chip, as GDB would write what the ELF describes.
 - **Programs of ESP-IDF** notice the debugger, and ask it for things by halting ("semihosting"). The app answers, and lets them go on. If one crashes, it halts where
-  that was, and its own reason, if it gives one, is in the log. Watchpoints that a program wants for itself, such as to guard stacks, it does not get.
+  that was. Without **Any fault**, or if Continue has its handler run, its own reason, if it gives one, is in the log. Watchpoints that a program wants for itself, such as to guard stacks, it does not get.
 - **Stop at main** stops at `app_main`. The tasks of ESP-IDF's FreeRTOS are shown, and where waiting ones are, as on Arm cores.
 - While the core is halted, the app has the chip's **watchdogs** wait, so that it does not start over. They go on with the program.
 - **Times of samples** come from the chip's system timer, and are right to about 0.1 ms. While a stream is read too, the computer's clock is used, which is

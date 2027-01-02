@@ -27,6 +27,7 @@ constexpr uint32_t kCompare = 2u << 28 | 1u << 27 | 1u << 12 | 1u << 6 | 1u << 3
 
 constexpr unsigned kS0 = 8;
 using Clock = std::chrono::steady_clock;
+constexpr auto kSettled = std::chrono::milliseconds(300); // after a reset, for the program to have its handler in place
 
 uint32_t csrOf(uint8_t number)
 {
@@ -71,6 +72,9 @@ void RiscvDebug::noteRestart()
     command(0);
     m_restarts++;
     m_crashAt = 0;
+    m_atFault = false;
+    m_notAt = 0;
+    m_lookAt = Clock::now() + kSettled;
     // It took the triggers along.
     if (std::any_of(m_triggers.begin(), m_triggers.end(), [](const Trigger &t) { return t.used; }))
         halted([this] {
@@ -164,6 +168,20 @@ RiscvDebug::State RiscvDebug::state()
             m_crashAt = 0;
             writeTrigger(0);
         }
+        if (atHandler() && !m_atFault) { // for something else, which is no business of ours
+            m_hold = true;
+            step();
+            m_stepped = false;
+            if (!m_atFault) {
+                m_hold = false;
+                go(false);
+                return State::Running;
+            }
+        }
+    }
+    if (!(s & kHalted) && m_catching && m_lookAt && Clock::now() > *m_lookAt) {
+        m_lookAt.reset();
+        halted([] { }); // looks as it goes on
     }
     m_hold = m_hold || (s & kHalted);
     if (s & kHalted)
@@ -218,8 +236,65 @@ bool RiscvDebug::answer()
     return true;
 }
 
+// Exceptions have an address of their own if the handler is a table, as in programs of ESP-IDF and the Pico SDK. Otherwise interrupts get there too.
+void RiscvDebug::placeCatch()
+{
+    findTriggers();
+    const uint32_t handler = csr(csrOf(uint8_t(Csr::Mtvec))) & ~3u;
+    const auto old = std::find_if(m_triggers.begin(), m_triggers.end(), [](const Trigger &t) { return t.faults; });
+    if (old != m_triggers.end() && (old->address == handler || m_lookAt)) // after a reset, most likely the program will use the same again
+        return;
+    dropCatch();
+    if (!handler || handler == m_notAt)
+        return;
+    const auto slot = std::find_if(m_triggers.rbegin(), m_triggers.rend(), [](const Trigger &t) { return !t.used; });
+    if (slot == m_triggers.rend())
+        return;
+    *slot = {handler, 0, Access::Any, true, true};
+    writeTrigger(size_t(m_triggers.rend() - slot) - 1);
+}
+
+void RiscvDebug::dropCatch()
+{
+    for (size_t i = 0; i < m_triggers.size(); i++)
+        if (m_triggers[i].faults) {
+            m_triggers[i] = {};
+            writeTrigger(i);
+        }
+}
+
+void RiscvDebug::catchFaults(bool on)
+{
+    if (on == m_catching)
+        return;
+    m_catching = on;
+    m_notAt = 0;
+    halted([this] { m_catching ? placeCatch() : dropCatch(); });
+}
+
+bool RiscvDebug::atHandler()
+{
+    const auto slot = std::find_if(m_triggers.begin(), m_triggers.end(), [](const Trigger &t) { return t.faults; });
+    if (m_atFault || slot == m_triggers.end() || csr(DPC) != slot->address)
+        return m_atFault;
+    const uint32_t cause = csr(csrOf(uint8_t(Csr::Mcause)));
+    if (!(cause >> 31) && ((cause & 0xFFF) < 8 || (cause & 0xFFF) > 11)) {
+        m_faultPc = csr(csrOf(uint8_t(Csr::Mepc)));
+        return m_atFault = true;
+    }
+    if (++m_otherTraps >= 3) { // it would take a millisecond each time
+        m_otherTraps = 0;
+        m_notAt = slot->address;
+        dropCatch();
+        log("Faults are not caught before their handler, as this program uses the same one for interrupts or calls of the system");
+    }
+    return true;
+}
+
 RiscvDebug::Reason RiscvDebug::reason(uint32_t *address)
 {
+    if (m_atFault)
+        return Reason::Fault;
     if (m_atReset)
         return Reason::Reset;
     switch (csr(DCSR) >> 6 & 7) {
@@ -284,6 +359,8 @@ void RiscvDebug::halt()
 
 void RiscvDebug::go(bool single)
 {
+    if (m_catching && !single && !m_leaving)
+        placeCatch();
     m_ebreaks = !m_leaving;
     const uint32_t d = csr(DCSR), wanted = (d & ~(kStepOne | kEbreaks)) | (m_leaving ? 0 : kEbreaks) | (single ? kStepOne : 0);
     if (d != wanted)
@@ -323,6 +400,7 @@ void RiscvDebug::step()
         throw std::runtime_error("the core is running");
     m_atReset = false;
     m_stepped = true;
+    m_atFault = false; // so into the handler
     if (skipEbreak()) {
         setCsr(DCSR, (csr(DCSR) & ~(7u << 6)) | 4u << 6); // that was the step
         return;
@@ -340,6 +418,7 @@ void RiscvDebug::step()
     go(true);
     for (const size_t i : off)
         writeTrigger(i);
+    atHandler();
 }
 
 void RiscvDebug::resume()
@@ -347,10 +426,15 @@ void RiscvDebug::resume()
     m_hold = false;
     if (state() != State::Halted)
         return;
+    m_atFault = false;
     skipEbreak();
     const uint32_t at = pc();
     if ((csr(DCSR) >> 6 & 7) == 2 || std::any_of(m_triggers.begin(), m_triggers.end(), [&](const Trigger &t) { return t.used && !t.size && t.address == at; }))
         step();
+    if (m_atFault) { // at the very next instruction
+        m_hold = true;
+        return;
+    }
     m_stepped = m_atReset = false;
     m_hold = false; // state() sets it
     go(false);
@@ -360,8 +444,10 @@ void RiscvDebug::reset(bool stop)
 {
     m_resets++;
     m_hold = false; // until it is through
-    m_found = m_atReset = m_stepped = false;
+    m_found = m_atReset = m_stepped = m_atFault = false;
     m_crashAt = 0;
+    m_notAt = 0;
+    m_lookAt = Clock::now() + kSettled;
     m_mem.restartChip(stop || m_catchingResets);
     if (stop || m_catchingResets)
         waitFor(kHalted, "the core did not halt after the reset");
@@ -441,6 +527,8 @@ uint32_t RiscvDebug::readRegister(uint8_t number)
 {
     if (!(status() & kHalted))
         throw std::runtime_error("the core is running");
+    if (number == kRiscvPc && m_atFault)
+        return m_faultPc;
     return number == 0 ? 0 : number < 32 ? general(number) : csr(csrOf(number));
 }
 
@@ -468,6 +556,10 @@ void RiscvDebug::writeRegister(uint8_t number, uint32_t value)
 {
     if (number == 0)
         return;
+    if (number == kRiscvPc && std::exchange(m_atFault, false)) { // it goes on somewhere else, as if there had been no fault
+        const uint32_t mstatus = csrOf(uint8_t(Csr::Mstatus)), now = csr(mstatus);
+        setCsr(mstatus, (now & ~8u) | (now >> 4 & 8u));
+    }
     number < 32 ? setGeneral(number, value) : setCsr(csrOf(number), value);
 }
 
@@ -522,7 +614,9 @@ unsigned RiscvDebug::watchpoints()
 
 size_t RiscvDebug::freeTrigger()
 {
-    const auto slot = std::find_if(m_triggers.begin(), m_triggers.end(), [](const Trigger &t) { return !t.used; });
+    auto slot = std::find_if(m_triggers.begin(), m_triggers.end(), [](const Trigger &t) { return !t.used; });
+    if (slot == m_triggers.end()) // what the user wants comes first
+        slot = std::find_if(m_triggers.begin(), m_triggers.end(), [](const Trigger &t) { return t.faults; });
     if (slot == m_triggers.end())
         throw std::runtime_error("all " + std::to_string(m_triggers.size()) + " hardware breakpoints are in use");
     return size_t(slot - m_triggers.begin());
@@ -531,7 +625,7 @@ size_t RiscvDebug::freeTrigger()
 void RiscvDebug::setBreakpoint(uint32_t address)
 {
     address &= ~1u;
-    if (std::any_of(m_triggers.begin(), m_triggers.end(), [&](const Trigger &t) { return t.used && !t.size && t.address == address; }))
+    if (std::any_of(m_triggers.begin(), m_triggers.end(), [&](const Trigger &t) { return t.used && !t.faults && !t.size && t.address == address; }))
         return;
     halted([&] {
         findTriggers();
@@ -563,7 +657,7 @@ void RiscvDebug::setWatchpoint(uint32_t address, uint32_t size, Access access)
 void RiscvDebug::clearWatchpoint(uint32_t address, uint32_t size, Access access)
 {
     for (size_t i = 0; i < m_triggers.size(); i++)
-        if (Trigger &t = m_triggers[i]; t.used && t.address == address && t.size == size && t.access == access) {
+        if (Trigger &t = m_triggers[i]; t.used && !t.faults && t.address == address && t.size == size && t.access == access) {
             t.used = false;
             halted([&] { writeTrigger(i); });
             return;
@@ -587,6 +681,7 @@ void RiscvDebug::clearAll()
 
 void RiscvDebug::leaveHalted()
 {
+    catchFaults(false);
     if (m_catchingResets)
         catchResets(false);
     clearAll();

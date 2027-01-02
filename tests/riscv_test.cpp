@@ -4,6 +4,7 @@
 #include "probe/cmsis_dap.h"
 #include "probe/connection.h"
 #include "probe/elf_symbols.h"
+#include "probe/faults.h"
 #include "probe/flash.h"
 #include "probe/jlink.h"
 #include "probe/live_sampler.h"
@@ -197,6 +198,61 @@ int main(int argc, char **argv)
             m.write32(ask, 3);
             pause(5);
             CHECK(m.read32(answered) == 3 && m.read32(trapped) == (esp ? 2 : 5) && counts()); // the ESP32-C6 just reads 0 there. Others: load access fault
+
+            // The same again, but halting before the program's handler.
+            core.catchFaults(true);
+            const auto described = [&] {
+                const auto r = readFaultReport(m, core);
+                return r.riscvFault ? describeFault(*r.riscvFault) : std::string("no fault");
+            };
+            struct Wrong { uint32_t what, cause; const char *text; };
+            for (const Wrong &w : {Wrong{2, 2, "illegal instruction"}, Wrong{3, 5, "nothing that can be read at 0x30000000"}, Wrong{4, esp ? 2u : 1u, esp ? "illegal instruction" : "jump to where no code can run"}}) {
+                if (esp && w.what == 3)
+                    continue;
+                m.write32(trapped, 0);
+                m.write32(ask, w.what);
+                pause(5);
+                CHECK(core.state() == State::Halted && core.reason() == Reason::Fault && m.read32(trapped) == 0);
+                const uint32_t at_ = core.pc(), ra = core.readRegister(1);
+                std::printf("      %s, at 0x%08x\n", described().c_str(), at_);
+                CHECK(described() == w.text && (w.what == 4 ? at_ == 0xF0000000 && ra - ram < 0x10000 : at_ - ram < 0x10000));
+                if (w.what == 2)
+                    CHECK(m.readUnit(at_, 2) == 0);
+                core.step(); // into the handler
+                CHECK(core.state() == State::Halted && core.reason() == Reason::Step && core.pc() != at_ && m.read32(trapped) == 0);
+                core.resume();
+                pause(5);
+                CHECK(core.state() == State::Running && m.read32(answered) == w.what && m.read32(trapped) == w.cause && counts());
+            }
+            m.write32(ask, 2); // a step that ends in a fault, and then a way around it
+            pause(5);
+            CHECK(core.state() == State::Halted && core.reason() == Reason::Fault);
+            const uint32_t bad = core.pc();
+            m.write32(trapped, 0);
+            core.writeRegister(RunControl::kRiscvPc, bad);
+            core.step();
+            CHECK(core.reason() == Reason::Fault && core.pc() == bad);
+            core.writeRegister(RunControl::kRiscvPc, bad + 2);
+            CHECK(core.pc() == bad + 2);
+            core.resume();
+            pause(5);
+            CHECK(core.state() == State::Running && m.read32(answered) == 2 && m.read32(trapped) == 0 && counts());
+            for (uint32_t i = 0; i < 4; i++) // all breakpoints can still be used
+                core.setBreakpoint(ram + 0x20000 + 4 * i);
+            for (uint32_t i = 0; i < 4; i++)
+                core.clearBreakpoint(ram + 0x20000 + 4 * i);
+            m.write32(ask, 0);
+            pause(5);
+            m.write32(ask, 2);
+            pause(5);
+            CHECK(core.state() == State::Halted && core.reason() == Reason::Fault); // and then it is back
+            core.resume();
+            pause(5);
+            m.write32(ask, 5); // none of these is a fault
+            for (int i = 0; i < 20; i++)
+                pause(5), core.state();
+            CHECK(core.state() == State::Running && m.read32(answered) == 5 && m.read32(trapped) == 11 && counts());
+            core.catchFaults(false);
 
             core.reset(true);
             CHECK(core.riscv() && core.state() == State::Halted && core.reason() == Reason::Reset && core.pc() - rom < 0x8000 && !counts());

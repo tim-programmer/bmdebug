@@ -1680,7 +1680,7 @@ void MainWindow::updateValues(const probe::LiveSampler::Status &status)
         m_registers->showValues(*snapshot);
         checkRtt(*snapshot);
         const auto faults = probe::readFaults(*snapshot);
-        m_fault = faults && probe::inFaultHandler(*faults) ? QString::fromStdString(probe::describeFault(*faults)) : QString();
+        m_fault = faults && probe::inFaultHandler(*faults) ? QString::fromStdString(probe::describeFault(*faults)) : m_riscvFault;
         // Not every reset breaks the connection. Reading the flag has cleared it, so pass it on.
         uint8_t debug[4];
         if (snapshot->read(kDhcsr, 4, debug) == probe::Snapshot::Result::Ok && (debug[3] & 2))
@@ -1696,6 +1696,7 @@ void MainWindow::updateValues(const probe::LiveSampler::Status &status)
         checkPlace(word(kPcsr).value_or(0), status);
         if (m_rtos && m_tasksAsked) {
             m_rtos->update(*snapshot);
+            m_taskRounds++;
             m_tasks->show(*m_rtos);
             if (m_taskHistory.variables().empty() && m_counted.update(*m_rtos, double(m_countTimer.elapsed()) / 1000))
                 m_tasks->setLoad(m_counted.load());

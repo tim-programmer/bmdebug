@@ -1,4 +1,5 @@
 #include "app/cpu_panel.h"
+#include "probe/faults.h"
 
 #include <QFontDatabase>
 #include <QLabel>
@@ -33,13 +34,11 @@ QString CpuPanel::meaning(const QString &name, uint32_t v)
     } else if (name == QLatin1String("mstatus")) {
         parts << (v & 8 ? tr("interrupts on") : tr("interrupts off"));
     } else if (name == QLatin1String("mcause")) {
-        static const char *const causes[] = {"instruction address misaligned", "instruction access fault", "illegal instruction", "breakpoint", "load address misaligned", "load access fault",
-                                             "store address misaligned", "store access fault", "call from user mode", nullptr, nullptr, "call from machine mode"};
         const uint32_t cause = v & 0x7FFFFFFF;
         if (v >> 31)
             parts << (cause == 3 ? tr("software interrupt") : cause == 7 ? tr("timer interrupt") : cause == 11 ? tr("external interrupt") : tr("interrupt %1").arg(cause));
         else if (v) // after a reset it is 0, too
-            parts << (cause < std::size(causes) && causes[cause] ? QLatin1String(causes[cause]) : tr("exception %1").arg(cause));
+            parts << QString::fromStdString(probe::riscvCause(cause & 0xFFF));
     } else if (name == QLatin1String("lr") && v >= 0xFFFFFF00) {
         parts << tr("return from an exception to %1, on %2").arg(v & 8 ? tr("thread mode") : tr("a handler"), v & 4 ? QStringLiteral("psp") : QStringLiteral("msp"));
     }

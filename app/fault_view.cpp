@@ -3,6 +3,7 @@
 #include "app/fault_dialog.h"
 #include "app/log_panel.h"
 #include "app/main_window.h"
+#include "app/task_panel.h"
 #include "probe/rtos.h"
 
 #include <QAction>
@@ -33,6 +34,27 @@ static QString hintFor(const probe::FaultRegisters &r)
         return FaultDialog::tr("Often a function pointer that is null, not set yet or overwritten, or a return address that was overwritten on the stack. LR tells where it came from.");
     if (bit(16))
         return FaultDialog::tr("Also what comes of running into data, or of code for another core.");
+    return {};
+}
+
+static QString riscvWhat(const probe::FaultReport::RiscvFault &f, const std::vector<GdbSession::Frame> &frames)
+{
+    for (size_t i = 0; i < frames.size() && i < 4; i++) // an instruction that does not exist is how this ends
+        if (const QString &name = frames[i].function; name == QLatin1String("abort") || name == QLatin1String("__assert_func") || name == QLatin1String("panic_abort"))
+            return FaultDialog::tr("the program gave up by itself, with abort() or a failed assert");
+    return QString::fromStdString(probe::describeFault(f));
+}
+
+static QString jumpHint() { return FaultDialog::tr("Often a function pointer that is null, not set yet or overwritten, or a return address that was overwritten on the stack. RA tells where it came from."); }
+
+static QString hintFor(const probe::FaultReport::RiscvFault &f)
+{
+    if (f.cause <= 1 || f.cause == 12)
+        return jumpHint();
+    if (f.cause == 2)
+        return FaultDialog::tr("Also what comes of running into data, of code for another core, or of __builtin_trap(), which compilers put where code should never get.");
+    if (f.address && *f.address < 0x1000)
+        return FaultDialog::tr("An address this low usually comes from a null pointer.");
     return {};
 }
 
@@ -69,7 +91,7 @@ void MainWindow::updateFault(const probe::LiveSampler::Status &status)
     if (passing)
         return;
     const bool withGdb = halted && gdb.state() == GdbSession::State::Halted;
-    const bool fault = connected && (!m_fault.isEmpty() || (halted ? withGdb ? gdb.faulted() : status.haltReason == probe::RunControl::Reason::Fault
+    const bool fault = connected && ((!status.riscv && !m_fault.isEmpty()) || (halted ? withGdb ? gdb.faulted() : status.haltReason == probe::RunControl::Reason::Fault
                                                                    : status.core == probe::RunControl::State::LockedUp));
     m_explainFault->setEnabled(fault);
     if (!fault) {
@@ -78,16 +100,22 @@ void MainWindow::updateFault(const probe::LiveSampler::Status &status)
         m_faultKey.clear();
         m_faultWanted = false;
         m_faultRead = {};
+        if (!std::exchange(m_riscvFault, {}).isEmpty())
+            m_fault.clear();
         return;
     }
     if (!m_faultSince.isValid()) {
         m_faultSince.start();
+        m_taskRoundsBefore = m_taskRounds;
         m_faultWanted = m_faultDialog->always()->isChecked() && !m_scripted;
     }
     // Once GDB has the call stack. And a handler that puts things right is nobody's business.
     if (!halted ? m_faultSince.elapsed() < 400 : gdb.state() == GdbSession::State::Connecting || (withGdb && gdb.frames().empty()))
         return;
-    if (!m_faultWanted && !m_faultDialog->isVisible())
+    // Nor before the tasks are those of now. One round of reading them may have been under way.
+    if (halted && m_rtos && m_rtos->started() && m_tasks->isVisible() && m_taskRounds - m_taskRoundsBefore < 2 && m_faultSince.elapsed() < 1500)
+        return;
+    if (!m_faultWanted && !m_faultDialog->isVisible() && !(status.riscv && m_riscvFault.isEmpty())) // the status bar shows it too
         return;
     const QString key = QStringLiteral("%1 %2 %3 %4").arg(halted).arg(halted ? status.pc : 0).arg(withGdb).arg(int(status.core));
     if (key != m_faultKey && !m_faultRead.valid()) {
@@ -102,6 +130,10 @@ void MainWindow::updateFault(const probe::LiveSampler::Status &status)
         return;
     try {
         m_faultRead.get();
+        if (m_faultReport->riscvFault)
+            m_fault = m_riscvFault = riscvWhat(*m_faultReport->riscvFault, gdb.frames());
+        if (!m_faultWanted && !m_faultDialog->isVisible())
+            return;
         m_faultWanted = false;
         showFault(*m_faultReport, withGdb, status.core == probe::RunControl::State::LockedUp);
     } catch (const std::exception &) { // the status bar says what is wrong with the connection
@@ -123,8 +155,19 @@ void MainWindow::showFault(const probe::FaultReport &report, bool withGdb, bool 
     else if (!report.halted)
         c.note = tr("The core still runs, in its fault handler. What it was doing before can be read once it is halted.");
 
-    c.faults.push_back({QStringLiteral("ICSR"), hex(r.icsr), tr("in %1").arg(exceptionName(active))});
-    if (!report.small) {
+    if (const auto &f = report.riscvFault) {
+        c.what = riscvWhat(*f, gdb.frames());
+        c.what[0] = c.what[0].toUpper();
+        c.hint = c.what.contains(QLatin1String("abort()")) ? QString() : hintFor(*f);
+        c.faults.push_back({QStringLiteral("mcause"), hex(f->cause), QString::fromStdString(probe::riscvCause(f->cause))});
+        c.faults.push_back({QStringLiteral("mtval"), hex(f->value), f->value ? f->cause == 2 ? tr("the instruction") : tr("the address") : tr("not all cores tell more here")});
+        if (f->address && !f->value)
+            c.faults.push_back({tr("address"), hex(*f->address), tr("of the access, by the instruction and its registers")});
+        c.faults.push_back({QStringLiteral("mstatus"), hex(f->status), f->status >> 7 & 1 ? tr("interrupts were on") : tr("interrupts were off, as in a handler or a critical section")});
+    } else {
+        c.faults.push_back({QStringLiteral("ICSR"), hex(r.icsr), tr("in %1").arg(exceptionName(active))});
+    }
+    if (!report.small && !report.riscv) {
         const auto add = [&](const char *name, uint32_t value) {
             c.faults.push_back({QLatin1String(name), hex(value), {}});
             for (const auto &b : probe::faultBits(name, value))
@@ -160,7 +203,31 @@ void MainWindow::showFault(const probe::FaultReport &report, bool withGdb, bool 
         if (m_faultPlace.function.isEmpty())
             c.where = tr("At %1, which is no code of this program").arg(hex(report.frame->words[6]));
     }
-    if (report.halted && m_rtos && m_rtos->started() && m_rtos->doubt().empty())
+    if (const auto &f = report.riscvFault) {
+        static const char *const names[] = {"zero", "RA", "SP", "GP", "TP", "T0", "T1", "T2", "S0", "S1", "A0", "A1", "A2", "A3", "A4", "A5",
+                                            "A6", "A7", "S2", "S3", "S4", "S5", "S6", "S7", "S8", "S9", "S10", "S11", "T3", "T4", "T5", "T6"};
+        const auto &x = f->registers;
+        c.saved.push_back({QStringLiteral("PC"), hex(x[32]), nameOfCode(x[32])});
+        c.saved.push_back({QStringLiteral("RA"), hex(x[1]), nameOfCode(x[1] - 2)}); // behind the call
+        for (size_t i = 2; i < 32; i++)
+            c.saved.push_back({QLatin1String(names[i]), hex(x[i]), {}});
+        m_faultPlace = placeOf(x[32]);
+        c.where = m_faultPlace.function.isEmpty() ? tr("At %1, which is no code of this program").arg(hex(x[32])) : tr("At %1").arg(nameOfCode(x[32]));
+        // The same that the source view shows, such as what called abort().
+        if (const int shown = gdb.currentFrame(); withGdb && shown > 0 && size_t(shown) < gdb.frames().size())
+            if (const auto &at = gdb.frames()[size_t(shown)]; at.line > 0) {
+                m_faultPlace = {at.function, gdb.nameInElf(at.file), at.line};
+                c.where += tr(", called from %1 (%2:%3)").arg(at.function, QFileInfo(at.file).fileName()).arg(at.line);
+            }
+        if (m_faultPlace.function.isEmpty()) // it jumped into nowhere, where GDB cannot always go on from
+            if (const auto from = placeOf(x[1] - 2); from.line > 0) {
+                m_faultPlace = from;
+                c.where += tr(", called from %1").arg(nameOfCode(x[1] - 2));
+            }
+        if (f->cause == 2 && placeOf(x[32]).function.isEmpty()) // some chips just read something where there is nothing
+            c.hint = jumpHint();
+    }
+    if (report.halted && m_rtos && m_taskRounds - m_taskRoundsBefore >= 2 && m_rtos->started() && m_rtos->doubt().empty())
         for (const auto &t : m_rtos->tasks())
             if (t.state == probe::RtosTask::State::Running)
                 c.where += (c.where.isEmpty() ? QString() : QStringLiteral(", ")) + tr("in the task %1").arg(QString::fromUtf8(t.name));
@@ -189,7 +256,7 @@ void MainWindow::showFault(const probe::FaultReport &report, bool withGdb, bool 
             }
     c.canShow = m_faultPlace.line > 0;
     m_log->add(tr("Fault: %1").arg(QStringList{c.what, c.where}.join(QStringLiteral(". "))), true);
-    if (report.halted && !report.frame && before < 0)
+    if (report.halted && !report.frame && before < 0 && !report.riscvFault)
         c.note = tr("What the core was doing before is not known: the saved registers are gone, or the handler has moved on.");
     m_faultDialog->show(c);
     if (before > 0 && !report.frame) // the handler has used the stack since, and GDB knows how
