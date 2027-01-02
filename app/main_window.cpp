@@ -2835,6 +2835,8 @@ QStringList MainWindow::riskyRegisters(const QString &chip)
     // Found by trying: without a clock, these never answer.
     if (chip.startsWith(QLatin1String("MCXN")))
         all << QStringLiteral("RTC0") << QStringLiteral("RTC_SUBSYSTEM0");
+    if (chip == QLatin1String("ESP32-C6")) // not these either, though the app recovers from that by itself
+        all << QStringLiteral("IEEE802154") << QStringLiteral("MCPWM0");
     return all;
 }
 

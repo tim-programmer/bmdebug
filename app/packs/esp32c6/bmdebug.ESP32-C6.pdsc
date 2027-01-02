@@ -6,6 +6,7 @@
   <devices>
     <family Dfamily="ESP32-C6" Dvendor="Espressif:0">
       <device Dname="ESP32-C6">
+        <debug svd="esp32c6.svd"/>
         <memory name="RAM" access="rwx" start="0x40800000" size="0x80000"/>
         <algorithm name="routines.FLM" start="0x42000000" size="0x01000000" default="1"/>
       </device>

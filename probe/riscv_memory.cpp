@@ -181,13 +181,7 @@ void RiscvMemory::openModule()
     m_swd.write(DP_SELECT, kModulePort | kRegisters);
     m_swd.write(AP_CSW, 0x23000042); // privileged data access, 32-bit, without auto-increment
     setModule(DMCONTROL, control());
-    if (m_dap.jtag() && (module(SBCS) & kBusy)) {
-        pauseFor(std::chrono::milliseconds(2));
-        if (module(SBCS) & kBusy) { // a reset came in between, and it waits forever. Starting the module again helps, which leaves the core as it is
-            setModule(DMCONTROL, 0);
-            setModule(DMCONTROL, control());
-        }
-    }
+    freeBus();
     setModule(SBCS, kOnAddress | kErrors); // it keeps an error, also from an earlier connection
     const uint32_t status = module(DMSTATUS);
     if (status & kNonexistent)
@@ -200,6 +194,18 @@ void RiscvMemory::openModule()
         throw CoreOff("core " + std::to_string(m_core) + " is off now: another core has not started it, or it sleeps");
     if (status & kUnavailable)
         throw CoresChanged("core " + std::to_string(m_core) + " does not run as a RISC-V core now");
+}
+
+// An access waits forever if a reset came in between, or for a peripheral that has no clock. Starting the module again helps, which leaves the core as it is.
+void RiscvMemory::freeBus()
+{
+    if (!m_dap.jtag() || !(module(SBCS) & kBusy))
+        return;
+    pauseFor(std::chrono::milliseconds(2));
+    if (!(module(SBCS) & kBusy))
+        return;
+    setModule(DMCONTROL, 0);
+    setModule(DMCONTROL, control());
 }
 
 bool RiscvMemory::isC6() const { return m_dpIdr == kC6; }
@@ -338,6 +344,7 @@ void RiscvMemory::clearErrors()
 {
     m_setting = {};
     m_swd.clearErrors();
+    freeBus();
     setModule(SBCS, kOnAddress | kErrors);
 }
 
@@ -399,8 +406,10 @@ std::vector<uint32_t> RiscvMemory::batch(std::span<const Op> ops)
         try {
             return runAll(ops);
         } catch (const TooSlow &) {
-            if (slower > 1)
+            if (slower > 1) {
+                clearErrors();
                 throw;
+            }
         }
     }
     return {};
@@ -448,7 +457,7 @@ std::vector<uint32_t> RiscvMemory::runAll(std::span<const Op> ops)
                 where = (ops[0].write ? "writing memory at " : "reading memory at ") + hex(ops[0].address) + " failed: ";
             const std::string text = (where.empty() ? "a memory access failed: " : where) + busError(status);
             if (status >> 22 & 1)
-                throw TooSlow(text);
+                throw TooSlow(m_dap.jtag() ? text.substr(0, text.size() - busError(status).size()) + "there was no answer in time, perhaps because the clock of that part of the chip is off" : text);
             throw std::runtime_error(text);
         }
     }

@@ -72,6 +72,7 @@ private:
     std::vector<uint32_t> run(const Script &script);
     std::vector<uint32_t> runAll(std::span<const Op> ops);
     void openModule();
+    void freeBus();
     void writeUnit(uint32_t addr, uint32_t size, uint32_t value);
 
     uint32_t m_sizes = 7; // of accesses that the module can make: 1 for bytes, 2 for halfwords, 4 for words

@@ -4,6 +4,7 @@
 #include "app/debugger.h"
 #include "app/fault_dialog.h"
 #include "app/main_window.h"
+#include "app/register_panel.h"
 #include "app/task_panel.h"
 #include "probe/connection.h"
 #include "probe/elf_symbols.h"
@@ -12,6 +13,7 @@
 
 #include <QAbstractItemModel>
 #include <QApplication>
+#include <QDockWidget>
 #include <QLabel>
 #include <QSettings>
 #include <QStandardPaths>
@@ -107,6 +109,62 @@ int main(int argc, char **argv)
         gdb.showCore();
         WAIT(gdb.shownTask().isEmpty() && !gdb.frames().empty());
         CHECK(!gdb.frames().empty() && gdb.frames().back().function == "vPortTaskWrapper");
+
+        // The registers of the chip, which the app describes by itself.
+        QTest::keyClick(&w, Qt::Key_F8);
+        WAIT(gdb.state() == State::Running);
+        w.findChild<QDockWidget *>("registers")->show();
+        RegisterModel &registers = *w.registers()->model();
+        WAIT(registers.map());
+        if (registers.map()) {
+            const auto cell = [&](const char *p, const char *r, const char *f = "") { return registers.indexOf(p, r, f).siblingAtColumn(RegisterModel::Value); };
+            const auto show = [&](const QModelIndex &i) {
+                const auto at = w.registers()->shown(i.siblingAtColumn(0));
+                for (auto up = at; up.isValid(); up = up.parent())
+                    w.registers()->tree()->expand(up);
+                w.registers()->tree()->scrollTo(at, QAbstractItemView::PositionAtTop);
+            };
+            CHECK(registers.map()->peripherals.size() == 65);
+            show(cell("PCR", "UART0_CONF"));
+            WAIT(cell("PCR", "UART0_CONF").data().toString().startsWith("0x"));
+            uint32_t now = 0;
+            sampler.call([&](probe::Memory &m, probe::RunControl &) { now = m.read32(0x60096000); });
+            CHECK(cell("PCR", "UART0_CONF").data().toString().toUInt(nullptr, 16) == now);
+            w.grab().save(QString(argv[2]) + "/esp-registers.png");
+            for (const auto &[p, r] : {std::pair("UART0", "FIFO"), std::pair("USB_DEVICE", "EP1"), std::pair("TWAI1", "INTERRUPT"), std::pair("RMT", "CH0DATA"), std::pair("MCPWM0", "CLK_CFG"), std::pair("IEEE802154", "COMMAND")}) {
+                const auto *reg = registers.registerAt(cell(p, r));
+                CHECK(reg && registers.onRequest(*reg));
+            }
+            // Nothing answers there with a clock for the bus but none of its own, as after a reset. All else goes on.
+            uint32_t clocks[2] = {};
+            sampler.call([&](probe::Memory &m, probe::RunControl &) {
+                for (const uint32_t i : {0, 1})
+                    clocks[i] = m.read32(0x6009609C + 4 * i);
+                m.write32(0x6009609C, 1);
+                m.write32(0x600960A0, 0x00404000);
+            });
+            const auto *dead = registers.registerAt(cell("MCPWM0", "CLK_CFG"));
+            if (dead) {
+                emit w.registers()->readRequested(dead->address, dead->size);
+                WAIT(registers.known(dead->address));
+                std::printf("      MCPWM0.CLK_CFG: \"%s\"\n", qPrintable(cell("MCPWM0", "CLK_CFG").data().toString()));
+                CHECK(!cell("MCPWM0", "CLK_CFG").data().toString().startsWith("0x"));
+                registers.setRisky({}); // and when it is read along with others
+                show(cell("MCPWM0", "CLK_CFG"));
+                const auto had = w.history().end();
+                QTest::qWait(2000);
+                std::printf("      %lld samples in 2 s meanwhile\n", (long long)(w.history().end() - had));
+                CHECK(w.history().end() > had + 20000 && sampler.status().restarts == 0 && sampler.status().state == probe::LiveSampler::State::Running);
+                registers.setRisky({"MCPWM0", "IEEE802154"});
+            }
+            sampler.call([&](probe::Memory &m, probe::RunControl &) {
+                m.write32(0x600960A0, clocks[1]);
+                m.write32(0x6009609C, clocks[0]);
+            });
+        }
+        w.findChild<QDockWidget *>("registers")->hide();
+        QTest::keyClick(&w, Qt::Key_F8);
+        WAIT(gdb.state() == State::Halted && !gdb.frames().empty());
 
         // Crashes, which halt before the handler of ESP-IDF.
         const uint32_t crash = probe::readVariables(argv[1]).at("g_crash").address;

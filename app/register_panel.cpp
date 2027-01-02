@@ -303,7 +303,7 @@ QVariant RegisterModel::data(const QModelIndex &i, int role) const
         if (!f)
             text += QStringLiteral("<p>%1</p>").arg(hex(r->address, 8));
         if (!f && r->readable && m_risky.contains(r->address))
-            text += QStringLiteral("<p>%1</p>").arg(tr("Reading this can hang the chip until it is reset through its pin, for instance while its clock is off. So it is only read on request: right-click it."));
+            text += QStringLiteral("<p>%1</p>").arg(tr("Reading this can hang the chip's bus, for instance while its clock is off, and freeing that can take a reset through the pin. So it is only read on request: right-click it."));
         else if (!f && mayChange(*r) && r->readable)
             text += QStringLiteral("<p>%1</p>").arg(tr("Reading this may change something, such as taking data out of a FIFO, so it is only read on request: right-click it."));
         return text;

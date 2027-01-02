@@ -229,6 +229,8 @@ other, and 7,900 of 4 words apart. The clock can be chosen as for SWD; more than
 - **GDB's `load`** through Serve GDB does not program this chip, as GDB would write what the ELF describes.
 - **Programs of ESP-IDF** notice the debugger, and ask it for things by halting ("semihosting"). The app answers, and lets them go on. If one crashes, it halts where
   that was. Without **Any fault**, or if Continue has its handler run, its own reason, if it gives one, is in the log. Watchpoints that a program wants for itself, such as to guard stacks, it does not get.
+- **Peripheral registers** need no file and no choice of the chip: the app has Espressif's description in it. `MCPWM0` and `IEEE802154` are only read on request,
+  as they never answer while their clock is off. If that happens with any register, it says *cannot be read*, and the rest goes on.
 - **Stop at main** stops at `app_main`. The tasks of ESP-IDF's FreeRTOS are shown, and where waiting ones are, as on Arm cores.
 - While the core is halted, the app has the chip's **watchdogs** wait, so that it does not start over. They go on with the program.
 - **Times of samples** come from the chip's system timer, and are right to about 0.1 ms. While a stream is read too, the computer's clock is used, which is

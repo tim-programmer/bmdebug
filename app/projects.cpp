@@ -454,6 +454,8 @@ std::optional<Chip> MainWindow::registerChip() const
 {
     if (const QString svd = svdFile(); !svd.isEmpty())
         return Chip{QFileInfo(svd).completeBaseName(), {}, svd};
+    if (m_program.espressif) // the app has that one itself, so there is nothing to choose
+        return ownChip(QStringLiteral("ESP32-C6"));
     return chip();
 }
 
