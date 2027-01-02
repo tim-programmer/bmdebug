@@ -115,7 +115,10 @@ public:
         m_stack = m_buffer = a.ramStart + a.stackEnd();
         if (a.ramNeeded() > a.ramSize)
             throw std::runtime_error("the flash routines for " + a.name + " do not fit in the RAM set aside for them");
-        Bytes blob = {0x00, 0xBE, 0x00, 0xBE, 0x00, 0xBE, 0x00, 0xBE};
+        Bytes blob; // breakpoints to return to
+        for (uint32_t i = 0; i < a.kReturn; i += 2)
+            for (const int b : {a.riscv ? 0x02 : 0x00, a.riscv ? 0x90 : 0xBE})
+                blob.push_back(uint8_t(b));
         blob.insert(blob.end(), a.code.begin(), a.code.end());
         blob.resize((blob.size() + 3) & ~size_t(3));
         Bytes before;
@@ -183,9 +186,13 @@ private:
     void call(const char *what, uint32_t function, std::array<uint32_t, 3> arguments, uint32_t timeoutMs, std::optional<uint32_t> where = {})
     {
         const std::string failed = std::string("could not ") + what + " the flash" + (where ? " at " + hex(*where) : std::string());
+        const uint8_t first = m_a.riscv ? 10 : 0, pcNumber = m_a.riscv ? uint8_t(RunControl::kRiscvPc) : 15; // a0 or r0
         for (uint8_t i = 0; i < 3; i++)
-            m_core.writeRegister(i, arguments[i]);
-        if (!m_ready) {
+            m_core.writeRegister(first + i, arguments[i]);
+        if (m_a.riscv) {
+            m_core.writeRegister(1, m_a.ramStart); // ra
+            m_core.writeRegister(2, m_stack & ~15u);
+        } else if (!m_ready) {
             m_core.writeRegister(3, 0);
             m_core.writeRegister(20, 1); // main stack, privileged, no interrupts
             // Routines leave these as they found them.
@@ -194,8 +201,9 @@ private:
             m_core.writeRegister(16, 0x01000000);
             m_ready = true;
         }
-        m_core.writeRegister(14, m_a.ramStart | 1);
-        m_core.writeRegister(15, (m_code + function) & ~1u);
+        if (!m_a.riscv)
+            m_core.writeRegister(14, m_a.ramStart | 1);
+        m_core.writeRegister(pcNumber, (m_code + function) & ~1u);
         m_core.resume();
         const auto end = Clock::now() + std::chrono::milliseconds(timeoutMs);
         while (m_core.state() != RunControl::State::Halted)
@@ -203,10 +211,10 @@ private:
                 m_core.halt();
                 throw std::runtime_error(failed + ": it takes too long");
             }
-        const uint32_t pc = m_core.readRegister(15);
+        const uint32_t pc = m_core.pc();
         if (pc < m_a.ramStart || pc >= m_a.ramStart + 8)
             throw std::runtime_error(failed + ": the routine crashed at " + hex(pc));
-        if (const uint32_t error = m_core.readRegister(0))
+        if (const uint32_t error = m_core.readRegister(first))
             throw std::runtime_error(failed + ": error " + std::to_string(error) + ". It may be protected");
     }
 
@@ -343,6 +351,7 @@ FlashAlgorithm readFlashAlgorithm(std::span<const uint8_t> flm)
     if (descriptor == ~0u || a.code.empty())
         throw std::runtime_error("these are no flash routines");
     a.staticBase = data.value_or(end);
+    a.riscv = elf.header.e_machine == EM_RISCV;
     a.init = need("Init");
     a.uninit = functions.contains("UnInit") ? need("UnInit") : ~0u;
     a.eraseSector = need("EraseSector");
@@ -422,6 +431,8 @@ ProgramResult programTarget(Memory &memory, RunControl &core, std::span<const Fl
     ProgramResult result;
     if (core.number() > 0) // it is not there after a reset
         throw std::runtime_error("programs are written through core 0. Connect to that one for it");
+    if (image.riscv && *image.riscv != core.riscv())
+        throw OtherCores(core.riscv() ? "this program is for Arm cores, but the chip runs RISC-V ones" : "this program is for RISC-V cores, but the chip runs Arm ones");
     // Sort out where everything goes before touching anything.
     struct Region {
         const FlashAlgorithm *algorithm;
@@ -433,7 +444,8 @@ ProgramResult programTarget(Memory &memory, RunControl &core, std::span<const Fl
     for (const auto &a : offered) // these go first
         regions.push_back({&a, {}});
     for (const auto &a : algorithms)
-        regions.push_back({&a, {}});
+        if (a.riscv == core.riscv())
+            regions.push_back({&a, {}});
     // It knows the chip itself, so what we know only tells the sectors apart. Without that, any will do.
     const bool plain = offered.empty() && server && server->takesPlainWrites();
     FlashAlgorithm anywhere;
@@ -464,13 +476,6 @@ ProgramResult programTarget(Memory &memory, RunControl &core, std::span<const Fl
             r->sectors.emplace(sector.address, std::move(sector));
         }
     }
-
-    if (core.riscv() && ram.size() < image.segments.size())
-        throw std::runtime_error("programming flash does not work yet while the chip runs its RISC-V cores, only programs in RAM do");
-    if (image.riscv && !*image.riscv && core.riscv())
-        throw std::runtime_error("this program is for Arm cores, but the chip runs its RISC-V ones");
-    if (image.riscv && *image.riscv && !core.riscv() && !ram.empty())
-        throw std::runtime_error("this program is for RISC-V cores, but the chip runs its Arm ones");
 
     // Halt before the old program changes clocks and such, as the routines expect a fresh chip.
     const uint32_t vectors = image.segments.front().address;
@@ -703,9 +708,11 @@ ProgramResult programTarget(Memory &memory, RunControl &core, std::span<const Fl
 
     if (after != AfterProgram::Halt)
         core.catchFaults(false);
-    if (core.riscv()) {
+    if (ram.size() < image.segments.size() && fresh) {
+        // It starts by itself.
+    } else if (core.riscv()) {
         core.writeRegister(RunControl::kRiscvPc, image.entry);
-    } else if (ram.size() == image.segments.size() || !fresh) { // nothing would start it after a reset, or there was none
+    } else { // nothing would start it after a reset, or there was none
         clearInterrupts(memory);
         memory.write32(VTOR, vectors);
         core.writeRegister(13, memory.read32(vectors));

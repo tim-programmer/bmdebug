@@ -483,6 +483,7 @@ private:
     std::set<uint32_t> m_ran;             // tasks that ran at all, for the timeline
     std::map<uint32_t, probe::RtosTask> m_seen; // as last known, even if they are gone
     SwoSettings m_swo = SwoSettings::load();
+    bool m_riscv = false; // the cores of the last connection
     bool m_swoProfile = false; // so the program counter need not be read
     bool m_swoEvents = false;  // they come from there, as the firmware does not use SystemView
     QElapsedTimer m_swoSilent; // since there was something

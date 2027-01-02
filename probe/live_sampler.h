@@ -164,9 +164,9 @@ private:
     struct Job {
         std::function<void(Memory &, RunControl &)> f;
         std::promise<void> done;
-        bool tried = false;
+        bool tried = false, changed = false; // the second: it had the chip change its cores
     };
-    void sample(Connection &connection);
+    void sample(Connection &connection, TimeLine &time);
     void sampleUntilError(Connection &connection, TimeLine &time);
     void finish(State state, const std::string &error);
     struct Events;

@@ -85,6 +85,8 @@ bool CoreDebug::recover()
         m_mem.read32(CPUID);
         state();
         control(m_hold ? kHalt : 0); // a reset can have ended debugging
+    } catch (const CoresChanged &) {
+        throw;
     } catch (const std::exception &e) {
         logProblem(std::string("Reconnecting: ") + e.what());
         return false;
@@ -303,6 +305,8 @@ void CoreDebug::reset(bool stop)
             m_mem.reconnect();
             m_mem.read32(CPUID);
             break;
+        } catch (const CoresChanged &) { // the program is for those
+            throw;
         } catch (const std::exception &) {
             if (Clock::now() > end)
                 throw std::runtime_error("lost the target after resetting it");

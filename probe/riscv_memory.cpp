@@ -158,7 +158,7 @@ void RiscvMemory::openModule()
     if (status & kNonexistent)
         throw std::runtime_error("there is no RISC-V core " + std::to_string(m_core));
     if (status & kUnavailable)
-        throw CoreOff("core " + std::to_string(m_core) + " does not run as a RISC-V core now. Connect again to see what the chip does");
+        throw CoresChanged("core " + std::to_string(m_core) + " does not run as a RISC-V core now");
 }
 
 void RiscvMemory::restartChip(bool stop)
@@ -226,6 +226,8 @@ void RiscvMemory::restartAs(DapLink &dap, uint32_t clockHz, uint32_t riscv, uint
             if (std::chrono::steady_clock::now() > end)
                 throw;
         }
+    if (!riscv && stop) // they wait already, and another reset would start the program, which can change the cores again
+        return;
     poke(kChipReset, kPassword | kRescued); // or the boot ROM would go on waiting instead of starting the program
     select(kModulePort, 0x23000042);
     poke(4 * DMCONTROL, 1); // switches the module on
@@ -277,7 +279,44 @@ std::vector<uint32_t> RiscvMemory::run(const Script &script)
     return out;
 }
 
+// The module does not make the debugger wait for slow memory, such as flash before the program has set it up: it only says afterwards that
+// it was asked too early.
+struct TooSlow : std::runtime_error {
+    using runtime_error::runtime_error;
+};
+
 std::vector<uint32_t> RiscvMemory::batch(std::span<const Op> ops)
+{
+    try {
+        return runAll(ops);
+    } catch (const TooSlow &) {
+        if (std::any_of(ops.begin(), ops.end(), [](const Op &op) { return op.write; }))
+            throw;
+    }
+    struct Restore {
+        RiscvMemory &m;
+        ~Restore()
+        {
+            try {
+                m.m_swd.pace(m.m_clockHz, 2);
+            } catch (const std::exception &) { // what comes next fails as well, and says so
+            }
+        }
+    } restore{*this};
+    for (const uint32_t slower : {1, 4}) {
+        clearErrors();
+        m_swd.pace(m_clockHz / slower, 255);
+        try {
+            return runAll(ops);
+        } catch (const TooSlow &) {
+            if (slower > 1)
+                throw;
+        }
+    }
+    return {};
+}
+
+std::vector<uint32_t> RiscvMemory::runAll(std::span<const Op> ops)
 {
     Script script(m_setting, m_dap.packetSize());
     std::optional<uint32_t> next; // where the last write leaves off
@@ -317,7 +356,10 @@ std::vector<uint32_t> RiscvMemory::batch(std::span<const Op> ops)
             std::string where;
             if (ops.size() == 1)
                 where = (ops[0].write ? "writing memory at " : "reading memory at ") + hex(ops[0].address) + " failed: ";
-            throw std::runtime_error((where.empty() ? "a memory access failed: " : where) + busError(status));
+            const std::string text = (where.empty() ? "a memory access failed: " : where) + busError(status);
+            if (status >> 22 & 1)
+                throw TooSlow(text);
+            throw std::runtime_error(text);
         }
     }
     return out;

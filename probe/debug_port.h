@@ -30,6 +30,7 @@ public:
     DapLink &link() { return m_link; }
 
     void connect(uint32_t clockHz); // sets the probe up, but sends nothing to the chip
+    void pace(uint32_t clockHz, uint8_t idle); // idle cycles after each transfer
     uint32_t read(uint8_t reg);
     void write(uint8_t reg, uint32_t value);
     void clearErrors() { write(DP_ABORT, 0x1E); }

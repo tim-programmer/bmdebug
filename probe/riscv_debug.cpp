@@ -84,6 +84,8 @@ bool RiscvDebug::recover()
         state();
         if (m_hold && !(status() & kHalted))
             stopNow();
+    } catch (const CoresChanged &) {
+        throw;
     } catch (const std::exception &e) {
         logProblem(std::string("Reconnecting: ") + e.what());
         return false;

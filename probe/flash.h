@@ -24,15 +24,22 @@ struct FlashAlgorithm {
     uint32_t init = 0, uninit = 0, eraseSector = 0, programPage = 0;
     std::optional<uint32_t> map; // in our own ones: to be called before the flash is read
     uint32_t pageSize = 0, programMs = 0, eraseMs = 0;
+    bool riscv = false; // what cores it is for
     uint8_t empty = 0xFF; // what erased memory reads as
     struct Sectors {
         uint32_t offset, size; // all sectors from here to the next entry are this large
     };
     std::vector<Sectors> sectors;
-    static constexpr uint32_t kReturn = 8, kStack = 1024;
+    static constexpr uint32_t kReturn = 8;
     // A bkpt to return to, the code, the stack, and a page of data.
-    uint32_t stackEnd() const { return (kReturn + uint32_t(code.size()) + kStack + 7) & ~7u; } // from ramStart, which is a multiple of 8
+    uint32_t stackEnd() const { return (kReturn + uint32_t(code.size()) + (riscv ? 4096 : 1024) + 7) & ~7u; } // from ramStart, which is a multiple of 8
     uint32_t ramNeeded() const { return stackEnd() + pageSize; }
+};
+
+// The program is for the other kind of cores than those that the chip runs now. Nothing was touched yet.
+class OtherCores : public std::runtime_error {
+public:
+    using std::runtime_error::runtime_error;
 };
 
 // Throws if it is not usable. The caller adds where in RAM it may run, and can correct `start`.

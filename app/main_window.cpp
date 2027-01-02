@@ -2624,6 +2624,10 @@ void MainWindow::setPlotRate(double perSecond)
 void MainWindow::tick()
 {
     const auto status = m_sampler.status(); // before poll(), so nothing sent by then is missed
+    if (status.state == State::Running && std::exchange(m_riscv, status.riscv) != status.riscv && m_ownGdb) { // that is for the other cores
+        m_ownGdb.reset();
+        m_debugger->gdb().disconnected();
+    }
     collectSamples();
     if (m_stream->currentIndex() > 0)
         for (auto &batch : m_sampler.pollStream()) {

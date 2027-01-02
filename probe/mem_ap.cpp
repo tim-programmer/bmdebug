@@ -66,8 +66,6 @@ void MemAp::reconnect()
         openPort();
     } catch (const CoreOff &) {
         throw;
-    } catch (const RiscvCores &) {
-        throw;
     } catch (const std::exception &e) {
         throw std::runtime_error(e.what() + condition());
     }
@@ -216,7 +214,7 @@ void MemAp::openPort()
 {
     m_swd.powerUp();
     if (m_rp2350 && runsRiscv())
-        throw RiscvCores("the chip now runs its RISC-V cores. Connect again");
+        throw CoresChanged("the chip now runs its RISC-V cores");
     if (!m_known) {
         m_port = findPort();
         m_known = true;

@@ -46,10 +46,9 @@ All asked for on 2026-12-29, in this order:
 ## Later, in no order yet
 
 - **More of RISC-V**. Live plots and debugging work on the RP2350's RISC-V cores, see `docs/debugging.md`. In this order:
-  1. Programming its flash, and going on after the chip has changed from Arm to RISC-V cores or back. So far only programs in RAM can be loaded.
-  2. Exact times of samples, by a timer of the chip. Now they are right to about 0.1 ms, which blurs the spectrum of quick signals.
-  3. Faults that are explained, snapshots, and the call stacks of waiting tasks.
-  4. Other 32-bit chips. Most need JTAG, which the app does not have yet, and a way to program their flash.
+  1. Exact times of samples, by a timer of the chip. Now they are right to about 0.1 ms, which blurs the spectrum of quick signals.
+  2. Faults that are explained, snapshots, and the call stacks of waiting tasks.
+  3. Other 32-bit chips. Most need JTAG, which the app does not have yet, and a way to program their flash.
 - **Quicker plots of a single variable on Arm**, by sending its address only once. On RISC-V that is why one variable is so quick.
 - **More of SWO**: through SEGGER's GDB server, and a J-Link that is wired for it to try it with.
 

@@ -104,11 +104,11 @@ int main(int argc, char **argv)
             CHECK(core.state() == State::Running && counts());
             auto flash = readImage(argv[1]);
             flash.segments.push_back({0x10000000, Bytes(16)});
-            FlashAlgorithm routines; // it must not get as far as using them
+            FlashAlgorithm routines; // for Arm cores, so they must not be used
             routines.start = 0x10000000;
             routines.size = 0x10000;
             routines.sectors = {{0, 0x1000}};
-            CHECK(problem([&] { programTarget(m, core, {&routines, 1}, flash, AfterProgram::Run, progress); }).find("does not work yet") != std::string::npos && counts());
+            CHECK(problem([&] { programTarget(m, core, {&routines, 1}, flash, AfterProgram::Run, progress); }).find("no flash that could be programmed") != std::string::npos && counts());
 
             // Halting, registers and steps.
             core.halt();
@@ -297,8 +297,7 @@ int main(int argc, char **argv)
     }
     try {
         restart(e, 0, 0);
-        const auto c = connect(e);
-        CHECK(!c->core().riscv());
+        connect(e); // what it runs then is up to the program in flash
     } catch (const std::exception &error) {
         std::printf("FAIL  back to Arm: %s\n", error.what());
         failures++;

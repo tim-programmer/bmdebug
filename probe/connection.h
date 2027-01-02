@@ -47,6 +47,9 @@ public:
     // For what the chip sends by itself. Null if this connection cannot receive it.
     virtual SwoPort *swo() { return nullptr; }
     virtual std::string details() const { return {}; } // for the log
+    // Resets a chip that has Arm and RISC-V cores and has it run the others, which wait before the program in flash. This connection is of no
+    // use after that. Returns false if the chip does not have both.
+    virtual bool changeCores() { return false; }
 };
 
 // Leaves the core running. A probe attaches without halting it; most GDB servers halt it

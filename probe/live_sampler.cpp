@@ -1,4 +1,5 @@
 #include "probe/live_sampler.h"
+#include "probe/flash.h"
 #include "probe/log.h"
 #include "probe/pause.h"
 
@@ -336,6 +337,58 @@ static std::string describe(const Endpoint &e)
     return {};
 }
 
+// Seconds since sampling started, by the target's cycle counter if it has a usable one.
+struct LiveSampler::TimeLine {
+    double hz; // 0: use the host's clock
+    Clock::time_point start = Clock::now();
+    double now = 0;
+    uint32_t cycles = 0;
+    double seen = -10;
+    double checkedHost = -1, checkedNow = 0; // see drifted()
+    std::optional<double> broke = {}; // when the connection last failed
+    bool interrupted = false; // the core was halted, so the next sample does not follow on
+    unsigned earlier = 0; // restarts that an earlier connection has counted
+    unsigned resets = 0; // as of the last comparison with the ELF, which was started by one
+    std::optional<double> compareAt = {};
+    double comparePause = 0;
+    VariableList counted = {}; // for the note about the rate in the log
+    size_t samples = 0, trips = 0;
+    double countedFrom = 0;
+
+    double host() const { return std::chrono::duration<double>(Clock::now() - start).count(); }
+    // The program may switch to another clock, for instance some time after a reset. Compares
+    // samples about a second apart with the host's clock.
+    void check() { checkedHost = -1; } // start over with the next sample
+    bool drifted()
+    {
+        const double passed = seen - checkedHost;
+        if (hz <= 0 || checkedHost < 0 || passed < 1)
+            return false;
+        const bool wrong = std::abs((now - checkedNow) / passed - 1) > 0.05;
+        checkedHost = seen;
+        checkedNow = now;
+        return wrong;
+    }
+    double at(uint32_t count)
+    {
+        // The counter may have wrapped if nothing was read for long, so then rejoin the
+        // time line by the host's clock.
+        const double h = host();
+        const bool rejoin = h - seen > 1;
+        now = rejoin ? std::max(now + 1e-6, h) : now + double(count - cycles) / hz;
+        cycles = count;
+        seen = h;
+        if (rejoin || checkedHost < 0) {
+            checkedHost = h;
+            checkedNow = now;
+        }
+        return now;
+    }
+};
+
+// A job's program is for the other kind of cores.
+struct ChangeCores { };
+
 void LiveSampler::run(const Config &config)
 {
     const auto began = Clock::now();
@@ -395,71 +448,94 @@ void LiveSampler::run(const Config &config)
                 connection->core().catchResets(true);
         };
         // The target can be resetting itself again and again, and out of reach at times.
-        auto giveUp = Clock::now() + std::chrono::seconds(1);
-        for (bool first = true;; first = false) {
-            try {
-                attempts++;
-                prepare();
-                break;
-            } catch (const std::exception &e) {
-                logProblem(std::string("Could not connect: ") + e.what());
-                const std::lock_guard lock(m_mutex);
-                if (m_stop || (first && dynamic_cast<const Unavailable *>(&e)))
-                    throw;
-                if (Clock::now() > giveUp) {
-                    // Or it is kept out for good. Asking to be let in resets the chip, so do that last.
-                    if (std::exchange(endpoint.mailbox, true) || dynamic_cast<const BusStuck *>(&e) || dynamic_cast<const CoreOff *>(&e))
+        TimeLine time{0};
+        for (bool again = false;; again = true) {
+            auto giveUp = Clock::now() + std::chrono::seconds(1);
+            for (bool first = !again;; first = false) {
+                try {
+                    attempts++;
+                    prepare();
+                    break;
+                } catch (const std::exception &e) {
+                    logProblem(std::string("Could not connect: ") + e.what());
+                    const std::lock_guard lock(m_mutex);
+                    if (m_stop || (first && dynamic_cast<const Unavailable *>(&e)))
                         throw;
-                    log("If the chip has a debug mailbox, as NXP's MCX N have, asking it to let us in");
-                    giveUp = Clock::now() + std::chrono::seconds(1);
+                    if (Clock::now() > giveUp) {
+                        // Or it is kept out for good. Asking to be let in resets the chip, so do that last.
+                        if (std::exchange(endpoint.mailbox, true) || dynamic_cast<const BusStuck *>(&e) || dynamic_cast<const CoreOff *>(&e))
+                            throw;
+                        log("If the chip has a debug mailbox, as NXP's MCX N have, asking it to let us in");
+                        giveUp = Clock::now() + std::chrono::seconds(1);
+                    }
+                }
+                pauseFor(std::chrono::milliseconds(5));
+            }
+            // Whoever sees that there is a connection goes by this at once, and would let a halted core run.
+            auto state = RunControl::State::Running;
+            auto reason = m_status.haltReason;
+            uint32_t pc = 0;
+            try {
+                state = connection->core().state();
+                if (state == RunControl::State::Halted) {
+                    reason = connection->core().reason();
+                    pc = connection->core().pc();
+                }
+            } catch (const std::exception &) { // just reset: sampling looks again
+                state = RunControl::State::Running;
+            }
+            {
+                const std::lock_guard lock(m_mutex);
+                m_status.state = State::Running;
+                m_status.core = state;
+                m_status.haltReason = reason;
+                m_status.pc = pc;
+                m_status.connection = connection->name();
+                m_status.liveReads = live;
+                m_status.recorded = connection->recorded();
+                m_status.unlocked = unlocked;
+                m_status.riscv = connection->core().riscv();
+                m_status.coreHz = hz;
+                m_status.sleeps = sleeps;
+                m_status.programMismatch = mismatch;
+                m_status.othersMismatch = others;
+            }
+            {
+                char text[60] = "";
+                if (hz > 0)
+                    std::snprintf(text, sizeof text, ", core clock %.2f MHz", hz / 1e6);
+                const std::string details = connection->details();
+                log("Connected: " + connection->name() + (details.empty() ? "" : ", " + details) + text + (attempts > 1 ? ", at attempt " + std::to_string(attempts) : "") +
+                    (live ? "" : ", no reads while the core runs"));
+            }
+            m_started = [&](Memory &mem) { // another core has loaded its program by then
+                compare(mem);
+                const std::lock_guard lock(m_mutex);
+                m_status.programMismatch = mismatch;
+                m_status.othersMismatch = others;
+            };
+            time = TimeLine{.hz = hz, .start = again ? time.start : Clock::now(), .now = time.now, .earlier = time.earlier};
+            if (time.now > time.host()) // it never goes back
+                time.start -= std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(time.now - time.host()));
+            try {
+                sample(*connection, time);
+                break;
+            } catch (const ChangeCores &) {
+                log("The program is for the chip's other kind of cores, so the chip was reset to run those. Connecting again");
+            } catch (const CoresChanged &e) {
+                logProblem(std::string("The chip has changed between its Arm and RISC-V cores, so connecting again: ") + e.what());
+                if (connection->core().resets() + connection->core().restarts() == time.resets) { // not by a reset of ours
+                    const std::lock_guard lock(m_mutex);
+                    m_status.restarts++;
+                    auto &times = m_status.restartTimes;
+                    if (times.size() >= kMaxRestartTimes)
+                        times.erase(times.begin());
+                    times.push_back(std::max(time.now, time.host()));
                 }
             }
-            pauseFor(std::chrono::milliseconds(5));
+            time.earlier = status().restarts;
+            clearErrands();
         }
-        // Whoever sees that there is a connection goes by this at once, and would let a halted core run.
-        auto state = RunControl::State::Running;
-        auto reason = m_status.haltReason;
-        uint32_t pc = 0;
-        try {
-            state = connection->core().state();
-            if (state == RunControl::State::Halted) {
-                reason = connection->core().reason();
-                pc = connection->core().pc();
-            }
-        } catch (const std::exception &) { // just reset: sampling looks again
-            state = RunControl::State::Running;
-        }
-        {
-            const std::lock_guard lock(m_mutex);
-            m_status.state = State::Running;
-            m_status.core = state;
-            m_status.haltReason = reason;
-            m_status.pc = pc;
-            m_status.connection = connection->name();
-            m_status.liveReads = live;
-            m_status.recorded = connection->recorded();
-            m_status.unlocked = unlocked;
-            m_status.riscv = connection->core().riscv();
-            m_status.coreHz = hz;
-            m_status.sleeps = sleeps;
-            m_status.programMismatch = mismatch;
-            m_status.othersMismatch = others;
-        }
-        {
-            char text[60] = "";
-            if (hz > 0)
-                std::snprintf(text, sizeof text, ", core clock %.2f MHz", hz / 1e6);
-            const std::string details = connection->details();
-            log("Connected: " + connection->name() + (details.empty() ? "" : ", " + details) + text + (attempts > 1 ? ", at attempt " + std::to_string(attempts) : "") +
-                (live ? "" : ", no reads while the core runs"));
-        }
-        m_started = [&](Memory &mem) { // another core has loaded its program by then
-            compare(mem);
-            const std::lock_guard lock(m_mutex);
-            m_status.programMismatch = mismatch;
-            m_status.othersMismatch = others;
-        };
-        sample(*connection);
         log("Disconnected");
         finish(State::Stopped, {});
     } catch (const std::exception &e) {
@@ -499,54 +575,6 @@ std::future<void> LiveSampler::post(std::function<void(Memory &, RunControl &)> 
     m_wake.notify_all();
     return result;
 }
-
-// Seconds since sampling started, by the target's cycle counter if it has a usable one.
-struct LiveSampler::TimeLine {
-    double hz; // 0: use the host's clock
-    Clock::time_point start = Clock::now();
-    double now = 0;
-    uint32_t cycles = 0;
-    double seen = -10;
-    double checkedHost = -1, checkedNow = 0; // see drifted()
-    std::optional<double> broke = {}; // when the connection last failed
-    bool interrupted = false; // the core was halted, so the next sample does not follow on
-    unsigned resets = 0; // as of the last comparison with the ELF, which was started by one
-    std::optional<double> compareAt = {};
-    double comparePause = 0;
-    VariableList counted = {}; // for the note about the rate in the log
-    size_t samples = 0, trips = 0;
-    double countedFrom = 0;
-
-    double host() const { return std::chrono::duration<double>(Clock::now() - start).count(); }
-    // The program may switch to another clock, for instance some time after a reset. Compares
-    // samples about a second apart with the host's clock.
-    void check() { checkedHost = -1; } // start over with the next sample
-    bool drifted()
-    {
-        const double passed = seen - checkedHost;
-        if (hz <= 0 || checkedHost < 0 || passed < 1)
-            return false;
-        const bool wrong = std::abs((now - checkedNow) / passed - 1) > 0.05;
-        checkedHost = seen;
-        checkedNow = now;
-        return wrong;
-    }
-    double at(uint32_t count)
-    {
-        // The counter may have wrapped if nothing was read for long, so then rejoin the
-        // time line by the host's clock.
-        const double h = host();
-        const bool rejoin = h - seen > 1;
-        now = rejoin ? std::max(now + 1e-6, h) : now + double(count - cycles) / hz;
-        cycles = count;
-        seen = h;
-        if (rejoin || checkedHost < 0) {
-            checkedHost = h;
-            checkedNow = now;
-        }
-        return now;
-    }
-};
 
 struct LiveSampler::Events {
     std::shared_ptr<const EventSource> source;
@@ -811,18 +839,19 @@ void LiveSampler::pauseSwo(Memory &mem, TimeLine &time, bool halted)
     }
 }
 
-void LiveSampler::sample(Connection &connection)
+void LiveSampler::sample(Connection &connection, TimeLine &time)
 {
     m_swo.reset(); // of the last connection
-    TimeLine time{status().coreHz};
     time.resets = connection.core().resets() + connection.core().restarts();
-    double lastError = -10, lastRestart = 0; // connecting may have seen one
+    double lastError = -10, lastRestart = time.host(); // connecting may have seen one
     int errors = 0;
     unsigned restarts = connection.core().restarts();
     for (;;) {
         try {
             sampleUntilError(connection, time);
             return;
+        } catch (const CoresChanged &) {
+            throw;
         } catch (const std::exception &e) {
             logProblem("The connection was interrupted: " + std::string(e.what()) + connection.memory().condition());
             // Most likely the target was reset, and some boot ROMs shut the debugger out for a
@@ -863,7 +892,7 @@ void LiveSampler::sampleUntilError(Connection &connection, TimeLine &time)
     std::optional<StreamReader> reader; // outlives changes to the variables
     std::optional<Events> events;       // as well
     bool halted = false, standstill = false, held = false;
-    unsigned resets = core.resets(), restarts = status().restarts;
+    unsigned resets = core.resets(), restarts = status().restarts - time.earlier;
     time.check();
     double lastJob = -10; // a debugger tends to ask for many things in a row
     const auto swoWaits = [&] { return m_swoWanted != (m_swo ? m_swo->config : nullptr); }; // with m_mutex held
@@ -915,8 +944,29 @@ void LiveSampler::sampleUntilError(Connection &connection, TimeLine &time)
             jobs.pop_front();
             asked = true;
             std::exception_ptr error;
+            const unsigned before = core.resets();
             try {
                 job->f(mem, core);
+            } catch (const CoresChanged &) {
+                if (core.resets() != before) // that is what came of the reset, so it worked
+                    job->done.set_value();
+                else
+                    job->done.set_exception(std::current_exception());
+                const std::lock_guard lock(m_mutex);
+                m_jobs.insert(m_jobs.begin(), jobs.begin(), jobs.end());
+                throw;
+            } catch (const OtherCores &) {
+                error = std::current_exception();
+                try {
+                    if (!std::exchange(job->changed, true) && connection.changeCores()) {
+                        const std::lock_guard lock(m_mutex);
+                        m_jobs.insert(m_jobs.begin(), jobs.begin(), jobs.end());
+                        m_jobs.push_front(job);
+                        throw ChangeCores();
+                    }
+                } catch (const std::exception &e) {
+                    logProblem(std::string("Could not change the chip's cores: ") + e.what());
+                }
             } catch (const std::exception &) {
                 error = std::current_exception();
                 try {
@@ -953,7 +1003,7 @@ void LiveSampler::sampleUntilError(Connection &connection, TimeLine &time)
             if (!held)
                 logProblem("The target was reset, but not from here");
             const std::lock_guard lock(m_mutex);
-            m_status.restarts = restarts;
+            m_status.restarts = time.earlier + restarts;
             auto &times = m_status.restartTimes;
             if (times.size() >= kMaxRestartTimes)
                 times.erase(times.begin());

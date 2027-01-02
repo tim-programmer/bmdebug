@@ -33,6 +33,7 @@ public:
     // Resets all of the chip where that takes more than resetting the core, and returns true then. The core still has to be reset
     // afterwards, and has forgotten its breakpoints.
     bool restartChip();
+    bool rp2350() const { return m_rp2350; }
     // NXP's boot ROM closes the core to debuggers while it finds no valid program, for instance
     // after programming was interrupted. This asks it for a debug session, which resets the
     // chip. Returns false, having done nothing, if that is not the situation.

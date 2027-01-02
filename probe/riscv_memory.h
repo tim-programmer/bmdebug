@@ -32,7 +32,7 @@ public:
     // `stop`, this one halts before its first instruction.
     void restartChip(bool stop);
     // Resets an RP2350, whatever it runs, and has it start the cores in `riscv` as RISC-V ones and the others as Arm ones. Those
-    // RISC-V ones in `stop` halt before their first instruction. Bit 0 is for core 0.
+    // RISC-V ones in `stop` halt before their first instruction. Bit 0 is for core 0. If all are Arm ones, `stop` has them wait in the boot ROM.
     static void restartAs(DapLink &dap, uint32_t clockHz, uint32_t riscv, uint32_t stop);
 
     void clearErrors() override;
@@ -54,6 +54,7 @@ private:
         std::optional<uint32_t> tar, mode;
     };
     std::vector<uint32_t> run(const Script &script);
+    std::vector<uint32_t> runAll(std::span<const Op> ops);
     void openModule();
     void writeUnit(uint32_t addr, uint32_t size, uint32_t value);
 

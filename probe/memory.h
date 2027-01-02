@@ -23,16 +23,16 @@ public:
     using std::runtime_error::runtime_error;
 };
 
-// The cores that this connection is for are switched off, as the chip runs its RISC-V ones.
-class RiscvCores : public std::runtime_error {
-public:
-    using std::runtime_error::runtime_error;
-};
-
 // The chip has this core, but it does not answer: another core has not started it, or keeps it in reset.
 class CoreOff : public std::runtime_error {
 public:
     using std::runtime_error::runtime_error;
+};
+
+// The cores that this connection is for are switched off, as the chip has changed from Arm to RISC-V ones or back. It takes a new connection.
+class CoresChanged : public CoreOff {
+public:
+    using CoreOff::CoreOff;
 };
 
 class Memory {

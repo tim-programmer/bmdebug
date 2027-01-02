@@ -83,13 +83,18 @@ void DebugPort::connect(uint32_t clockHz)
     const uint8_t connect[] = {0x02, 1}; // SWD
     if (m_link.command(connect)[1] != 1)
         throw std::runtime_error("probe could not switch to SWD");
-    m_link.setClock(clockHz);
     // Idle cycles change throughput by a few percent, and the best count depends on the clock.
     // 2 is what pyOCD uses, and on the MCU-Link was the fastest tried at 8 MHz.
-    const uint8_t config[] = {0x04, 2, 100, 0, 0, 0}; // 2 idle cycles, 100 WAIT retries
-    m_link.commandOk(config);
+    pace(clockHz, 2);
     const uint8_t swd[] = {0x13, 0}; // 1-cycle turnaround
     m_link.commandOk(swd);
+}
+
+void DebugPort::pace(uint32_t clockHz, uint8_t idle)
+{
+    m_link.setClock(clockHz);
+    const uint8_t config[] = {0x04, idle, 100, 0, 0, 0}; // 100 WAIT retries
+    m_link.commandOk(config);
 }
 
 uint32_t DebugPort::read(uint8_t reg)

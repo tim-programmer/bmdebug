@@ -144,7 +144,8 @@ void UsbProbe::open(const Wanted &wanted, const std::string &chosen)
     std::vector<Found> all = scan(ctx, wanted, &denied);
     const std::string what = wanted.what;
     std::string id = chosen;
-    if (const char *mine = std::getenv("BMDEBUG_PROBE"); mine && id.empty() && std::any_of(all.begin(), all.end(), [&](const Found &f) { return f.info.serial == mine; })) // for tests, next to other probes
+    // For tests, next to other probes. If it is a CMSIS-DAP one that is not there, this has to fail rather than to use another board.
+    if (const char *mine = std::getenv("BMDEBUG_PROBE"); mine && id.empty() && (what != "J-Link" || std::any_of(all.begin(), all.end(), [&](const Found &f) { return f.info.serial == mine; })))
         id = mine;
     if (!id.empty()) {
         // One that is exactly this goes before others that also fit.

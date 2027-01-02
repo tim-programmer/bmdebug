@@ -1,5 +1,5 @@
 /* Programs the flash of an RP2350, in the form of the routines in CMSIS packs, as there is no pack for that chip.
- * It is the chip's boot ROM that does the work. `make` turns this into routines.FLM. */
+ * It is the chip's boot ROM that does the work. `make` turns this into routines.FLM for the Arm cores and routines-riscv.FLM for the RISC-V ones. */
 #include <stdint.h>
 
 #define REG(a) (*(volatile uint32_t *)(a))
@@ -9,14 +9,29 @@
 /* Runs from anywhere, so there must be no constants with addresses in here, and no variables. */
 static __attribute__((always_inline)) inline void *rom(uint32_t code)
 {
-    /* For Arm code in the secure state, which the chip is in after a reset. */
     typedef void *(*lookup)(uint32_t code, uint32_t flags);
+#ifdef __riscv
+    return ((lookup)(uint32_t)*(volatile uint16_t *)0x7DFA)(code, 1);
+#else
+    /* For Arm code in the secure state, which the chip is in after a reset. */
     return ((lookup)(uint32_t)*(volatile uint16_t *)0x16)(code, 4);
+#endif
 }
+
+/* On a RISC-V core the ROM emulates Arm code for most of this, with a stack of its own. It only has one once the chip has started in the
+ * usual way, before which the debugger halts it, so it gets one here for as long as a routine runs. */
+#ifdef __riscv
+#define ROM_STACK \
+    uint32_t stack[512], place[2] = {(uint32_t)stack, sizeof stack}; \
+    ((int (*)(uint32_t *))rom(CODE('S', 'S')))(place) /* set_bootrom_stack */
+#else
+#define ROM_STACK (void)0
+#endif
 
 int Init(uint32_t address, uint32_t clock, uint32_t why)
 {
     (void)address, (void)clock, (void)why;
+#ifndef __riscv
     /* The ROM checks itself with coprocessor 7, which has to be given a number once after a reset. The debugger
      * halts the core before the ROM does that. */
     REG(0xE000ED88) |= 3u << 14;
@@ -26,6 +41,12 @@ int Init(uint32_t address, uint32_t clock, uint32_t why)
                    "mcrr p7, #8, %0, %0, c0\n"
                    "mcrr p7, #8, %0, %0, c1\n"
                    "1:" : : "r"(0x5A17u) : "cc");
+#endif
+#ifdef __riscv
+    /* Or it may take itself to be in the middle of emulating something, as its memory keeps that over a reset. */
+    ((void (*)(uint32_t))rom(CODE('S', 'R')))(1); /* bootrom_state_reset, of this core */
+#endif
+    ROM_STACK;
     ((void (*)(void))rom(CODE('I', 'F')))(); /* connect_internal_flash */
     ((void (*)(void))rom(CODE('E', 'X')))(); /* flash_exit_xip */
     return 0;
@@ -35,6 +56,7 @@ int Init(uint32_t address, uint32_t clock, uint32_t why)
 int UnInit(uint32_t why)
 {
     (void)why;
+    ROM_STACK;
     ((void (*)(void))rom(CODE('F', 'C')))(); /* flash_flush_cache */
     /* flash_select_xip_read_mode: command 0Bh, which every flash knows. At half the clock if that is still the 11 MHz after a
      * complete reset, so if the PLL is off. The full clock is too much: it reads wrong bits. */
@@ -45,6 +67,7 @@ int UnInit(uint32_t why)
 
 int EraseSector(uint32_t address)
 {
+    ROM_STACK;
     ((void (*)(uint32_t, uint32_t, uint32_t, uint32_t))rom(CODE('R', 'E')))(address - XIP, 0x1000, 0x10000, 0xD8);
     return 0;
 }
@@ -52,6 +75,7 @@ int EraseSector(uint32_t address)
 int ProgramPage(uint32_t address, uint32_t size, const uint8_t *data)
 {
     /* Whole pages of 256 bytes. The buffer has room for that. */
+    ROM_STACK;
     ((void (*)(uint32_t, const uint8_t *, uint32_t))rom(CODE('R', 'P')))(address - XIP, data, (size + 255) & ~255u);
     return 0;
 }

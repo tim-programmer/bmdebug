@@ -198,12 +198,14 @@ What is different:
 - **Times of samples** come from the computer, as the core's cycle counter cannot be read while it runs. They are right to about 0.1 ms.
 - There are 4 breakpoints, and **no watchpoints**. Setting a breakpoint while the core runs halts it for some milliseconds.
 - There is **no profile, no SWO and no interrupt row**, as the cores have nothing to tell that with.
-- **Programming flash does not work yet** while the RISC-V cores run, only loading a program into RAM. If the chip changes from one kind of core to the other, connect again.
+- **Programming**: choose the chip *RP2350*, as for its Arm cores. The ELF says which cores it is for. If the chip runs the others, the app resets it to run
+  those and connects again, and the plot goes on. It is slower than through the Arm cores, as the boot ROM emulates Arm code for it and the flash is read back more slowly.
+- **The chip can change its cores by itself**, such as when a reset starts a program for the other ones. The app then connects again too. GDB has to start anew for that.
 - Faults go to the program's own handler. Once halted, *mcause*, *mepc* and *mtval* among the registers tell about the last one.
 - Snapshots and the call stacks of waiting tasks do not work yet.
 
-Checked with `poc/riscv` in RAM, by `riscv_test` and `riscv_window_test`, on core 0, and core 1 in the boot ROM. Not checked: a RISC-V program that starts from flash, one
-of the Pico SDK, an RTOS, and a J-Link.
+Checked with `poc/riscv` in RAM, by `riscv_test` and `riscv_window_test`, and with a program of the Pico SDK on both cores in flash (`poc/rp2040/flash`), by
+`change_test` and `rp2040_flash_test.py`. Not checked: an RTOS, and a J-Link.
 
 ## Several programs in one target
 
