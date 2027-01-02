@@ -173,7 +173,7 @@ public:
     double sampleRate() const { return m_rate; }
     // How many samples per second the plot keeps, or 0 for all. Everything else gets all of them.
     void setPlotRate(double perSecond);
-    double plotRate() const { return m_thinner.rate(); }
+    double plotRate() const { return m_plotRate; }
 
 protected:
     void closeEvent(QCloseEvent *event) override;
@@ -562,6 +562,8 @@ private:
     QTimer m_timer;
     QElapsedTimer m_rateTimer;
     uint64_t m_polled = 0, m_rateFrom = 0; // samples
+    void fitKept();
+    double m_plotRate = 0; // as chosen: 0 for all
     Thinner m_thinner;
     QActionGroup *m_plotRates;
     double m_rate = 0;

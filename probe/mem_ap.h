@@ -2,6 +2,7 @@
 #pragma once
 #include "probe/debug_port.h"
 
+#include <map>
 #include <optional>
 
 #include <string>
@@ -48,6 +49,8 @@ public:
     void repeat(std::span<const uint32_t> addrs,
                 const std::function<bool(std::span<const uint32_t>)> &onSamples, bool prompt = false,
                 Errands *errands = nullptr) override;
+    void repeatTimed(uint32_t clock, std::span<const uint32_t> addrs, const std::function<bool(std::span<const uint32_t>)> &onSamples,
+                     bool prompt = false, Errands *errands = nullptr) override;
 
     // A prebuilt packet that reads the same words `samples` times over.
     struct ReadPlan {
@@ -58,6 +61,21 @@ public:
     // `maxSamples` 0 means as many as fit. A sample never spans two packets. With `merge`,
     // words that follow each other in memory share one address write.
     ReadPlan plan(std::span<const uint32_t> addrs, size_t maxSamples, bool merge) const;
+
+    // One that reads `clock` only before the first and after the last sample.
+    struct TimedPlan {
+        ReadPlan plan; // of everything in the packet, as one sample
+        size_t words, samples;
+        // `fixed`: an address stays as it is until another one is written, rather than moving on with each read. So a single word has its address
+        // sent only once, and the packet relies on starting with that of the clock.
+        bool fixed;
+        std::vector<uint32_t> at; // when each sample is read after the first look at the clock: at first a guess, in transfers,
+        uint32_t end;             // and the second look
+        // Turns what was read into samples that start with the clock.
+        void expand(std::span<const uint32_t> raw, std::vector<uint32_t> &out) const;
+    };
+    // Has no samples if not even one fits.
+    TimedPlan timedPlan(uint32_t clock, std::span<const uint32_t> addrs, size_t maxTransfers) const;
 
     // Checks a response to `plan` and appends its words, sample by sample, to `out`.
     static void decode(const ReadPlan &plan, std::span<const uint8_t> response, std::vector<uint32_t> &out);
@@ -87,6 +105,16 @@ private:
     bool m_known = false, m_v6 = false; // the port was found; the debug port is an ADIv6 one
     uint32_t readReg(uint8_t reg) { return m_swd.read(reg); }
     void writeReg(uint8_t reg, uint32_t value) { m_swd.write(reg, value); }
+
+    // `fixedAt`: for a plan with fixed addresses, what the address is between packets
+    void repeatPlan(const ReadPlan &plan, size_t errandSize, const std::function<bool(std::span<const uint32_t>)> &onWords, bool prompt, Errands *errands,
+                    std::optional<uint32_t> fixedAt = {});
+    void fixAddress(uint32_t address);
+    void freeAddress();
+    bool m_fixed = false;
+    // Finds out how long this probe takes for each part of a packet, by having it read the clock everywhere.
+    void measure(TimedPlan &plan, uint32_t clock, std::span<const uint32_t> addrs, size_t maxTransfers, bool prompt);
+    std::map<Bytes, std::pair<std::vector<uint32_t>, uint32_t>> m_measured; // by the kinds of transfers
 
     swd::DebugPort m_swd;
     DapLink &m_dap;

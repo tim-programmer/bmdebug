@@ -52,7 +52,8 @@ and use the preset `windows`. Wine runs the result, without USB.
 
 Tick variables, then press Connect (F5). Scroll to zoom in time, drag to look back, F6 to
 freeze or resume, hover for exact values. The ELF, ticked variables and SWD clock are
-remembered. Right-click a lane to stop plotting it. Up to 8 variables, and the last million samples (about a minute at 17k/s).
+remembered. Right-click a lane to stop plotting it. Up to 8 variables, and the last million samples: about a minute at 17,000 per second, or 11 s at 95,000.
+  If you show more time than that, fewer samples are kept, but at least 17,000 per second.
 
 ### Projects
 

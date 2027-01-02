@@ -190,7 +190,7 @@ static void testWindow(const QString &elf, const QString &shots, bool minimal)
     for (const auto &[name, r] : {std::pair("with timeline", timeline), {"tasks shown", with}, {"tasks hidden", without}})
         std::printf("      %s: %.0f samples/s, longest gap %.1f samples\n", name, r.rate, r.gap);
     std::printf("      the table changed %.1f times a second\n", changes / 3.0);
-    CHECK(with.rate > 0.85 * without.rate && with.gap < 4.5);
+    CHECK(with.rate > 0.85 * without.rate && with.gap < 9);
     CHECK(changes >= 4);
 
     CHECK(w.taskHistory().variables().empty()); // hidden, it costs nothing

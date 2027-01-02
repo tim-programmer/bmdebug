@@ -192,7 +192,7 @@ int main(int argc, char **argv)
     for (const auto &[name, r] : {std::pair("values shown", busy), {"values hidden", quiet}})
         std::printf("      %s: %.0f samples/s, longest gap %.1f samples, %zu-point FFT, amplitude %.4f\n", name, r.rate, r.gap,
                     r.points, r.amplitude);
-    CHECK(busy.gap < 4.5 && busy.points == 16384 && std::abs(busy.amplitude - 1) < 0.01);
+    CHECK(busy.gap < 9 && busy.points == 16384 && std::abs(busy.amplitude - 1) < 0.01);
     CHECK(busy.rate > 0.93 * quiet.rate);
 
     // Editing, while plotting.

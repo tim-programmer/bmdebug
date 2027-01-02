@@ -212,7 +212,7 @@ void RiscvMemory::freeBus()
 
 bool RiscvMemory::isC6() const { return m_dpIdr == kC6; }
 
-bool RiscvMemory::isRam(uint32_t address) const 
+bool RiscvMemory::isRam(uint32_t address) const
 {
     return isC6() ? (address >= kC6RamStart && address < kC6RamEnd) || (address >= kC6LowPowerRam && address < kC6LowPowerRam + 0x4000) : Memory::isRam(address);
 }

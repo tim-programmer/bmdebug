@@ -8,7 +8,7 @@
 
 class History {
 public:
-    // `capacity` must be a power of two. 1M samples is about a minute at 18k samples/s.
+    // `capacity` must be a power of two. 1M samples is about a minute at 18k samples/s, or 11 s at 95k.
     explicit History(size_t capacity = size_t(1) << 20);
 
     void clear(); // forgets samples, keeps the columns
@@ -59,6 +59,10 @@ private:
     double m_last = -1; // which step of time the last one was in
     bool m_gap = false;
 };
+
+// How many samples per second to keep, or 0 for all. If all are wanted, but the time shown takes more than there is room for, it is as many
+// as fit, or the 17,000 that the quickest probes once gave.
+double samplesToKeep(double wanted, double measured, double shown, size_t room = size_t(1) << 20);
 
 // One plotted line. Polled variables and stream channels live in separate histories,
 // because they are sampled at different times.

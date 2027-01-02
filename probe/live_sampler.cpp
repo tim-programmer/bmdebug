@@ -1173,15 +1173,13 @@ bool LiveSampler::sampleFast(Memory &mem, const VariableList &vars, TimeLine &ti
     const WordPlan words(*vars);
     std::vector<uint32_t> addresses = words.addresses();
     const size_t base = time.hz > 0 ? 1 : 0;
-    if (base)
-        addresses.insert(addresses.begin(), CYCCNT);
     // Another core can stop this one at any time, and then everything reads as 0.
     const auto flag = core.haltFlag();
     const bool guarded = core.number() > 0 && !core.riscv();
     if (guarded)
         addresses.push_back(flag.address);
     bool wasReset = false;
-    const size_t width = addresses.size();
+    const size_t width = base + addresses.size();
 
     std::vector<double> rows;
     double lastArrival = std::max(time.now, time.host());
@@ -1259,7 +1257,11 @@ bool LiveSampler::sampleFast(Memory &mem, const VariableList &vars, TimeLine &ti
             readSwo(mem, time);
             lastSwo = lastArrival = time.host();
         }
-        mem.repeat(addresses, take, prompt || swo, &m_errands); // or what is under way fills its buffer meanwhile
+        const bool brief = prompt || swo; // or what is under way fills its buffer meanwhile
+        if (base)
+            mem.repeatTimed(CYCCNT, addresses, take, brief, &m_errands);
+        else
+            mem.repeat(addresses, take, brief, &m_errands);
     } while (more);
     if (wasReset)
         core.noteRestart();

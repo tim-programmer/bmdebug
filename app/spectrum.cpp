@@ -9,6 +9,7 @@
 namespace {
 
 constexpr size_t kMinPoints = 256;
+constexpr double kPause = 5e-4; // between packets, with something else read there as well
 using Complex = std::complex<double>;
 
 // In-place radix-2 FFT. The size must be a power of two.
@@ -46,7 +47,7 @@ std::optional<Spectrum> computeSpectrum(const History &h, size_t variable, uint6
     // Walk back to a gap, a missing value, or far enough. Packet boundaries stretch an
     // interval by less than half; a change of variables or a pause is many times longer.
     const double usual = (h.time(end - 1) - h.time(end - 33)) / 32;
-    const double longest = std::max(5 * usual, h.frames() ? 0 : std::min(1e-3, usual * double(points) / 50));
+    const double longest = std::max(h.frames() ? 5 * usual : std::max(5 * usual, kPause), h.frames() ? 0 : std::min(1e-3, usual * double(points) / 50));
     uint64_t first = end - 1;
     if (!std::isfinite(h.value(variable, first)))
         return std::nullopt;

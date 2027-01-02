@@ -536,7 +536,7 @@ MainWindow::MainWindow()
     m_plotRates = new QActionGroup(this);
     for (const int n : {0, 10'000, 1000, 100, 10, 1}) {
         auto *a = rates->addAction(n ? tr("%L1 per second").arg(n) : tr("All of them"));
-        a->setToolTip(tr("The plot has room for about a million samples of each variable. With fewer of them, it goes back further"));
+        a->setToolTip(tr("The plot has room for about a million samples of each variable. With fewer of them, it goes back further. If you show more than fits, fewer are kept anyway, but at least 17,000"));
         a->setCheckable(true);
         a->setData(double(n));
         m_plotRates->addAction(a);
@@ -628,6 +628,7 @@ MainWindow::MainWindow()
     connect(m_plot, &PlotWidget::spanChanged, this, [this](double s) {
         m_span->setPlaceholderText(spanText(s));
         m_span->setCurrentIndex(m_span->findData(s)); // -1 shows the placeholder
+        fitKept();
     });
 
     // Second toolbar: the connection and run control.
@@ -2624,8 +2625,15 @@ void MainWindow::setPlotRate(double perSecond)
     const auto all = m_plotRates->actions();
     const auto it = std::find_if(all.begin(), all.end(), [&](const auto *a) { return a->data().toDouble() == perSecond; });
     (it == all.end() ? all.first() : *it)->setChecked(true);
-    m_thinner = Thinner(m_plotRates->checkedAction()->data().toDouble());
+    m_plotRate = m_plotRates->checkedAction()->data().toDouble();
+    fitKept();
     QSettings().setValue(QStringLiteral("plotRate"), plotRate());
+}
+
+void MainWindow::fitKept()
+{
+    if (const double rate = samplesToKeep(m_plotRate, m_rate, m_plot->span()); rate != m_thinner.rate())
+        m_thinner = Thinner(rate);
 }
 
 void MainWindow::tick()
@@ -2655,6 +2663,7 @@ void MainWindow::tick()
         m_rateTimer.start(); // do not count the time it takes to connect
     } else if (m_rateTimer.elapsed() >= 500) {
         m_rate = double(m_polled - m_rateFrom) * 1000 / double(m_rateTimer.restart());
+        fitKept();
         m_rateFrom = m_polled;
     }
     if (status.state == State::Stopped || status.state == State::Failed) {
@@ -3158,7 +3167,7 @@ void MainWindow::showStatus(const probe::LiveSampler::Status &status)
     case State::Running:
         m_state->setText(tr("%1  ·  %L2 samples/s%3  ·  %4")
                              .arg(QString::fromStdString(status.connection)).arg(m_rate, 0, 'f', 0)
-                             .arg(plotRate() > 0 && plotRate() < m_rate ? tr(", %L1 kept").arg(plotRate()) : QString())
+                             .arg(m_thinner.rate() > 0 && m_thinner.rate() < m_rate ? tr(", %L1 kept").arg(qRound(m_thinner.rate())) : QString())
                              .arg(status.coreHz > 0 ? tr("target clock %1 MHz").arg(status.coreHz / 1e6, 0, 'f', 2)
                                                     : status.chipTimer ? tr("timed by the chip")
                                                     : (status.sleeps ? tr("the cycle counter stops while the core sleeps, times are approximate") : tr("no steady cycle counter, times are approximate"))) +

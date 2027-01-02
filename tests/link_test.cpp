@@ -12,6 +12,7 @@
 #include "probe/swd_bits.h"
 #include "tests/fake_jlink.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -158,6 +159,31 @@ static void check(Connection &c, const Program &p, const SourceLines &lines)
             });
             std::printf("      %.0f samples/s\n", double(samples) / since(start));
             CHECK(samples > 10 && backwards == 0);
+        }
+        {
+            // The clock against itself, as the values in between are worked out.
+            size_t samples = 0, backwards = 0;
+            std::vector<uint32_t> off;
+            uint32_t last = m.read32(0xE0001004);
+            const uint32_t from = last, clock = 0xE0001004, apart[] = {clock, counter};
+            const auto start = Clock::now();
+            for (const size_t words : {1, 2})
+                m.repeatTimed(clock, std::span(apart, words), [&](std::span<const uint32_t> w) {
+                    for (size_t i = 0; i < w.size(); i += words + 1, samples++) {
+                        backwards += int32_t(w[i] - last) < 0;
+                        last = w[i];
+                        off.push_back(uint32_t(std::abs(int32_t(w[i + 1] - w[i]))));
+                    }
+                    return since(start) < 0.25 * double(words);
+                });
+            const double took = since(start), rate = double(samples) / took;
+            std::ranges::sort(off);
+            const double most = double(off.at(off.size() * 98 / 100)) / (double(last - from) / took) * 1e6;
+            std::printf("      %.0f samples/s with their times, which are right to %.1f us for 98%% of them\n", rate, most);
+            CHECK(samples > 10 && backwards == 0 && (rate < 10000 || most < 12));
+            CHECK(m.read32(p.codeAddress + 4) == p.code[1]); // addresses move on again
+            const Memory::Op after{p.codeAddress, 4};
+            CHECK(m.batch({&after, 1}) == std::vector(p.code.begin(), p.code.begin() + 4));
         }
         {
             // The same, with other words read in between, one of which cannot be.

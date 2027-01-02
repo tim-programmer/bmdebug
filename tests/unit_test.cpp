@@ -252,6 +252,11 @@ private slots:
                 all.back() = std::numeric_limits<double>::quiet_NaN();
         }
         auto rows = all;
+        QCOMPARE(samplesToKeep(0, 95000, 1), 0); // that fits
+        QCOMPARE(samplesToKeep(1000, 95000, 60), 1000);
+        QVERIFY(samplesToKeep(0, 95000, 30) > 30000 && samplesToKeep(0, 95000, 30) * 30 < 1 << 20);
+        QCOMPARE(samplesToKeep(0, 95000, 300), 17000);
+        QCOMPARE(samplesToKeep(0, 17800, 300), 0);
         Thinner(0).thin(rows, 2);
         QCOMPARE(rows.size(), all.size());
         Thinner t(100);

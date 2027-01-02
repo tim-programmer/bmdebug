@@ -73,6 +73,16 @@ public:
                         const std::function<bool(std::span<const uint32_t>)> &onSamples,
                         bool prompt = false, Errands *errands = nullptr) = 0;
 
+    // The same, where each sample starts with what the word at `clock` was as the others were read. That is a counter that runs steadily,
+    // so a connection can read it less often and work out the values in between.
+    virtual void repeatTimed(uint32_t clock, std::span<const uint32_t> addrs, const std::function<bool(std::span<const uint32_t>)> &onSamples,
+                             bool prompt = false, Errands *errands = nullptr)
+    {
+        std::vector<uint32_t> all{clock};
+        all.insert(all.end(), addrs.begin(), addrs.end());
+        repeat(all, onSamples, prompt, errands);
+    }
+
     // While repeat() calls `onSamples`: when those samples were taken, in seconds by a timer of the chip that starts anywhere.
     // Empty if there is no such timer, or the samples have one of their own.
     virtual std::span<const double> times() const { return {}; }

@@ -18,7 +18,7 @@ struct Spectrum {
 // returns nothing below 256 samples.
 //
 // Reading something else in between, such as SWO, makes a short break between polled samples.
-// That is no gap if it takes less than 2% of the time asked for, and 1 ms at most.
+// That is no gap if it takes less than 0.5 ms, or 2% of the time asked for and 1 ms at most.
 //
 // Polled samples are not evenly spaced, so they are first interpolated onto an even grid.
 // That is accurate for signals well below the sample rate and rolls off towards half of it.

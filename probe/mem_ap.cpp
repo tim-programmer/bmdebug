@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cstdio>
 #include <deque>
+#include <utility>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -225,6 +226,7 @@ void MemAp::openPort()
         throw std::runtime_error(m_port.name + " is not a memory port (ID " + hex(m_apIdr) + ")");
     writeReg(DP_SELECT, m_port.main);
     writeReg(AP_CSW, m_port.csw);
+    m_fixed = false;
 }
 
 // An RP2350 has two kinds of cores, and the port of an Arm one that is not in use is switched off. So it is while that is held in
@@ -368,7 +370,26 @@ void MemAp::listPorts(uint32_t base, int depth, std::vector<uint32_t> &ports)
     }
 }
 
-void MemAp::clearErrors() { writeReg(DP_ABORT, 0x1E); }
+void MemAp::clearErrors()
+{
+    writeReg(DP_ABORT, 0x1E);
+    freeAddress();
+}
+
+void MemAp::fixAddress(uint32_t address)
+{
+    m_fixed = true;
+    writeReg(AP_CSW, m_port.csw & ~0x30u);
+    writeReg(AP_TAR, address);
+}
+
+void MemAp::freeAddress()
+{
+    if (!m_fixed)
+        return;
+    writeReg(AP_CSW, m_port.csw);
+    m_fixed = false;
+}
 
 bool MemAp::openMailbox()
 {
@@ -583,10 +604,69 @@ std::vector<uint32_t> MemAp::batch(std::span<const Op> ops)
 void MemAp::repeat(std::span<const uint32_t> addrs,
                    const std::function<bool(std::span<const uint32_t>)> &onSamples, bool prompt, Errands *errands)
 {
-    constexpr int kEvery = 2; // packets per errand, at least
     const size_t transfers = 2 * addrs.size(); // at most, per sample
-    const ReadPlan p = plan(addrs, prompt ? std::max<size_t>(1, 60 / transfers) : 0, true);
-    const size_t limit = std::min(std::max<size_t>(4, 4 * addrs.size()), (m_dap.packetSize() - 4) / 5);
+    repeatPlan(plan(addrs, prompt ? std::max<size_t>(1, 60 / transfers) : 0, true), 4 * addrs.size(), onSamples, prompt, errands);
+}
+
+void MemAp::repeatTimed(uint32_t clock, std::span<const uint32_t> addrs, const std::function<bool(std::span<const uint32_t>)> &onSamples, bool prompt,
+                        Errands *errands)
+{
+    const size_t most = prompt ? 60 : 255;
+    TimedPlan p = timedPlan(clock, addrs, most);
+    if (p.samples < 2) // then there is nothing to gain
+        return Memory::repeatTimed(clock, addrs, onSamples, prompt, errands);
+    measure(p, clock, addrs, most, prompt);
+    std::vector<uint32_t> samples;
+    repeatPlan(p.plan, 4 * (addrs.size() + 1), [&](std::span<const uint32_t> raw) {
+        samples.clear();
+        p.expand(raw, samples);
+        return onSamples(samples);
+    }, prompt, errands, p.fixed ? std::optional(clock) : std::nullopt);
+}
+
+void MemAp::measure(TimedPlan &p, uint32_t clock, std::span<const uint32_t> addrs, size_t maxTransfers, bool prompt)
+{
+    Bytes kinds; // the request without the values
+    for (size_t i = 3; i < p.plan.request.size(); i += p.plan.request[i] & kRead ? 1 : 5)
+        kinds.push_back(p.plan.request[i]);
+    auto known = m_measured.find(kinds);
+    if (known == m_measured.end()) {
+        std::vector<uint32_t> same(addrs.size(), clock);
+        for (size_t i = 1; i < addrs.size(); i++)
+            if (addrs[i] == addrs[i - 1] + 4 && (addrs[i] & 0x3FF) != 0)
+                same[i] = same[i - 1] + 4; // harmless to read, and not looked at
+        const TimedPlan look = timedPlan(clock, same, maxTransfers);
+        if (look.plan.request.size() != p.plan.request.size())
+            return;
+        constexpr uint32_t kOne = 1u << 16;
+        constexpr size_t kTimes = 15; // some of them can be held up by something
+        std::vector<std::vector<uint32_t>> shares(p.samples);
+        bool runs = true;
+        repeatPlan(look.plan, 0, [&](std::span<const uint32_t> raw) { // as it will be: the arrival of each packet holds up the one before it
+            const uint32_t passed = raw.back() - raw.front();
+            if (passed < p.end || passed > 1u << 30) // it stands still or is too slow
+                return runs = false;
+            for (size_t s = 0; s < p.samples; s++)
+                shares[s].push_back(uint32_t(uint64_t(std::min(raw[1 + s * p.words] - raw.front(), passed)) * kOne / passed));
+            return shares[0].size() < kTimes;
+        }, prompt, nullptr, p.fixed ? std::optional(clock) : std::nullopt);
+        if (!runs)
+            return;
+        std::vector<uint32_t> at;
+        for (auto &s : shares) {
+            std::ranges::nth_element(s, s.begin() + kTimes / 2);
+            at.push_back(s[kTimes / 2]);
+        }
+        known = m_measured.emplace(kinds, std::pair(std::move(at), kOne)).first;
+    }
+    std::tie(p.at, p.end) = known->second;
+}
+
+void MemAp::repeatPlan(const ReadPlan &p, size_t errandSize, const std::function<bool(std::span<const uint32_t>)> &onSamples, bool prompt, Errands *errands,
+                       std::optional<uint32_t> fixedAt)
+{
+    constexpr int kEvery = 2; // packets per errand, at least
+    const size_t room = (m_dap.packetSize() - 4) / 5 - (fixedAt ? 3 : 0), limit = std::min(std::max<size_t>(4, errandSize), room);
     std::vector<uint32_t> raw;
     std::deque<std::optional<ReadPlan>> sent; // for each packet on its way, the errand if it is one
     int since = 0;
@@ -597,14 +677,29 @@ void MemAp::repeat(std::span<const uint32_t> addrs,
             sent.emplace_back();
             if (++since < kEvery)
                 return false;
-            const auto words = errands->next(limit, std::max(limit, (m_dap.packetSize() - 4) / 5));
+            const auto words = errands->next(limit, std::max(limit, room));
             if (words.empty())
                 return false;
             sent.back() = plan(words, 1, true);
             request = sent.back()->request;
+            if (fixedAt) {
+                const auto write = [](Bytes &to, uint8_t reg, uint32_t value) {
+                    to.push_back(reg);
+                    put32(to, value);
+                };
+                Bytes with(request.begin(), request.begin() + 3);
+                write(with, AP_CSW, m_port.csw);
+                with.insert(with.end(), request.begin() + 3, request.end());
+                write(with, AP_CSW, m_port.csw & ~0x30u);
+                write(with, AP_TAR, *fixedAt);
+                with[2] = uint8_t(with[2] + 3);
+                request = sent.back()->request = std::move(with);
+            }
             since = 0;
             return true;
         };
+    if (fixedAt)
+        fixAddress(*fixedAt);
     m_dap.stream(p.request, prompt ? 2 : m_dap.packetCount(), [&](std::span<const uint8_t> response) {
         raw.clear();
         std::optional<ReadPlan> errand;
@@ -633,6 +728,7 @@ void MemAp::repeat(std::span<const uint32_t> addrs,
     } else if (errands) {
         errands->dropped(); // if any were left
     }
+    freeAddress();
 }
 
 MemAp::ReadPlan MemAp::plan(std::span<const uint32_t> addrs, size_t maxSamples, bool merge) const
@@ -663,6 +759,73 @@ MemAp::ReadPlan MemAp::plan(std::span<const uint32_t> addrs, size_t maxSamples, 
     for (size_t i = 0; i < fit; i++)
         p.request.insert(p.request.end(), one.begin(), one.end());
     return p;
+}
+
+MemAp::TimedPlan MemAp::timedPlan(uint32_t clock, std::span<const uint32_t> addrs, size_t maxTransfers) const
+{
+    for (const uint32_t a : addrs)
+        if (a & 3)
+            throw std::invalid_argument("addresses must be 32-bit aligned");
+    TimedPlan p{{{kTransfer, 0, 0}, 0, 1}, addrs.size(), 0, true, {}, 0};
+    Bytes &request = p.plan.request;
+    size_t transfers = 0;
+    uint32_t now = 0; // a probe collects the last word of a run of reads with one more transfer, before it writes
+    bool reading = false;
+    const auto write = [&](uint8_t reg, uint32_t value) {
+        now += std::exchange(reading, false) ? 2 : 1;
+        transfers++;
+        request.push_back(reg);
+        put32(request, value);
+    };
+    const auto read = [&] {
+        now++;
+        transfers++;
+        reading = true;
+        request.push_back(AP_DRW | kRead);
+        p.plan.words++;
+        return now;
+    };
+    const auto starts = [&](size_t i) { return i == 0 || addrs[i] != addrs[i - 1] + 4 || (addrs[i] & 0x3FF) == 0; };
+    size_t runs = 0;
+    for (size_t i = 0; i < addrs.size(); i++)
+        runs += starts(i);
+    p.fixed = runs == addrs.size();
+    const bool once = addrs.size() == 1;
+
+    const size_t room = m_dap.packetSize() - 1 - 3;
+    const size_t writes = 1 + once + !p.fixed, extra = writes + 2, each = addrs.size() + (once ? 0 : runs); // transfers around the samples, and of each
+    const size_t around = 5 * writes + 2, size = addrs.size() + (once ? 0 : 5 * runs);                      // in bytes
+    if (room < around + size || room < 4 * (addrs.size() + 2) || 255 < extra + each)
+        return p; // no samples
+    p.samples = std::min({(room - around) / size, (room / 4 - 2) / addrs.size(), (std::clamp<size_t>(maxTransfers, extra + each, 255) - extra) / each});
+
+    if (!p.fixed)
+        write(AP_TAR, clock);
+    const uint32_t from = read();
+    if (once)
+        write(AP_TAR, addrs[0]);
+    for (size_t s = 0; s < p.samples; s++)
+        for (size_t i = 0; i < addrs.size(); i++) {
+            if (!once && starts(i))
+                write(AP_TAR, addrs[i]);
+            const uint32_t at = read();
+            if (i == 0)
+                p.at.push_back(at - from);
+        }
+    write(AP_TAR, clock);
+    p.end = read() - from;
+    request[2] = uint8_t(transfers);
+    return p;
+}
+
+void MemAp::TimedPlan::expand(std::span<const uint32_t> raw, std::vector<uint32_t> &out) const
+{
+    const uint32_t first = raw.front(), passed = raw.back() - first;
+    for (size_t s = 0; s < samples; s++) {
+        out.push_back(first + uint32_t(uint64_t(passed) * at[s] / end));
+        const auto values = raw.subspan(1 + s * words, words);
+        out.insert(out.end(), values.begin(), values.end());
+    }
 }
 
 void MemAp::decode(const ReadPlan &plan, std::span<const uint8_t> response, std::vector<uint32_t> &out)

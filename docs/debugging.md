@@ -6,7 +6,7 @@ Choose under **Connect with** in the second toolbar. It takes effect when you ne
 
 | Connection | Live plots | Checked on the FRDM-MCXN947 |
 |---|---|---|
-| CMSIS-DAP v2 probe | 17,800 samples/s | yes, onboard MCU-Link |
+| CMSIS-DAP v2 probe | 95,000 samples/s | yes, onboard MCU-Link |
 | J-Link | 15,900 samples/s | on another board: a J-Link V10 and a Cortex-M4 |
 | GDB server: OpenOCD | 2,000 to 4,500/s | yes |
 | GDB server: NXP LinkServer | 260/s | yes |
@@ -15,6 +15,11 @@ Choose under **Connect with** in the second toolbar. It takes effect when you ne
 
 Rates are for one variable plus the cycle counter, at 8 MHz SWD for our own probe access and
 4 MHz for OpenOCD. The others used their defaults.
+
+With a probe, the address of a **single variable** is sent only once for many samples, which is why it is so much quicker: 2 variables next to each other come to
+26,000/s with the MCU-Link, 2 apart to 17,000/s. Through a Pico with `debugprobe` it is 51,000/s for one. The cycle counter is then read at both ends of each
+packet of samples, and the times in between are worked out from how long the probe takes for each part, which the app measures first. They were right to within
+1 µs for 98% of samples. Packets are some 0.1 ms apart, so a single variable has a pause that long after every 125 samples, or 13 with the Pico.
 
 SEGGER's server takes half a millisecond for each request, so 5 variables that are far apart come to 300 samples/s, where the same J-Link without
 the server does 6,100. Variables within 128 bytes of each other are read together.
@@ -423,9 +428,9 @@ sample also reads where the core is (DWT_PCSR). Open a function to see the lines
   it. The *Tasks* window shows the time of each interrupt.
 - Functions that are not in the debug info, such as the C library's, get their name from the symbol table, and
   addresses instead of lines.
-- **It takes many samples.** Something with 1% of the time gets about 120 of 12,000 samples a second. Short and
+- **It takes many samples.** Something with 1% of the time gets about 170 of 17,000 samples a second. Short and
   rare things can be missed entirely.
-- It slows down sampling: with one variable plotted, from 17,800 to 11,900 samples a second. Closed, it costs nothing.
+- It slows down sampling: with one variable plotted, from 97,000 to 17,000 samples a second. Closed, it costs nothing.
 - Time while the core is halted does not count.
 
 ## Bandwidth

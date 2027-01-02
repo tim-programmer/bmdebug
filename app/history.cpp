@@ -60,6 +60,12 @@ uint64_t History::find(double t) const
     return lo;
 }
 
+double samplesToKeep(double wanted, double measured, double shown, size_t room)
+{
+    const double fit = 0.95 * double(room) / shown, least = 17'000;
+    return wanted > 0 || measured < 1.1 * least || measured < fit ? wanted : std::max(fit, least);
+}
+
 void Thinner::thin(std::vector<double> &rows, size_t width)
 {
     if (m_rate <= 0 || width < 2)
