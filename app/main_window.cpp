@@ -21,6 +21,7 @@
 #include "app/task_load.h"
 #include "app/task_panel.h"
 #include "app/variable_panel.h"
+#include "probe/esp_image.h"
 #include "probe/faults.h"
 #include "probe/log.h"
 
@@ -1006,6 +1007,8 @@ bool MainWindow::openElf(const QString &path, bool quiet)
     m_shown = nullptr;
     m_others.clear();
     m_program = std::move(program);
+    for (auto *m : m_memories)
+        m->view()->setEspressif(m_program.espressif);
     auto rtos = probe::findRtos(m_program);
     m_tasks->clear();
     m_tasksDock->toggleViewAction()->setVisible(rtos != nullptr);
@@ -2197,7 +2200,8 @@ void MainWindow::describeToGdb()
     // Only for a chip that was chosen for this program, as the last one can be another.
     if (QSettings().value(QStringLiteral("chips")).toMap().contains(m_elfPath))
         try {
-            if (const auto c = chip())
+            // What GDB would load is what the ELF describes, which is not what goes into the flash of an Espressif chip.
+            if (const auto c = chip(); c && !probe::needsEspImage(probe::readImage(m_elfPath.toStdString())))
                 target->flash = flashAlgorithms(*c);
         } catch (const std::exception &e) {
             m_log->add(tr("GDB cannot program the flash: %1").arg(QString::fromLocal8Bit(e.what())), true);
@@ -2997,24 +3001,24 @@ void MainWindow::program()
     m_programError.clear();
     auto p = std::make_shared<Programming>();
     try {
-        p->image = probe::readImage(m_elfPath.toStdString());
+        p->image = probe::imageToProgram(m_elfPath.toStdString());
         p->all = m_programAll->isChecked() && !m_others.empty();
         if (p->all)
             for (const auto &o : m_others) {
-                auto more = probe::readImage(o->path.toStdString());
+                auto more = probe::imageToProgram(o->path.toStdString());
                 for (const auto &a : more.segments)
                     for (const auto &b : p->image.segments)
                         if (a.address < b.address + b.data.size() && b.address < a.address + a.data.size())
                             throw std::runtime_error(tr("%1 is for the same place as another program. Remove one of them first").arg(nameOf(o->path)).toLocal8Bit().toStdString());
                 p->image.segments.insert(p->image.segments.end(), std::make_move_iterator(more.segments.begin()), std::make_move_iterator(more.segments.end()));
             }
-        const auto inRam = [](const probe::Segment &s) { return s.address >= 0x20000000 && s.address < 0x40000000; };
+        const auto inRam = [](const probe::Segment &s) { return probe::usuallyRam(s.address); };
         if (!std::all_of(p->image.segments.begin(), p->image.segments.end(), inRam)) {
             // Another program is probably for the same chip, but that is worth a question.
             const bool known = QSettings().value(QStringLiteral("chips")).toMap().contains(m_elfPath) && chip();
             // A GDB server usually programs flash itself. If not, our routines are for a chip that was chosen.
             const bool server = m_kind->currentData().toInt() == int(probe::Endpoint::Kind::GdbServer);
-            const auto c = known ? chip() : server ? std::nullopt : askChip();
+            const auto c = !p->image.chip.empty() ? ownChip(QString::fromStdString(p->image.chip)) : known ? chip() : server ? std::nullopt : askChip();
             if (!c && !server)
                 return;
             try {

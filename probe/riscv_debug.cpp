@@ -52,6 +52,7 @@ RiscvDebug::RiscvDebug(RiscvMemory &mem) : m_mem(mem)
 {
     command(kSeenReset | kNoResetHalt); // earlier resets do not count
     command(0);
+    m_mem.setModule(ABSTRACTCS, kCommandError); // nor do errors of an earlier connection
 }
 
 RiscvDebug::HaltFlag RiscvDebug::haltFlag() const { return {RiscvMemory::moduleAddress(DMSTATUS), kHalted, kWasReset}; }
@@ -69,6 +70,7 @@ void RiscvDebug::noteRestart()
     command(kSeenReset);
     command(0);
     m_restarts++;
+    m_crashAt = 0;
     // It took the triggers along.
     if (std::any_of(m_triggers.begin(), m_triggers.end(), [](const Trigger &t) { return t.used; }))
         halted([this] {
@@ -95,6 +97,41 @@ bool RiscvDebug::recover()
     return true;
 }
 
+// A reset frees a core that hangs in an access to its registers.
+bool RiscvDebug::unlock()
+{
+    if (!m_mem.hasResetLine())
+        return false;
+    reset(true);
+    return true;
+}
+
+// The ROM's functions for the flash of an ESP32-C6 need its variables, and the program in flash must not run. So have it start as if to wait for a download.
+void RiscvDebug::prepareFlash()
+{
+    if (!m_mem.isC6())
+        return;
+    constexpr uint32_t kFuses1 = 0x600B0834, kFuses2 = 0x600B0838, kStartup = 0x600B1034, kDownload = 1u << 30; // as in ESP-IDF's headers
+    const uint32_t crypt = m_mem.read32(kFuses1) >> 18 & 7;
+    if (crypt == 1 || crypt == 2 || crypt == 4 || crypt == 7)
+        throw std::runtime_error("this chip encrypts its flash, so a program has to be written with ESP-IDF's tools. Nothing was changed");
+    if (m_mem.read32(kFuses2) >> 20 & 1)
+        throw std::runtime_error("this chip only starts signed programs (secure boot), so they have to be written with ESP-IDF's tools. Nothing was changed");
+    const uint32_t old = m_mem.read32(kStartup);
+    m_mem.write32(kStartup, old | kDownload);
+    try {
+        resume();
+        pauseFor(std::chrono::milliseconds(30));
+        halt();
+    } catch (...) {
+        m_mem.write32(kStartup, old & ~kDownload);
+        throw;
+    }
+    m_mem.write32(kStartup, old & ~kDownload);
+    if (pc() - 0x40000000 >= 0x50000)
+        throw std::runtime_error("the chip's boot ROM did not wait for a download. Nothing was changed");
+}
+
 RiscvDebug::State RiscvDebug::state()
 {
     uint32_t s = status();
@@ -109,10 +146,68 @@ RiscvDebug::State RiscvDebug::state()
             s = kHalted;
         }
     }
+    if ((s & kHalted) && !m_hold && !m_atReset) {
+        m_mem.holdWatchdogs(true);
+        if (answer()) {
+            go(false);
+            return State::Running;
+        }
+        if (m_crashAt && pc() == m_crashAt) {
+            m_crashAt = 0;
+            writeTrigger(0);
+        }
+    }
     m_hold = m_hold || (s & kHalted);
     if (s & kHalted)
         m_mem.holdWatchdogs(true);
     return s & kHalted ? State::Halted : State::Running;
+}
+
+// Programs can ask the debugger for something by halting in a certain way ("semihosting"), and wait for the answer. Those of ESP-IDF do so as soon as they
+// notice a debugger. Answers if the core halted for that, and has it go past.
+bool RiscvDebug::answer()
+{
+    if ((csr(DCSR) >> 6 & 7) != 1)
+        return false;
+    const uint32_t at = pc();
+    uint32_t code[3] = {};
+    try {
+        for (uint32_t i = 0; i < 6; i++)
+            code[i / 2] |= m_mem.readUnit(at - 4 + 2 * i, 2) << 16 * (i % 2);
+    } catch (const std::exception &) {
+        m_mem.clearErrors();
+        return false;
+    }
+    if (code[0] != 0x01F01013 || code[1] != kEbreak || code[2] != 0x40705013)
+        return false;
+    constexpr uint32_t kSetBreakpoint = 0x103, kSetWatchpoint = 0x104, kPanic = 0x116; // ESP-IDF's own
+    const uint32_t what = general(10), with = general(11);
+    uint32_t result = ~0u; // failed
+    if (what == kSetBreakpoint) { // after a crash, to halt once more where that was. It would crash again and again otherwise
+        findTriggers();
+        if (m_triggers.empty())
+            return false;
+        m_crashAt = m_mem.read32(with + 8) & ~1u;
+        const Trigger old = std::exchange(m_triggers[0], {m_crashAt, 0, Access::Any, true}); // borrowed until then
+        writeTrigger(0);
+        m_triggers[0] = old;
+    } else if (what == kSetWatchpoint) {
+        result = 0; // here, this is what that means
+        if (!std::exchange(m_told, true))
+            log("The program asked the debugger for a watchpoint of its own, such as to guard a stack. It goes on without");
+    } else if (what == kPanic) {
+        try {
+            const uint32_t text = m_mem.read32(with), size = std::min(m_mem.read32(with + 4), 200u);
+            const Bytes bytes = m_mem.readBytes(text, size);
+            logProblem("The program reports a crash: " + std::string(bytes.begin(), std::find(bytes.begin(), bytes.end(), uint8_t(0))));
+        } catch (const std::exception &) {
+            m_mem.clearErrors();
+        }
+        result = 0;
+    }
+    setGeneral(10, result);
+    setCsr(DPC, at + 4);
+    return true;
 }
 
 RiscvDebug::Reason RiscvDebug::reason(uint32_t *address)
@@ -150,6 +245,7 @@ void RiscvDebug::stopNow()
     }
     command(0);
     m_mem.holdWatchdogs(true);
+    m_ebreaks = true;
     if (const uint32_t d = csr(DCSR); (d & kEbreaks) != kEbreaks)
         setCsr(DCSR, d | kEbreaks);
 }
@@ -180,7 +276,7 @@ void RiscvDebug::halt()
 
 void RiscvDebug::go(bool single)
 {
-    const uint32_t d = csr(DCSR), wanted = (d & ~kStepOne) | kEbreaks | (single ? kStepOne : 0);
+    const uint32_t d = csr(DCSR), wanted = (d & ~(kStepOne | kEbreaks)) | (m_leaving ? 0 : kEbreaks) | (single ? kStepOne : 0);
     if (d != wanted)
         setCsr(DCSR, wanted);
     if (!single)
@@ -195,6 +291,8 @@ void RiscvDebug::go(bool single)
 // An EBREAK in the program would halt the core again and again, so go past it.
 bool RiscvDebug::skipEbreak()
 {
+    if (answer())
+        return true;
     if ((csr(DCSR) >> 6 & 7) != 1)
         return false;
     const uint32_t at = pc();
@@ -254,6 +352,7 @@ void RiscvDebug::reset(bool stop)
     m_resets++;
     m_hold = false; // until it is through
     m_found = m_atReset = m_stepped = false;
+    m_crashAt = 0;
     m_mem.restartChip(stop || m_catchingResets);
     if (stop || m_catchingResets)
         waitFor(kHalted, "the core did not halt after the reset");
@@ -487,9 +586,14 @@ void RiscvDebug::leaveHalted()
 void RiscvDebug::detach()
 {
     leaveHalted();
-    if (state() != State::Halted)
-        return;
-    resume();
+    if (state() == State::Halted)
+        resume();
+    // Or a program with an EBREAK would wait for a debugger that is gone. Some also ask whether there is one.
+    if (m_ebreaks) {
+        m_leaving = true;
+        halted([] { });
+        m_leaving = m_ebreaks = false;
+    }
 }
 
 } // namespace probe

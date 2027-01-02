@@ -48,6 +48,8 @@ public:
     // Asks a chip that keeps debuggers out to let us in, see MemAp::openMailbox(). It is reset
     // then, and is locked again after another reset. Returns whether that was needed and worked.
     virtual bool unlock() { return false; }
+    // For our own flash routines: has a chip that was halted at a reset get ready for them, and leaves it halted. Throws if its flash must not be written.
+    virtual void prepareFlash() { }
 
     // Numbered as in the core's DCRSR: 0-15, 16 xPSR, 17 MSP, 18 PSP, 20 CONTROL to
     // PRIMASK, 33 FPSCR, 64-95 S0-S31. The core must be halted.

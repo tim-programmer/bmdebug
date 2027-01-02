@@ -115,7 +115,7 @@ variable for **Use in an expression**. It can take any variables that can be plo
 **Program** (Ctrl+P) writes the open ELF to the target and starts it. If the program is made for
 flash, the first time asks which chip is on the board. The way to write its flash comes from the
 chip maker's CMSIS pack: either one that pyOCD installed (`pyocd pack install mcxn947`) or a
-`.pack` file you open. The app downloads nothing. For the RP2350, which has no pack, the app brings its own.
+`.pack` file you open. The app downloads nothing. For the RP2350 and the ESP32-C6, which have no pack, the app brings its own.
 
 - Only sectors that differ are erased and written, and the rest of those sectors is kept. Then
   everything is read back and compared. On the MCXN947, 267 KB took 5.6 s, and 1.4 s when it was

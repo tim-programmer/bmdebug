@@ -23,7 +23,7 @@ using State = probe::LiveSampler::State;
 
 namespace {
 
-bool inRam(uint32_t address) { return address >= 0x20000000 && address < 0x40000000; }
+bool inRam(uint32_t address) { return probe::usuallyRam(address); }
 
 } // namespace
 

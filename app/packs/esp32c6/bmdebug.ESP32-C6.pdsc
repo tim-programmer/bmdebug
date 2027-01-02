@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Part of bmdebug, for a chip that no CMSIS pack covers yet -->
+<package schemaVersion="1.7.7">
+  <vendor>bmdebug</vendor>
+  <name>ESP32-C6</name>
+  <devices>
+    <family Dfamily="ESP32-C6" Dvendor="Espressif:0">
+      <device Dname="ESP32-C6">
+        <memory name="RAM" access="rwx" start="0x40800000" size="0x80000"/>
+        <algorithm name="routines.FLM" start="0x42000000" size="0x01000000" default="1"/>
+      </device>
+    </family>
+  </devices>
+</package>

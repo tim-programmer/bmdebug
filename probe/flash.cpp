@@ -410,6 +410,8 @@ ProgramImage readImage(const std::string &path)
     const auto functions = elf.functions();
     if (const auto it = functions.find("main"); it != functions.end())
         image.main = it->second & ~1u;
+    if (const auto it = functions.find("app_main"); it != functions.end() && image.riscv == true) // ESP-IDF's
+        image.main = it->second & ~1u;
     return image;
 }
 
@@ -545,6 +547,7 @@ ProgramResult programTarget(Memory &memory, RunControl &core, std::span<const Fl
     bool mapped = false;
     for (const Region &r : regions)
         if (r.algorithm->map && !r.sectors.empty() && !plain) {
+            core.prepareFlash();
             Routines(memory, core, *r.algorithm).map();
             mapped = true;
         }

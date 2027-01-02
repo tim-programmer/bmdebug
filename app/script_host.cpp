@@ -2,6 +2,7 @@
 #include "app/packs.h"
 #include "app/profile.h"
 #include "app/task_load.h"
+#include "probe/esp_image.h"
 #include "probe/core_file.h"
 #include "probe/elf_symbols.h"
 #include "probe/faults.h"
@@ -617,8 +618,8 @@ QJsonValue ScriptHost::program(const QJsonObject &r)
         fail(QStringLiteral("not while something is being recorded"));
     if (hashOf(contentOf(m_path)) != m_hash) // it was built again
         loadElf();
-    const ProgramImage image = readImage(m_path.toStdString());
-    const bool ram = std::all_of(image.segments.begin(), image.segments.end(), [](const Segment &s) { return s.address >= 0x20000000 && s.address < 0x40000000; });
+    const ProgramImage image = imageToProgram(m_path.toStdString());
+    const bool ram = std::all_of(image.segments.begin(), image.segments.end(), [](const Segment &s) { return usuallyRam(s.address); });
     std::vector<FlashAlgorithm> algorithms;
     std::optional<Chip> chosen;
     if (!ram) {
@@ -626,6 +627,8 @@ QJsonValue ScriptHost::program(const QJsonObject &r)
             chosen = chipFor(chip, r["pack"].toString());
             if (!m_window)
                 algorithms = flashAlgorithms(*chosen);
+        } else if (!image.chip.empty()) {
+            algorithms = flashAlgorithms(ownChip(QString::fromStdString(image.chip)));
         } else {
             // What was chosen in the window for this program.
             const QStringList known = QSettings().value(QStringLiteral("chips")).toMap().value(m_path).toStringList();

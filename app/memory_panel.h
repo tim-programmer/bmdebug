@@ -1,5 +1,6 @@
 // The target's memory as numbers and text, live and editable.
 #pragma once
+#include "probe/variables.h"
 #include "probe/values.h"
 #include "probe/watcher.h"
 
@@ -34,7 +35,8 @@ public:
     void addWords(std::vector<uint32_t> &words) const;
     void showValues(const probe::Snapshot &snapshot, const std::vector<uint32_t> &changed = {}); // the latter: also since the last time
     // Reading registers can change them or hang the chip, so memory is all that is read here.
-    static bool isMemory(uint32_t address) { return address < 0x40000000 || (address >= 0x60000000 && address < 0xA0000000); }
+    bool isMemory(uint32_t address) const { return probe::mayBeMemory(address, m_espressif); }
+    void setEspressif(bool on) { m_espressif = on; } // its memory is elsewhere
     std::vector<uint32_t> untried() const; // what of addWords() has not been read so far
 
     QString textAt(uint32_t address) const; // as shown; empty if not read
@@ -76,6 +78,7 @@ private:
     Format m_format = Format::Bytes;
     bool m_live = false;
     uint32_t m_cursor = 0x20000000;
+    bool m_espressif = false;
     std::unordered_map<uint32_t, Word> m_words;
     std::unordered_map<uint32_t, bool> m_blocks; // whether they can be read
     QLineEdit *m_editor;

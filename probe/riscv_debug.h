@@ -22,6 +22,8 @@ public:
     void step() override; // interrupts are held off meanwhile
     void reset(bool stop) override;
     bool recover() override;
+    bool unlock() override;
+    void prepareFlash() override;
     uint32_t readRegister(uint8_t number) override;
     std::vector<uint32_t> readRegisters(std::span<const uint8_t> numbers) override;
     void writeRegister(uint8_t number, uint32_t value) override;
@@ -67,6 +69,10 @@ private:
 
     RiscvMemory &m_mem;
     std::vector<Trigger> m_triggers;
+    bool answer();
+    bool m_ebreaks = false, m_leaving = false; // EBREAK halts the core
+    uint32_t m_crashAt = 0; // the program wants to halt there, with the first trigger
+    bool m_told = false;   // about watchpoints that the program did not get
     bool m_found = false;  // the triggers
     bool m_watches = false; // they can also compare addresses of data
     bool m_hold = false;   // it is to stay halted, also if it is reset meanwhile

@@ -1,0 +1,96 @@
+// A program of ESP-IDF in the window: programmed into the flash of an ESP32-C6, which overwrites what is there, with its source and its tasks.
+// Needs a GDB for RISC-V. Usage: esp_window_test ELF SCREENSHOT_DIR, with the ELF of poc/espidf in its build folder
+#include "app/debugger.h"
+#include "app/main_window.h"
+#include "app/task_panel.h"
+#include "probe/connection.h"
+#include "probe/live_sampler.h"
+#include "probe/log.h"
+
+#include <QAbstractItemModel>
+#include <QApplication>
+#include <QLabel>
+#include <QSettings>
+#include <QStandardPaths>
+#include <QTest>
+#include <QTreeView>
+#include <cstdio>
+
+static int failures = 0;
+#define CHECK(x) ((x) ? void(std::printf("ok    %s\n", #x)) : void((std::printf("FAIL  %s\n", #x), failures++)))
+#define WAIT(x) CHECK(QTest::qWaitFor([&] { return bool(x); }, 15000))
+
+using State = GdbSession::State;
+
+static QStringList rows(const QAbstractItemView *view)
+{
+    QStringList list;
+    for (int r = 0; r < view->model()->rowCount(); r++) {
+        QStringList cells;
+        for (int c = 0; c < view->model()->columnCount(); c++)
+            cells << view->model()->index(r, c).data().toString();
+        list << cells.join(QStringLiteral(" | "));
+    }
+    return list;
+}
+
+int main(int argc, char **argv)
+{
+    std::setvbuf(stdout, nullptr, _IOLBF, 0);
+    QStandardPaths::setTestModeEnabled(true);
+    QApplication app(argc, argv);
+    QApplication::setOrganizationName("bmdebug-test");
+    QApplication::setApplicationName("bmdebug-esp-window-test");
+    if (argc < 3)
+        return std::puts("usage: esp_window_test ELF SCREENSHOT_DIR"), 2;
+    QSettings().clear();
+    QSettings().setValue("stopAtMain", true);
+    {
+        MainWindow w;
+        w.resize(1500, 900);
+        w.show();
+        w.activateWindow();
+        CHECK(QTest::qWaitForWindowActive(&w, 1000));
+        CHECK(w.openElf(argv[1]));
+        w.setEndpoint(probe::Endpoint::Kind::EspJtag);
+        CHECK(w.setPlotted("g_counter", true));
+        probe::LiveSampler &sampler = w.sampler();
+        GdbSession &gdb = w.debugger()->gdb();
+        QTest::keyClick(&w, Qt::Key_F4); // the source view
+        w.program(); // to app_main
+        WAIT(!w.programming());
+        if (!w.programError().isEmpty())
+            std::printf("      %s\n", qPrintable(w.programError()));
+        CHECK(w.programError().isEmpty());
+        WAIT(gdb.state() == State::Halted && !gdb.frames().empty());
+        for (const auto &f : gdb.frames())
+            std::printf("      %s %s:%d\n", qPrintable(f.function), qPrintable(f.file), f.line);
+        CHECK(!gdb.frames().empty() && gdb.frames()[0].function == "app_main");
+        w.grab().save(QString(argv[2]) + "/esp-main.png");
+        QTest::keyClick(&w, Qt::Key_F8);
+        WAIT(gdb.state() == State::Running);
+        const auto samples = w.history().end();
+        WAIT(w.history().end() > samples + 50000);
+        CHECK(!sampler.status().programMismatch && sampler.status().restarts == 0);
+        const QAbstractItemView *const view = w.tasks()->table();
+        WAIT(rows(view).join(' ').contains("fast") && rows(view).join(' ').contains("slow") && rows(view).join(' ').contains("IDLE"));
+        for (const QString &r : rows(view))
+            std::printf("      task: %s\n", qPrintable(r));
+        std::printf("      %s\n", qPrintable(w.tasks()->summary()->text()));
+        QTest::keyClick(&w, Qt::Key_F8);
+        WAIT(gdb.state() == State::Halted && !gdb.frames().empty());
+        for (const auto &f : gdb.frames())
+            std::printf("      %s %s:%d\n", qPrintable(f.function), qPrintable(f.file), f.line);
+        QTest::qWait(500);
+        w.grab().save(QString(argv[2]) + "/esp-tasks.png");
+        QTest::keyClick(&w, Qt::Key_F8);
+        WAIT(gdb.state() == State::Running);
+        w.stop();
+        WAIT(sampler.status().state != probe::LiveSampler::State::Running);
+        for (const auto &l : probe::takeLog())
+            std::printf("      log: %s\n", l.text.c_str());
+    }
+    QSettings().clear();
+    std::printf("%d failure(s)\n", failures);
+    return failures != 0;
+}

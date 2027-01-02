@@ -214,7 +214,15 @@ about RISC-V cores holds here too. Measured at 16 MHz, while other values are re
 other, and 7,900 of 4 words apart. The clock can be chosen as for SWD; more than 16 MHz gains nothing, as the USB is the limit.
 
 - It does have **watchpoints**. The chip has 4 places for these and breakpoints together.
-- **Programming flash does not work yet**, only loading a program into RAM. Use `idf.py flash` or `esptool`, and then open the ELF here.
+- **Programming**: open the ELF in the build folder of ESP-IDF, and press Program. The flash of this chip does not get the ELF itself, but the files that the build
+  makes: the bootloader, the table of partitions and the program. The app takes them, and their places, from `flasher_args.json` next to the ELF. It refuses if the
+  program was not made from this ELF. There is no chip to choose. The routines are our own, in `app/packs/esp32c6`, and call the chip's boot ROM. Measured: 184 KB in
+  6.7 s, and 1.2 s if nothing changed. Flash up to 16 MB can be reached.
+- **Refused**: chips that encrypt their flash or only start signed programs (secure boot). Use ESP-IDF's tools for those.
+- **GDB's `load`** through Serve GDB does not program this chip, as GDB would write what the ELF describes.
+- **Programs of ESP-IDF** notice the debugger, and ask it for things by halting ("semihosting"). The app answers, and lets them go on. If one crashes, it halts where
+  that was, and its own reason, if it gives one, is in the log. Watchpoints that a program wants for itself, such as to guard stacks, it does not get.
+- **Stop at main** stops at `app_main`. The tasks of ESP-IDF's FreeRTOS are shown, but not the call stacks of waiting ones.
 - While the core is halted, the app has the chip's **watchdogs** wait, so that it does not start over. They go on with the program.
 - **Times of samples** are right to about 1 ms, and about 1 sample in 200 of several variables has up to 0.2 ms between the first and the last: the USB of the
   chip pauses at times.
@@ -222,8 +230,8 @@ other, and 7,900 of 4 words apart. The clock can be chosen as for SWD; more than
 - A variable smaller than a word is written by writing all of its word. If the program changes the rest of that in the same microseconds, that change is lost.
 - The low-power core cannot be debugged yet, and a program that sleeps takes the USB along.
 
-Checked with `poc/riscv` in RAM (`make -C poc/riscv CHIP=esp32c6`), by `riscv_test` and `riscv_window_test` with `esp`. Not checked: a program built with ESP-IDF, its
-FreeRTOS, and the other chips with the same USB, such as the ESP32-C3, H2 and P4. The Xtensa ones, such as the ESP32-S3, have it too, but cannot work.
+Checked with `poc/riscv` in RAM (`make -C poc/riscv CHIP=esp32c6`), by `riscv_test` and `riscv_window_test` with `esp`, and with `poc/espidf` in flash, built with
+ESP-IDF 6.1, by `esp_flash_test` and `esp_window_test`. Not checked: programs with Wi-Fi or Bluetooth, updates over the air, and the other chips with the same USB, such as the ESP32-C3, H2 and P4. The Xtensa ones, such as the ESP32-S3, have it too, but cannot work.
 
 ## Several programs in one target
 

@@ -195,7 +195,7 @@ Snapshot::Result Snapshot::read(uint32_t address, uint32_t size, uint8_t *out) c
 // Pointers may lead to a heap that the ELF says nothing about, but not among peripherals.
 static bool isMemory(const Program &p, uint32_t address)
 {
-    return (address >= 0x20000000 && address < 0x40000000) ||
+    return p.inRam(address) ||
            std::any_of(p.segments.begin(), p.segments.end(), [&](const auto &s) { return address >= s.address && address - s.address < s.size; });
 }
 
@@ -334,7 +334,7 @@ bool isEditable(const Program &program, const Node &node)
 {
     if (!isNumber(program.types[size_t(node.type)]) || !node.placed())
         return false;
-    if (node.via && node.address >= 0x20000000 && node.address < 0x40000000)
+    if (node.via && program.inRam(node.address))
         return true;
     return std::any_of(program.segments.begin(), program.segments.end(), [&](const auto &s) {
         return s.writable && node.address >= s.address && node.address - s.address < s.size;

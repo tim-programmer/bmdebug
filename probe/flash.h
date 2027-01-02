@@ -45,6 +45,9 @@ public:
 // Throws if it is not usable. The caller adds where in RAM it may run, and can correct `start`.
 FlashAlgorithm readFlashAlgorithm(std::span<const uint8_t> flm);
 
+// Where the RAM of Arm chips is, and that of an ESP32-C6.
+constexpr bool usuallyRam(uint32_t address) { return (address >= 0x20000000 && address < 0x40000000) || (address >= 0x40800000 && address < 0x40880000); }
+
 struct Segment {
     uint32_t address;
     Bytes data;
@@ -54,6 +57,7 @@ struct ProgramImage {
     uint32_t entry = 0;
     uint32_t main = 0; // 0 if there is none
     std::optional<bool> riscv; // or for Arm; nothing if it is not known
+    std::string chip; // if the program tells, see imageToProgram()
 };
 ProgramImage readImage(const std::string &elf); // throws
 

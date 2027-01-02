@@ -21,3 +21,5 @@ std::vector<Chip> chipsIn(const QString &pack); // throws
 std::vector<probe::FlashAlgorithm> flashAlgorithms(const Chip &chip);
 // The description of its registers, for readRegisterMap(). Throws if there is none.
 QByteArray registerDescription(const Chip &chip);
+// One that the app itself has the routines for, such as "ESP32-C6".
+Chip ownChip(const QString &name);

@@ -141,6 +141,12 @@ RiscvMemory::RiscvMemory(DapLink &dap, uint32_t clockHz, unsigned core) : m_swd(
 RiscvMemory::~RiscvMemory()
 {
     try {
+        // Programs can tell from this whether there is a debugger, and ask it for things. A halted core would go on, though.
+        if (m_dap.jtag() && !(module(DMSTATUS) & kHalted))
+            setModule(DMCONTROL, 0);
+    } catch (...) {
+    }
+    try {
         const uint8_t disconnect[] = {0x03};
         m_dap.commandOk(disconnect);
     } catch (...) { // nothing useful to do while tearing down
@@ -219,12 +225,17 @@ void RiscvMemory::holdWatchdogs(bool on)
 void RiscvMemory::restartByPin(bool stop)
 {
     m_watchdogs.clear(); // they start anew
-    setModule(DMCONTROL, control() | 1u << 28 | (stop ? kResetHalt : kClearResetHalt)); // has seen earlier resets
+    // Always halts it first. A core that was halted before would otherwise come back half halted, and hang at the first access to a register.
+    setModule(DMCONTROL, control() | 1u << 28 | kResetHalt); // has seen earlier resets
     m_dap.holdReset(true);
     pauseFor(std::chrono::milliseconds(1));
     m_dap.holdReset(false);
     pauseFor(std::chrono::milliseconds(1));
     openModule();
+    for (int i = 0; i < 100 && !(module(DMSTATUS) & 1u << 9); i++)
+        pauseFor(std::chrono::milliseconds(1));
+    if (!stop)
+        setModule(DMCONTROL, control() | kClearResetHalt);
 }
 
 void RiscvMemory::restartChip(bool stop)

@@ -22,7 +22,7 @@ find_package(Threads REQUIRED)
 add_library(probe STATIC probe/cmsis_dap.cpp probe/debug_port.cpp probe/mem_ap.cpp probe/riscv_memory.cpp probe/riscv_debug.cpp probe/elf_file.cpp probe/elf_symbols.cpp probe/dwarf_file.cpp
             probe/variables.cpp probe/values.cpp probe/watcher.cpp probe/rtos.cpp probe/freertos.cpp probe/threadx.cpp probe/rtx.cpp probe/zephyr.cpp probe/faults.cpp probe/saved_context.cpp probe/flash.cpp probe/definitions.cpp probe/stages.cpp probe/live_sampler.cpp probe/stream.cpp probe/rtt.cpp probe/sysview.cpp
             probe/core_debug.cpp probe/gdb_server.cpp probe/gdb_remote.cpp probe/swd_bits.cpp probe/tcp_socket.cpp probe/pause.cpp
-            probe/esp_jtag.cpp probe/jlink.cpp probe/usb_probe.cpp probe/connection.cpp probe/core_file.cpp probe/source_lines.cpp probe/code_index.cpp probe/code_exits.cpp probe/log.cpp probe/swo.cpp)
+            probe/esp_jtag.cpp probe/esp_image.cpp probe/jlink.cpp probe/usb_probe.cpp probe/connection.cpp probe/core_file.cpp probe/source_lines.cpp probe/code_index.cpp probe/code_exits.cpp probe/log.cpp probe/swo.cpp)
 target_include_directories(probe PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(probe PRIVATE PkgConfig::LIBUSB PkgConfig::LIBDWARF PUBLIC Threads::Threads)
 if(WIN32)
@@ -44,7 +44,8 @@ target_link_libraries(core PUBLIC probe Qt6::Core PRIVATE ZLIB::ZLIB)
 add_executable(bmdebug-cli tools/bmdebug_cli.cpp)
 target_link_libraries(bmdebug-cli PRIVATE core)
 # For chips that no CMSIS pack covers.
-qt_add_resources(core packs PREFIX /bmdebug BASE app FILES app/packs/rp2350/bmdebug.RP2350.pdsc app/packs/rp2350/routines.FLM app/packs/rp2350/routines-riscv.FLM)
+qt_add_resources(core packs PREFIX /bmdebug BASE app FILES app/packs/rp2350/bmdebug.RP2350.pdsc app/packs/rp2350/routines.FLM app/packs/rp2350/routines-riscv.FLM
+    app/packs/esp32c6/bmdebug.ESP32-C6.pdsc app/packs/esp32c6/routines.FLM)
 add_library(gui STATIC app/recording.cpp app/event_panel.cpp app/plot_widget.cpp app/variable_model.cpp app/variable_panel.cpp app/task_panel.cpp app/measure.cpp app/path_map.cpp app/path_dialog.cpp app/registers.cpp app/register_panel.cpp app/terminal_panel.cpp app/profile_panel.cpp app/probe_box.cpp app/memory_panel.cpp app/disassembly_panel.cpp app/instructions.cpp app/fault_dialog.cpp app/swo_dialog.cpp app/fault_view.cpp app/cpu_panel.cpp app/programs.cpp app/snapshots.cpp app/projects.cpp app/main_area.cpp app/code_lists.cpp app/script_server.cpp app/window_scripts.cpp app/chip_dialog.cpp app/log_panel.cpp app/traffic_panel.cpp app/icons.cpp app/new_project_dialog.cpp app/expression_list.cpp app/xy_widget.cpp app/breakpoint_panel.cpp app/spectrum.cpp app/csv.cpp
             app/spectrum_widget.cpp app/main_window.cpp app/mi.cpp app/gdb_session.cpp app/source_view.cpp
             app/debugger.cpp)
@@ -167,6 +168,8 @@ add_executable(riscv_window_test tests/riscv_window_test.cpp)
 target_link_libraries(riscv_window_test PRIVATE gui Qt6::Test)
 add_executable(change_test tests/change_test.cpp)
 target_link_libraries(change_test PRIVATE gui Qt6::Test)
+add_executable(esp_window_test tests/esp_window_test.cpp)
+target_link_libraries(esp_window_test PRIVATE gui Qt6::Test)
 # Values in the variable tree and the watch list. Needs the board.
 add_executable(value_test tests/value_test.cpp)
 target_link_libraries(value_test PRIVATE gui Qt6::Test)
@@ -184,6 +187,8 @@ add_executable(rp2040_test tests/rp2040_test.cpp)
 target_link_libraries(rp2040_test PRIVATE probe)
 add_executable(riscv_test tests/riscv_test.cpp)
 target_link_libraries(riscv_test PRIVATE probe)
+add_executable(esp_flash_test tests/esp_flash_test.cpp)
+target_link_libraries(esp_flash_test PRIVATE probe)
 # The breakpoints window. Needs the board running the PoC program, and an ARM GDB.
 add_executable(break_test tests/break_test.cpp)
 target_link_libraries(break_test PRIVATE gui Qt6::Test)

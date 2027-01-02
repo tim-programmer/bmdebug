@@ -23,12 +23,6 @@ constexpr unsigned kSure = 3, kEmpty = 10; // rounds that make no sense, until t
 constexpr unsigned kMissing = 2;        // rounds until a task that makes no sense is no longer shown
 constexpr unsigned kForgotten = 5;      // and until it is forgotten: a new one often gets the same memory
 
-// Peripherals must be left alone, whatever a stray pointer says.
-bool isMemory(uint32_t a)
-{
-    return !(a & 3) && ((a >= 0x400 && a < 0x40000000) || (a >= 0x60000000 && a < 0xA0000000));
-}
-
 class FreeRtos final : public Rtos {
 public:
     explicit FreeRtos(const Program &program) : m_program(program)
@@ -135,6 +129,9 @@ public:
             }
         m_usable = m_count && m_tick && m_running && !m_current.empty();
     }
+
+    // Peripherals must be left alone, whatever a stray pointer says.
+    bool isMemory(uint32_t a) const { return !(a & 3) && a >= 0x400 && mayBeMemory(a, m_program.espressif); }
 
     bool usable() const { return m_usable; }
     std::string name() const override { return "FreeRTOS"; }

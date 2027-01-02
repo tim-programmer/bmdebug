@@ -469,7 +469,7 @@ void MemoryPanel::idle()
 void MemoryPanel::updateNote()
 {
     m_note->setText(tr("Registers are not read here, since that can change them. See Peripherals."));
-    m_note->setVisible(!MemoryView::isMemory(m_view->cursor()));
+    m_note->setVisible(!m_view->isMemory(m_view->cursor()));
 }
 
 bool MemoryPanel::open(const QString &expression)

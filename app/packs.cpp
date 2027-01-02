@@ -168,7 +168,7 @@ QStringList findPacks(const QStringList &extra)
                     if (v.isFile() ? v.suffix() == QLatin1String("pack") : !QDir(v.filePath()).entryList({QStringLiteral("*.pdsc")}).isEmpty())
                         add(vendor + QLatin1Char('/') + name, v.isFile() ? v.completeBaseName() : v.fileName(), v.filePath());
             }
-    QStringList packs = {QStringLiteral(":/bmdebug/packs/rp2350")}; // our own, in the program itself
+    QStringList packs = {QStringLiteral(":/bmdebug/packs/rp2350"), QStringLiteral(":/bmdebug/packs/esp32c6")}; // our own, in the program itself
     for (const auto &p : newest)
         packs << p.second;
     for (const QString &p : extra)
@@ -199,6 +199,15 @@ Level levelOf(const Chip &chip, const Pack &pack)
 }
 
 } // namespace
+
+Chip ownChip(const QString &name)
+{
+    const QString pack = QStringLiteral(":/bmdebug/packs/") + name.toLower().remove(QLatin1Char('-'));
+    for (const Chip &c : chipsIn(pack))
+        if (c.name == name)
+            return c;
+    fail(tr("%1 is not in its pack any more").arg(name));
+}
 
 QByteArray registerDescription(const Chip &chip)
 {
