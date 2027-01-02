@@ -1396,7 +1396,16 @@ QJsonObject ScriptHost::loadOf(const Recording &rec)
     const auto load = count ? taskLoad(history, rec.data[0].front(), rec.data[0].back()) : std::map<uint32_t, double>();
     if (load.empty())
         fail(QStringLiteral("the core did not run, so there is no load"));
-    const auto rtos = readTasks(false); // now, as there may be new ones
+    // Now, as there may be new ones. One that just goes from one of the kernel's lists to another is in neither, so look again for what is missing.
+    // Those that were deleted meanwhile stay unknown.
+    std::map<uint32_t, std::pair<std::string, bool>> known; // name, and whether it is idle
+    for (int tries = 0; tries < 4; tries++) {
+        const auto rtos = readTasks(false);
+        for (const auto &t : rtos->tasks())
+            known.try_emplace(t.id, t.name, t.idle);
+        if (std::ranges::all_of(load, [&](const auto &l) { return !l.first || isInterrupt(l.first) || known.contains(l.first); }))
+            break;
+    }
     QJsonArray tasks;
     QJsonObject interrupts;
     for (const auto &[id, share] : load) {
@@ -1404,10 +1413,10 @@ QJsonObject ScriptHost::loadOf(const Recording &rec)
             interrupts[QString::number(id)] = share;
             continue;
         }
-        const auto t = std::find_if(rtos->tasks().begin(), rtos->tasks().end(), [id = id](const auto &x) { return x.id == id; });
-        const bool there = t != rtos->tasks().end();
-        tasks.append(QJsonObject{{"name", there ? QString::fromStdString(t->name) : !id ? QStringLiteral("(none)") : QStringLiteral("0x%1").arg(id, 8, 16, QLatin1Char('0'))},
-                                 {"idle", there && t->idle}, {"share", share}});
+        const auto t = known.find(id);
+        const bool there = t != known.end();
+        tasks.append(QJsonObject{{"name", there ? QString::fromStdString(t->second.first) : !id ? QStringLiteral("(none)") : QStringLiteral("0x%1").arg(id, 8, 16, QLatin1Char('0'))},
+                                 {"idle", there && t->second.second}, {"share", share}});
     }
     return {{"tasks", tasks}, {"interrupts", interrupts}};
 }

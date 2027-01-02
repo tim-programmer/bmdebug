@@ -611,11 +611,14 @@ void MemAp::repeat(std::span<const uint32_t> addrs,
 void MemAp::repeatTimed(uint32_t clock, std::span<const uint32_t> addrs, const std::function<bool(std::span<const uint32_t>)> &onSamples, bool prompt,
                         Errands *errands)
 {
-    const size_t most = prompt ? 60 : 255;
-    TimedPlan p = timedPlan(clock, addrs, most);
+    const auto most = [](bool brief) -> size_t { return brief ? 60 : 255; };
+    TimedPlan p = timedPlan(clock, addrs, most(prompt));
     if (p.samples < 2) // then there is nothing to gain
         return Memory::repeatTimed(clock, addrs, onSamples, prompt, errands);
-    measure(p, clock, addrs, most, prompt);
+    // Both kinds now, as changing to the other one later should not leave a hole in the samples.
+    if (TimedPlan other = timedPlan(clock, addrs, most(!prompt)); other.samples >= 2)
+        measure(other, clock, addrs, most(!prompt), !prompt);
+    measure(p, clock, addrs, most(prompt), prompt);
     std::vector<uint32_t> samples;
     repeatPlan(p.plan, 4 * (addrs.size() + 1), [&](std::span<const uint32_t> raw) {
         samples.clear();
@@ -639,13 +642,17 @@ void MemAp::measure(TimedPlan &p, uint32_t clock, std::span<const uint32_t> addr
         if (look.plan.request.size() != p.plan.request.size())
             return;
         constexpr uint32_t kOne = 1u << 16;
-        constexpr size_t kTimes = 15; // some of them can be held up by something
+        constexpr size_t kTimes = 5; // one of them can be held up by something
         std::vector<std::vector<uint32_t>> shares(p.samples);
-        bool runs = true;
+        bool runs = true, first = true;
         repeatPlan(look.plan, 0, [&](std::span<const uint32_t> raw) { // as it will be: the arrival of each packet holds up the one before it
             const uint32_t passed = raw.back() - raw.front();
             if (passed < p.end || passed > 1u << 30) // it stands still or is too slow
                 return runs = false;
+            if (std::exchange(first, false)) // others arrive during this one
+                return true;
+            if (shares[0].size() == kTimes) // and none during those that were on their way at the end
+                return false;
             for (size_t s = 0; s < p.samples; s++)
                 shares[s].push_back(uint32_t(uint64_t(std::min(raw[1 + s * p.words] - raw.front(), passed)) * kOne / passed));
             return shares[0].size() < kTimes;
