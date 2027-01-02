@@ -47,7 +47,7 @@ target_link_libraries(bmdebug-cli PRIVATE core)
 qt_add_resources(core packs PREFIX /bmdebug BASE app FILES app/packs/rp2350/bmdebug.RP2350.pdsc app/packs/rp2350/routines.FLM app/packs/rp2350/routines-riscv.FLM
     app/packs/esp32c6/bmdebug.ESP32-C6.pdsc app/packs/esp32c6/routines.FLM app/packs/esp32c6/esp32c6.svd)
 add_library(gui STATIC app/recording.cpp app/event_panel.cpp app/plot_widget.cpp app/variable_model.cpp app/variable_panel.cpp app/task_panel.cpp app/measure.cpp app/path_map.cpp app/path_dialog.cpp app/registers.cpp app/register_panel.cpp app/terminal_panel.cpp app/profile_panel.cpp app/probe_box.cpp app/memory_panel.cpp app/disassembly_panel.cpp app/instructions.cpp app/fault_dialog.cpp app/swo_dialog.cpp app/fault_view.cpp app/cpu_panel.cpp app/programs.cpp app/snapshots.cpp app/projects.cpp app/main_area.cpp app/code_lists.cpp app/script_server.cpp app/window_scripts.cpp app/chip_dialog.cpp app/log_panel.cpp app/traffic_panel.cpp app/icons.cpp app/new_project_dialog.cpp app/expression_list.cpp app/xy_widget.cpp app/breakpoint_panel.cpp app/spectrum.cpp app/csv.cpp
-            app/spectrum_widget.cpp app/main_window.cpp app/mi.cpp app/gdb_session.cpp app/source_view.cpp
+            app/spectrum_widget.cpp app/main_window.cpp app/plot_hint.cpp app/mi.cpp app/gdb_session.cpp app/source_view.cpp
             app/debugger.cpp)
 target_include_directories(gui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(gui PUBLIC core Qt6::Network Qt6::Widgets)

@@ -10,6 +10,7 @@
 
 class QComboBox;
 class QLabel;
+class QLineEdit;
 class QPushButton;
 class QTabWidget;
 class QToolButton;
@@ -121,9 +122,12 @@ signals:
     void opened(SourceEdit *edit);
     void findRequested(const QString &path); // it could not be opened, and the user knows where it is
     void pathsRequested();
+    void browseFiles();
+    void browseFunctions();
 
 private:
     void updateNote();
+    void search(bool backwards, bool typing = false);
     struct Place {
         QString path;
         int line;
@@ -136,6 +140,8 @@ private:
 
     QComboBox *m_files;
     QTabWidget *m_tabs;
+    QLineEdit *m_search;
+    QLabel *m_result;
     QLabel *m_note;
     QPushButton *m_find;
     QString m_failed;

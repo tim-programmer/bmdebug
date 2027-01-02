@@ -3,6 +3,6 @@
 #pragma once
 #include <QIcon>
 
-enum class Drawn { Spectrum, Tasks, Source, Terminal, Profile, Events, Chip, Breakpoint, Over, Into, Out, Instruction, Program, Export, Serve, Snapshot };
+enum class Drawn { Spectrum, Tasks, Source, Terminal, Profile, Events, Chip, Breakpoint, Over, Into, Out, Instruction, Program, Export, Serve, Snapshot, Markers, Statistics };
 
 QIcon drawnIcon(Drawn what);

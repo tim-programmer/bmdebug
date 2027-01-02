@@ -24,11 +24,13 @@
 #include <QComboBox>
 #include <QDir>
 #include <QDockWidget>
+#include <QDragEnterEvent>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMenuBar>
 #include <QMessageBox>
+#include <QMimeData>
 #include <QPlainTextEdit>
 #include <QSettings>
 #include <QStandardPaths>
@@ -172,6 +174,66 @@ int main(int argc, char **argv)
         return twice.join(' ');
     };
 
+    std::puts("== from an empty window to a plotted member, without the mouse");
+    {
+        MainWindow w;
+        w.show();
+        w.activateWindow();
+        QTest::qWait(100);
+        const auto *heading = w.plot()->findChild<QLabel *>("plotTitle");
+        const auto *span = w.findChild<QComboBox *>("timeSpan");
+        CHECK(heading && heading->isVisible() && heading->text().contains("Open"));
+        CHECK(span && span->isVisible());
+        CHECK(!w.variables()->filter()->isEnabled() && !w.expression()->isEnabled());
+        const QString file = TEST_DATA "/pointers/pointers.elf";
+        QMimeData data;
+#if QT_VERSION >= QT_VERSION_CHECK(6, 12, 0)
+        const QPointF pos = w.plot()->mapTo(&w, w.plot()->rect().center());
+#else
+        const QPoint pos = w.plot()->mapTo(&w, w.plot()->rect().center());
+#endif
+        const auto drag = [&](const QList<QUrl> &urls) {
+            data.setUrls(urls);
+            QDragEnterEvent enter(pos, Qt::CopyAction, &data, Qt::LeftButton, {});
+            QApplication::sendEvent(&w, &enter);
+            return enter.isAccepted();
+        };
+        CHECK(!drag({QUrl::fromLocalFile(a + "/chip.svd")}));
+        CHECK(!drag({QUrl::fromLocalFile(file), QUrl::fromLocalFile(elf)}));
+        CHECK(drag({QUrl::fromLocalFile(file)}));
+        QDropEvent drop(pos, Qt::CopyAction, &data, Qt::LeftButton, {});
+        QApplication::sendEvent(&w, &drop);
+        CHECK(drop.isAccepted() && w.shownProgram() == file && w.status().state == probe::LiveSampler::State::Stopped);
+        CHECK(heading && heading->text().contains("Choose variables"));
+        CHECK(w.variables()->filter()->isEnabled() && w.expression()->isEnabled());
+
+        auto *dock = w.findChild<QDockWidget *>("variables");
+        auto *search = w.variables()->filter();
+        auto *tree = w.variables()->tree();
+        dock->hide();
+        QTest::keyClick(&w, Qt::Key_K, Qt::ControlModifier);
+        CHECK(QTest::qWaitFor([&] { return !dock->visibleRegion().isEmpty() && search->hasFocus(); }, 2000));
+        search->setText("missing");
+        QTest::keyClick(search, Qt::Key_Return);
+        CHECK(w.history().variables().empty());
+        QTest::keyClick(search, Qt::Key_Escape);
+        CHECK(search->text().isEmpty());
+        search->setText("ring[0].AT.x");
+        tree->collapseAll(); // the filter still finds the member inside it
+        QTest::keyClick(search, Qt::Key_Return);
+        CHECK(w.history().variables().size() == 1 && w.history().variables().front().name == "g_ring[0].at.x");
+        CHECK(heading && heading->text().contains("Ready") && search->hasSelectedText());
+        QTest::keyClick(search, Qt::Key_Return); // never uncheck by accident
+        CHECK(w.history().variables().size() == 1);
+        QTest::keyClick(search, Qt::Key_Down);
+        CHECK(tree->hasFocus() && tree->currentIndex().data(VariableModel::PathRole).toString() == "g_ring[0].at.x");
+        CHECK(tree->currentIndex().data(Qt::ToolTipRole).toString().contains("0x2000"));
+        QTest::keyClick(tree, Qt::Key_Space);
+        CHECK(w.history().variables().empty());
+        QTest::keyClick(tree, Qt::Key_Escape);
+        CHECK(search->text().isEmpty() && search->hasFocus());
+    }
+    QSettings().clear();
     std::puts("== set up a window, and save that");
     {
         MainWindow w;
@@ -249,6 +311,10 @@ int main(int argc, char **argv)
             std::printf("      %s | %s\n", qPrintable(text(functions, i, 0)), qPrintable(text(functions, i, 1)));
         for (int i = 0; i < rows(files); i++)
             std::printf("      %s | %s\n", qPrintable(text(files, i, 0)), qPrintable(text(files, i, 1)));
+        files->filter()->setText("absent-file-name");
+        CHECK(rows(files) == 0 && files->findChild<QLabel *>()->isVisible());
+        QTest::keyClick(files->filter(), Qt::Key_Escape);
+        CHECK(rows(files) > 0 && !files->findChild<QLabel *>()->isVisible());
         files->filter()->setText("helper.c");
         CHECK(rows(files) == 1);
         click(files, 0);
@@ -265,6 +331,19 @@ int main(int argc, char **argv)
         CHECK(row < rows(functions));
         click(functions, row);
         CHECK(source->current() && source->current()->path() == data + "/src/main.c" && source->current()->textCursor().selectedText() == "main");
+        auto *search = source->findChild<QLineEdit *>("findInSource");
+        source->current()->setFocus();
+        QTest::keyClick(source->current(), Qt::Key_F, Qt::ControlModifier);
+        CHECK(QTest::qWaitFor([&] { return search && search->hasFocus(); }, 2000));
+        CHECK(search->selectedText() == "main");
+        QTest::keyClicks(search, "HELPER");
+        CHECK(source->current()->textCursor().selectedText() == "helper" && source->current()->cursorLine() == 5);
+        QTest::keyClick(search, Qt::Key_Return);
+        CHECK(source->current()->cursorLine() == 2); // wrap at the end
+        QTest::keyClick(search, Qt::Key_Return, Qt::ShiftModifier);
+        CHECK(source->current()->cursorLine() == 5);
+        QTest::keyClick(search, Qt::Key_Escape);
+        CHECK(!search->isVisible() && source->current()->hasFocus());
 #ifdef HAVE_SYNTAX_HIGHLIGHTING
         std::set<QRgb> colours;
         for (auto line = source->current()->document()->begin(); line.isValid(); line = line.next())
@@ -355,6 +434,17 @@ int main(int argc, char **argv)
         }
         if (argc > 2)
             w.grab().copy(0, 0, 1500, 130).save(QString(argv[2]) + "/bars.png");
+        auto *main = w.findChild<QToolBar *>("main");
+        const auto compact = [main] {
+            for (const auto *button : main->findChildren<QToolButton *>())
+                if (button->defaultAction() && button->defaultAction()->shortcut() == QKeySequence(Qt::CTRL | Qt::Key_I))
+                    return button->toolButtonStyle() == Qt::ToolButtonIconOnly;
+            return false;
+        };
+        w.resize(720, 600);
+        CHECK(QTest::qWaitFor(compact, 2000));
+        w.resize(2400, 900);
+        CHECK(QTest::qWaitFor([&] { return !compact(); }, 2000));
     }
 
     std::puts("== the source is in the middle");

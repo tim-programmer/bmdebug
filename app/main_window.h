@@ -44,6 +44,7 @@ class ProfilePanel;
 class Debugger;
 class FaultDialog;
 class PlotWidget;
+class PlotHint;
 class ProbeBox;
 class SpectrumWidget;
 class XyWidget;
@@ -178,6 +179,8 @@ public:
 protected:
     void closeEvent(QCloseEvent *event) override;
     void changeEvent(QEvent *event) override;
+    void dragEnterEvent(QDragEnterEvent *event) override;
+    void dropEvent(QDropEvent *event) override;
 
 private:
     void tick();
@@ -195,6 +198,8 @@ private:
     void updateValues(const probe::LiveSampler::Status &status);
     void writeValue(const probe::Edit &edit);
     void showStatus(const probe::LiveSampler::Status &status);
+    void setUpPlotHint(QAction *open, QAction *project, QAction *snapshot, QAction *find);
+    void showPlotHint(const probe::LiveSampler::Status &status, bool recorded);
     void updateGdb(); // starts or ends it, depending on what is shown
     void updateTimeline(); // starts or ends sampling the running task
     void updateLoad();
@@ -501,6 +506,7 @@ private:
     QString m_fault; // what is wrong while the core is in a fault handler, or else empty
     bool m_tasksAsked = false; // whether the round under way is for the tasks as well
     PlotWidget *m_plot;
+    PlotHint *m_plotHint = nullptr;
     CodeLists *m_code; // functions and files
     MainArea *m_area; // the plot and the source
     SpectrumWidget *m_spectrum;
@@ -516,7 +522,7 @@ private:
     QLineEdit *m_address;
     QComboBox *m_clock, *m_core, *m_span, *m_stream;
     QLineEdit *m_streamFormat;
-    QAction *m_streamFormatAction;
+    QAction *m_streamAction;
     QLabel *m_state, *m_warning;
     static constexpr int kLayout = 7; // of the docks, for saveState()
     QString m_projectPath;
@@ -554,7 +560,7 @@ private:
     void askSvdFile();
     std::optional<Chip> registerChip() const;
     void fillRecentProjects(QMenu *menu);
-    void setUpMenus(QAction *openElf, QMenu *programs);
+    void setUpMenus(QAction *openElf, QMenu *programs, QMenu *machine, QAction *find);
     LogPanel *m_log = nullptr;
     QDockWidget *m_logDock = nullptr;
     QString m_loggedHalt;

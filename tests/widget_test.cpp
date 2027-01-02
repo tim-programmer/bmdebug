@@ -9,14 +9,18 @@
 #include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QContextMenuEvent>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMenu>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QRegularExpression>
+#include <QScrollBar>
 #include <QSignalSpy>
 #include <QTest>
 #include <QTextBlock>
+#include <QTimer>
 #include <QTreeWidget>
 #include <cstring>
 #ifndef _WIN32
@@ -165,6 +169,70 @@ private slots:
         QVERIFY(free(drag(0.7, 3), 0.7, 3));
         const double between = drag(0.2, 6); // the nearer one of two
         QCOMPARE(between, 6 * perPixel > 0.0055 ? 0.21 : 0.2);
+    }
+
+    void crowdedPlot()
+    {
+        std::vector<probe::Variable> vars;
+        for (int i = 0; i < 8; i++)
+            vars.push_back({"signal" + std::to_string(i), 0x20000000 + 4 * unsigned(i)});
+        History samples(128);
+        samples.setVariables(vars);
+        for (int i = 0; i <= 100; i++)
+            samples.append(vars, std::vector<double>{i / 10.0, 1, 2, 3, 4, 5, 6, 7, 8});
+        PlotWidget plot({&samples});
+        plot.resize(600, 230);
+        plot.setStatistics(true);
+        plot.show();
+        plot.grab();
+        auto *bar = plot.findChild<QScrollBar *>();
+        QVERIFY(bar && bar->isVisible() && bar->pageStep() > 0);
+        QCOMPARE(bar->maximum() + bar->pageStep(), 8);
+        QTest::keyClick(&plot, Qt::Key_Down);
+        QCOMPARE(bar->value(), 1);
+        QVERIFY(!plot.paused());
+
+        // The first visible lane is no longer signal0.
+        size_t removed = vars.size();
+        connect(&plot, &PlotWidget::removeRequested, &plot, [&](size_t lane) { removed = lane; });
+        QTimer::singleShot(0, &plot, [&] {
+            if (auto *menu = plot.findChild<QMenu *>()) {
+                menu->setActiveAction(menu->actions().first());
+                QTest::keyClick(menu, Qt::Key_Return);
+            }
+        });
+        const QPoint at(150, 10);
+        QContextMenuEvent event(QContextMenuEvent::Mouse, at, plot.mapToGlobal(at));
+        QApplication::sendEvent(&plot, &event);
+        QCOMPARE(removed, 1u);
+
+        for (int i = 0; i < 4; i++) {
+            QWheelEvent wheel(at, plot.mapToGlobal(at), {}, {0, -30}, {}, Qt::ShiftModifier, Qt::ScrollUpdate, false);
+            QApplication::sendEvent(&plot, &wheel);
+        }
+        QCOMPARE(bar->value(), 2); // a wheel step, in four smaller movements
+        QCOMPARE(plot.span(), 1.);
+        QTest::keyClick(&plot, Qt::Key_Left);
+        QVERIFY(plot.paused());
+        QCOMPARE(plot.viewEnd(), 9.9);
+        QTest::keyClick(&plot, Qt::Key_Plus);
+        QCOMPARE(plot.span(), 0.8);
+        QCOMPARE(plot.viewEnd(), 9.8); // zoom around the middle
+        QTest::keyClick(&plot, Qt::Key_Home);
+        QCOMPARE(plot.viewEnd(), 0.8);
+        QTest::keyClick(&plot, Qt::Key_End);
+        QVERIFY(!plot.paused());
+        QCOMPARE(plot.viewEnd(), 10.);
+
+        plot.resize(300, 400);
+        plot.setMarkers(std::pair(9.25, 9.75));
+        plot.grab();
+        QVERIFY(plot.markerNote().contains("9.250000") && plot.markerNote(true).contains("2 Hz"));
+        QVERIFY(plot.laneNote(2, true).contains("\n") && plot.laneNote(2, true).contains("RMS 3"));
+        plot.resize(900, 1250);
+        plot.grab();
+        QVERIFY(bar->isHidden() && bar->value() == 0);
+        QCOMPARE(bar->pageStep(), 8);
     }
 
     void swoDialog()

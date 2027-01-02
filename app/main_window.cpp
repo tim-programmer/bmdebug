@@ -20,6 +20,7 @@
 #include "app/chip_dialog.h"
 #include "app/task_load.h"
 #include "app/task_panel.h"
+#include "app/tool_bar.h"
 #include "app/variable_panel.h"
 #include "probe/esp_image.h"
 #include "probe/faults.h"
@@ -37,6 +38,7 @@
 #include <QClipboard>
 #include <QMenuBar>
 #include <QGuiApplication>
+#include <QHBoxLayout>
 #include <QDockWidget>
 #include <QEvent>
 #include <QFileDialog>
@@ -54,7 +56,6 @@
 #include <QSignalBlocker>
 #include <QStatusBar>
 #include <QStyle>
-#include <QToolBar>
 #include <QToolButton>
 #include <QToolTip>
 #include <QTreeView>
@@ -89,13 +90,24 @@ static QString streamText(const probe::LiveSampler::Status &s)
 MainWindow::MainWindow()
 {
     setWindowTitle(QStringLiteral("bmdebug"));
+    setAcceptDrops(true);
     m_streamHistory.setFrames(true);
 
     // Variables dock.
     m_variables = new VariablePanel(VariablePanel::Kind::All);
+    m_variables->setEnabled(false);
     m_watch = new VariablePanel(VariablePanel::Kind::Watch);
     auto *dock = new QDockWidget(tr("Variables"));
     dock->setObjectName(QStringLiteral("variables"));
+    auto *findVariable = new QAction(QIcon::fromTheme(QStringLiteral("edit-find"), style()->standardIcon(QStyle::SP_FileDialogContentsView)), tr("Find variable"), this);
+    findVariable->setShortcut(Qt::CTRL | Qt::Key_K);
+    findVariable->setToolTip(tr("Search variables and struct members (Ctrl+K)"));
+    connect(findVariable, &QAction::triggered, this, [this, dock] {
+        dock->show();
+        dock->raise();
+        m_variables->filter()->setFocus();
+        m_variables->filter()->selectAll();
+    });
     m_programBox = new QComboBox;
     m_programBox->setToolTip(tr("Whose variables are shown. This follows the core when it halts"));
     m_programBox->hide();
@@ -107,12 +119,19 @@ MainWindow::MainWindow()
     variablesColumn->addWidget(m_programBox);
     variablesColumn->addWidget(m_variables);
     m_expression = new QLineEdit;
-    m_expression->setPlaceholderText(tr("Plot an expression, e.g. (a - b) * 0.1"));
+    m_expression->setAccessibleName(tr("Expression to plot"));
+    m_expression->setPlaceholderText(tr("Expression, e.g. (a - b) * 0.1"));
     m_expression->setClearButtonEnabled(true);
     m_expression->setToolTip(tr("Calculated for each sample, with real numbers: + - * / % & | ^ << >> and comparisons,\n"
                                 "abs, sqrt, sin, cos, exp, log, log2, log10, floor, min, max, atan2, pow(x, y). Press Enter to plot it"));
     connect(m_expression, &QLineEdit::returnPressed, this, &MainWindow::plotExpression);
-    connect(m_expression, &QLineEdit::textChanged, this, [this](const QString &text) {
+    auto *plotExpressionButton = new QToolButton;
+    plotExpressionButton->setText(tr("Plot"));
+    plotExpressionButton->setToolTip(tr("Plot this expression (Enter)"));
+    plotExpressionButton->setEnabled(false);
+    connect(plotExpressionButton, &QToolButton::clicked, this, &MainWindow::plotExpression);
+    connect(m_expression, &QLineEdit::textChanged, this, [this, plotExpressionButton](const QString &text) {
+        plotExpressionButton->setEnabled(!text.trimmed().isEmpty());
         if (text.isEmpty())
             m_changing.clear();
     });
@@ -128,7 +147,11 @@ MainWindow::MainWindow()
     connect(m_expressionList, &ExpressionList::changeRequested, this, &MainWindow::changeExpression);
     connect(m_expressionList, &ExpressionList::removeRequested, this, &MainWindow::removeExpression);
     variablesColumn->addWidget(m_expressionList);
-    variablesColumn->addWidget(m_expression);
+    auto *entry = new QHBoxLayout;
+    entry->setContentsMargins(4, 0, 4, 4);
+    entry->addWidget(m_expression);
+    entry->addWidget(plotExpressionButton);
+    variablesColumn->addLayout(entry);
     dock->setWidget(variablesSide);
     addDockWidget(Qt::LeftDockWidgetArea, dock);
     m_watchDock = new QDockWidget(tr("Watch"));
@@ -137,7 +160,6 @@ MainWindow::MainWindow()
     addDockWidget(Qt::LeftDockWidgetArea, m_watchDock);
     m_watchDock->hide();
     resizeDocks({dock, m_watchDock}, {420, 200}, Qt::Vertical);
-    resizeDocks({dock}, {340}, Qt::Horizontal);
     for (auto *panel : {m_variables, m_watch}) {
         connect(panel, &VariablePanel::toggled, this, &MainWindow::select);
         connect(panel, &VariablePanel::edited, this, &MainWindow::writeValue);
@@ -231,6 +253,13 @@ MainWindow::MainWindow()
         addDockWidget(Qt::LeftDockWidgetArea, d);
         tabifyDockWidget(dock, d);
         connect(d, &QDockWidget::visibilityChanged, m_code, [code = m_code, l = list](bool seen) { code->setSeen(l, seen); });
+        connect(m_debugger->source(), list == m_code->files() ? &SourceView::browseFiles : &SourceView::browseFunctions,
+                d, [d, l = list] {
+                    d->show();
+                    d->raise();
+                    l->filter()->setFocus();
+                    l->filter()->selectAll();
+                });
     }
     dock->raise(); // the variables
     connect(m_code, &CodeLists::placeRequested, m_debugger, &Debugger::showPlace);
@@ -427,10 +456,11 @@ MainWindow::MainWindow()
     });
 
     // Toolbar.
-    auto *bar = addToolBar(tr("Main"));
+    auto *bar = new ToolBar(tr("Main"));
+    addToolBar(bar);
     bar->setObjectName(QStringLiteral("main"));
-    bar->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     auto *open = new QAction(QIcon::fromTheme(QStringLiteral("document-open"), style()->standardIcon(QStyle::SP_DialogOpenButton)), tr("Open ELF…"), this);
+    open->setToolTip(tr("Open a firmware ELF (Ctrl+O)"));
     auto *openButton = new QToolButton;
     openButton->setDefaultAction(open);
     openButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
@@ -449,6 +479,7 @@ MainWindow::MainWindow()
     });
     auto *exportButton = new QToolButton;
     exportButton->setText(tr("Export CSV"));
+    exportButton->setToolTip(tr("Export the visible samples (Ctrl+E) or all recorded samples (Ctrl+Shift+E)"));
     exportButton->setIcon(QIcon::fromTheme(QStringLiteral("document-export"), drawnIcon(Drawn::Export)));
     exportButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     exportButton->setPopupMode(QToolButton::InstantPopup);
@@ -459,8 +490,7 @@ MainWindow::MainWindow()
     m_exportAll->setShortcut(Qt::CTRL | Qt::SHIFT | Qt::Key_E);
     addActions({m_exportView, m_exportAll}); // so the shortcuts work with the menu closed
     exportButton->setMenu(exportMenu);
-    bar->addWidget(exportButton);
-    bar->addSeparator();
+    connect(m_exportAll, &QAction::enabledChanged, exportButton, &QToolButton::setEnabled);
     m_programAction = new QAction(this);
     m_programAction->setShortcut(Qt::CTRL | Qt::Key_P);
     connect(m_programAction, &QAction::triggered, this, &MainWindow::program);
@@ -486,26 +516,34 @@ MainWindow::MainWindow()
     programButton->setMenu(programMenu);
     bar->addWidget(programButton);
     addAction(m_programAction);
+    bar->addSeparator();
     m_run = bar->addAction(QString());
     m_run->setShortcut(Qt::Key_F5);
     connect(m_run, &QAction::triggered, this, [this] {
         const State s = m_sampler.status().state;
         s == State::Running || s == State::Connecting ? void(askStop()) : start();
     });
-    m_pause = bar->addAction(QIcon::fromTheme(QStringLiteral("media-playback-pause"),
-                                              style()->standardIcon(QStyle::SP_MediaPause)), tr("Freeze view"));
+    m_pause = bar->addAction(QString());
     m_pause->setCheckable(true);
     m_pause->setShortcut(Qt::Key_F6);
-    m_pause->setToolTip(tr("Hold the plot still while sampling goes on (F6)"));
+    const auto showPause = [this](bool paused) {
+        m_pause->setText(paused ? tr("Resume plot") : tr("Freeze plot"));
+        m_pause->setIcon(paused ? QIcon::fromTheme(QStringLiteral("media-playback-start"), style()->standardIcon(QStyle::SP_MediaPlay))
+                                : QIcon::fromTheme(QStringLiteral("media-playback-pause"), style()->standardIcon(QStyle::SP_MediaPause)));
+        m_pause->setToolTip(paused ? tr("Return to the latest samples (F6)") : tr("Hold the plot still while sampling continues (F6)"));
+    };
+    showPause(false);
+    connect(m_pause, &QAction::toggled, this, showPause);
     connect(m_pause, &QAction::toggled, m_plot, &PlotWidget::setPaused);
     connect(m_plot, &PlotWidget::pausedChanged, m_pause, &QAction::setChecked);
     m_clearPlot = new QAction(QIcon::fromTheme(QStringLiteral("edit-clear-history")), tr("Reset the plot's data"), this);
     m_clearPlot->setToolTip(tr("Forgets all samples so far. Sampling goes on, and what is plotted stays"));
     connect(m_clearPlot, &QAction::triggered, this, &MainWindow::clearPlot);
-    m_markers = new QAction(tr("Measure with two markers"), this);
+    m_markers = new QAction(drawnIcon(Drawn::Markers), tr("Measure with two markers"), this);
+    m_markers->setIconText(tr("Markers"));
     m_markers->setCheckable(true);
     m_markers->setShortcut(Qt::CTRL | Qt::Key_M);
-    m_markers->setToolTip(tr("Shows the time and the difference between two lines in the plot. Drag them: they snap to events close by, unless you hold Shift"));
+    m_markers->setToolTip(tr("Measure between two markers (Ctrl+M). Drag them to snap to events, or hold Shift to move freely"));
     connect(m_markers, &QAction::triggered, this, [this](bool on) {
         if (on)
             m_plot->placeMarkers();
@@ -514,10 +552,10 @@ MainWindow::MainWindow()
         m_markers->setChecked(m_plot->markers().has_value()); // not without samples
     });
     connect(m_plot, &PlotWidget::markersChanged, m_markers, &QAction::setChecked);
-    m_statistics = new QAction(tr("Statistics"), this);
+    m_statistics = new QAction(drawnIcon(Drawn::Statistics), tr("Statistics"), this);
     m_statistics->setCheckable(true);
     m_statistics->setShortcut(Qt::CTRL | Qt::Key_I);
-    m_statistics->setToolTip(tr("Shows the lowest, highest, mean and RMS value in the plot, or between the markers"));
+    m_statistics->setToolTip(tr("Show the minimum, maximum, mean and RMS in the plot or between the markers (Ctrl+I)"));
     connect(m_statistics, &QAction::toggled, this, [this](bool on) {
         m_plot->setStatistics(on);
         QSettings().setValue(QStringLiteral("plotStatistics"), on);
@@ -559,18 +597,16 @@ MainWindow::MainWindow()
     spectrum->setIcon(QIcon::fromTheme(QStringLiteral("view-object-histogram-linear"), QIcon::fromTheme(QStringLiteral("office-chart-line"), drawnIcon(Drawn::Spectrum))));
     spectrum->setShortcut(Qt::Key_F7);
     spectrum->setToolTip(tr("Show the frequency spectrum of a plotted variable (F7)"));
-    bar->addAction(spectrum);
     auto *tasks = m_tasksDock->toggleViewAction();
     tasks->setIcon(QIcon::fromTheme(QStringLiteral("view-list-details"), drawnIcon(Drawn::Tasks)));
     tasks->setToolTip(tr("Show the tasks of the program's RTOS"));
-    bar->addAction(tasks);
     // Remember it when the user closes the panel, but not when a program without an RTOS does.
     connect(tasks, &QAction::toggled, this, [this](bool on) {
         if (m_rtos && isVisible())
             QSettings().setValue(QStringLiteral("showTasks"), on);
     });
-    m_sourceAction = bar->addAction(QIcon::fromTheme(QStringLiteral("format-text-code"), QIcon::fromTheme(QStringLiteral("text-x-csrc"), drawnIcon(Drawn::Source))),
-                                    tr("Source"));
+    m_sourceAction = new QAction(QIcon::fromTheme(QStringLiteral("format-text-code"), QIcon::fromTheme(QStringLiteral("text-x-csrc"), drawnIcon(Drawn::Source))),
+                                 tr("Source"), this);
     m_sourceAction->setCheckable(true);
     m_sourceAction->setShortcut(Qt::Key_F4);
     m_sourceAction->setToolTip(tr("Show source, call stack and local variables (F4). The source is in the middle, next to the plot"));
@@ -590,8 +626,6 @@ MainWindow::MainWindow()
     terminal->setIcon(QIcon::fromTheme(QStringLiteral("utilities-terminal"), drawnIcon(Drawn::Terminal)));
     terminal->setShortcut(Qt::ALT | Qt::Key_4);
     terminal->setToolTip(tr("What the firmware prints through SEGGER RTT or a serial port (Alt+4)"));
-    bar->addAction(terminal);
-    bar->addAction(profile);
     auto *events = m_eventDock->toggleViewAction();
     events->setIcon(QIcon::fromTheme(QStringLiteral("view-calendar-timeline"), drawnIcon(Drawn::Events)));
     events->setShortcut(Qt::ALT | Qt::Key_6);
@@ -601,14 +635,14 @@ MainWindow::MainWindow()
         if (on)
             m_eventDock->raise();
     });
-    bar->addAction(events);
     auto *machine = new QToolButton;
     machine->setText(tr("Machine"));
-    machine->setIcon(QIcon::fromTheme(QStringLiteral("cpu"), drawnIcon(Drawn::Chip)));
+    machine->setIcon(drawnIcon(Drawn::Chip));
     machine->setToolTip(tr("Memory, instructions and registers"));
     machine->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     machine->setPopupMode(QToolButton::InstantPopup);
-    auto *machineMenu = new QMenu(machine);
+    auto *machineMenu = new QMenu(machine->text(), machine);
+    machineMenu->setIcon(machine->icon());
     for (auto *d : {m_registersDock, m_cpuDock, m_disassemblyDock, m_memoryDocks[0], m_memoryDocks[1], m_memoryDocks[2], m_memoryDocks[3]})
         machineMenu->addAction(d->toggleViewAction());
     m_cpuDock->toggleViewAction()->setShortcut(Qt::ALT | Qt::Key_1);
@@ -619,22 +653,34 @@ MainWindow::MainWindow()
     for (auto *d : {m_cpuDock, m_disassemblyDock}) // these come from GDB
         connect(d->toggleViewAction(), &QAction::toggled, this, &MainWindow::updateGdb, Qt::QueuedConnection);
     machine->setMenu(machineMenu);
-    bar->addWidget(machine);
     auto *breaks = m_breaksDock->toggleViewAction();
     breaks->setIcon(QIcon::fromTheme(QStringLiteral("breakpoint"), drawnIcon(Drawn::Breakpoint)));
     breaks->setShortcut(Qt::CTRL | Qt::Key_B);
     breaks->setToolTip(tr("Show the breakpoints, and add some for code or data (Ctrl+B)"));
-    bar->addAction(breaks);
     connect(breaks, &QAction::toggled, this, &MainWindow::updateGdb, Qt::QueuedConnection); // the dock follows after this
-    bar->addSeparator();
 
-    bar->addWidget(new QLabel(tr(" Show ")));
+    // Keep each label with its field, including when the toolbar overflows.
+    const auto field = [bar](const QString &name, QWidget *widget, QWidget *extra = nullptr) {
+        auto *group = new QWidget;
+        auto *row = new QHBoxLayout(group);
+        row->setContentsMargins(4, 0, 0, 0);
+        auto *label = new QLabel(name);
+        label->setBuddy(widget);
+        row->addWidget(label);
+        row->addWidget(widget);
+        if (extra)
+            row->addWidget(extra);
+        return bar->addWidget(group);
+    };
     m_span = new QComboBox;
+    m_span->setObjectName(QStringLiteral("timeSpan"));
+    m_span->setToolTip(tr("Time across the plot. Scroll to zoom or drag to look back.\n"
+                          "On the plot, use + and − to zoom, Left and Right to pan and End to follow live samples."));
     for (double s : {0.01, 0.05, 0.1, 0.5, 1.0, 5.0, 10.0, 30.0, 60.0, 300.0, 1800.0})
         m_span->addItem(spanText(s), s);
     m_span->setCurrentIndex(m_span->findData(m_plot->span()));
     m_span->setPlaceholderText(QStringLiteral("0.0000 ms")); // room for zoomed values
-    bar->addWidget(m_span);
+    field(tr("Time span"), m_span);
     connect(m_span, &QComboBox::activated, this, [this] { m_plot->setSpan(m_span->currentData().toDouble()); });
     connect(m_plot, &PlotWidget::spanChanged, this, [this](double s) {
         m_span->setPlaceholderText(spanText(s));
@@ -644,11 +690,12 @@ MainWindow::MainWindow()
 
     // Second toolbar: the connection and run control.
     addToolBarBreak();
-    auto *debug = addToolBar(tr("Debug"));
+    auto *debug = new ToolBar(tr("Debug"));
+    addToolBar(debug);
     debug->setObjectName(QStringLiteral("debug"));
-    debug->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     debug->addWidget(new QLabel(tr(" Connect with ")));
     m_kind = new QComboBox;
+    m_kind->setAccessibleName(tr("Connection type"));
     m_kind->addItem(tr("CMSIS-DAP probe"), int(probe::Endpoint::Kind::CmsisDap));
     m_kind->addItem(tr("J-Link"), int(probe::Endpoint::Kind::JLink));
     m_kind->addItem(tr("GDB server"), int(probe::Endpoint::Kind::GdbServer));
@@ -659,18 +706,23 @@ MainWindow::MainWindow()
     debug->addWidget(m_kind);
     connect(m_kind, &QComboBox::currentIndexChanged, this, &MainWindow::showEndpoint);
     m_probe = new ProbeBox;
+    m_probe->setAccessibleName(tr("Probe"));
+    m_probe->setMaximumWidth(260);
     m_probeAction = debug->addWidget(m_probe);
     m_address = new QLineEdit;
+    m_address->setAccessibleName(tr("GDB server address"));
     m_address->setPlaceholderText(tr("host:port"));
     m_address->setMaximumWidth(180);
     m_addressAction = debug->addWidget(m_address);
     m_clockLabel = debug->addWidget(new QLabel(tr("  SWD clock ")));
     m_clock = new QComboBox;
+    m_clock->setAccessibleName(tr("SWD clock"));
     for (int mhz : {1, 2, 4, 8, 12, 20})
         m_clock->addItem(tr("%1 MHz").arg(mhz), mhz * 1'000'000);
     m_clock->setToolTip(tr("Takes effect when you next connect. Lower it if a cabled probe gives errors."));
     m_clockAction = debug->addWidget(m_clock);
     m_core = new QComboBox;
+    m_core->setAccessibleName(tr("Target core"));
     m_core->setObjectName(QStringLiteral("core"));
     for (int i = 0; i < 4; i++)
         m_core->addItem(tr("Core %1").arg(i), i);
@@ -707,15 +759,6 @@ MainWindow::MainWindow()
     m_toggleBreak->setShortcut(Qt::Key_F9);
     addAction(m_toggleBreak);
     connect(m_toggleBreak, &QAction::triggered, m_debugger, &Debugger::toggleBreakpointAtCursor);
-    const auto addKey = [this](QKeySequence key, auto f) {
-        auto *a = new QAction(this);
-        a->setShortcut(key);
-        addAction(a);
-        connect(a, &QAction::triggered, this, f);
-    };
-    addKey(Qt::Key_F12, [this] { m_debugger->goToDefinitionAtCursor(); });
-    addKey(Qt::ALT | Qt::Key_Left, [this] { m_debugger->source()->back(); });
-    addKey(Qt::ALT | Qt::Key_Right, [this] { m_debugger->source()->forward(); });
     auto *resetButton = m_resetButton = new QToolButton;
     resetButton->setText(tr("Reset"));
     resetButton->setIcon(QIcon::fromTheme(QStringLiteral("view-refresh"), style()->standardIcon(QStyle::SP_BrowserReload)));
@@ -766,7 +809,8 @@ MainWindow::MainWindow()
         all[i]->setChecked(on);
     });
     resetButton->setMenu(resetMenu);
-    debug->addWidget(resetButton);
+    auto *reset = debug->addWidget(resetButton);
+    resetButton->setToolTip(tr("Reset the target"));
     auto *snapshotButton = new QToolButton;
     snapshotButton->setText(tr("Snapshot"));
     snapshotButton->setIcon(QIcon::fromTheme(QStringLiteral("camera-photo"), drawnIcon(Drawn::Snapshot)));
@@ -779,35 +823,51 @@ MainWindow::MainWindow()
     snapshotMenu->addAction(tr("Open…"), this, &MainWindow::askOpenSnapshot)->setToolTip(tr("Shows a snapshot in place of a target"));
     snapshotMenu->setToolTipsVisible(true);
     snapshotButton->setMenu(snapshotMenu);
-    debug->addWidget(snapshotButton);
+    snapshotButton->setToolTip(tr("Save or open a snapshot"));
+    auto *snapshots = debug->addWidget(snapshotButton);
     debug->addSeparator();
     m_serve = debug->addAction(QIcon::fromTheme(QStringLiteral("network-connect"), drawnIcon(Drawn::Serve)),
                                tr("Serve GDB"));
     m_serve->setCheckable(true);
     connect(m_serve, &QAction::toggled, this, [this](bool on) { serveGdb(on); });
+    debug->compactTogether({m_stepOver, m_stepInto, m_stepOut, m_step});
+    debug->compactTogether({snapshots, m_serve});
+    debug->compactTogether({reset});
 
-    bar->addWidget(new QLabel(tr("  Stream ")));
     m_stream = new QComboBox;
+    m_stream->setObjectName(QStringLiteral("stream"));
     m_stream->setSizeAdjustPolicy(QComboBox::AdjustToContents);
     m_stream->setToolTip(tr("Follow a block capture stream or an RTT buffer that the firmware writes"));
     m_stream->addItem(tr("None"));
-    bar->addWidget(m_stream);
     m_streamFormat = new QLineEdit;
+    m_streamFormat->setAccessibleName(tr("Stream format"));
     m_streamFormat->setPlaceholderText(tr("format, e.g. i2i2"));
     m_streamFormat->setMaximumWidth(140);
     m_streamFormat->setToolTip(tr("One pair per channel: i1 i2 i4 signed, u1 u2 u4 unsigned, f4 float.\n"
                                   "Leave empty if the buffer has a J-Scope name such as JScope_i2i2."));
-    m_streamFormatAction = bar->addWidget(m_streamFormat);
-    m_streamFormatAction->setVisible(false);
+    m_streamFormat->hide();
+    m_streamAction = field(tr("Stream"), m_stream, m_streamFormat);
+    m_streamAction->setVisible(false);
     connect(m_stream, &QComboBox::activated, this, &MainWindow::streamChosen);
     connect(m_streamFormat, &QLineEdit::editingFinished, this, &MainWindow::streamChosen);
+    bar->addActions({m_markers, m_statistics});
+    auto *exportCsv = bar->addWidget(exportButton);
+    bar->addSeparator();
+    bar->addActions({spectrum, m_sourceAction, breaks, terminal, tasks, profile, events});
+    auto *hardware = bar->addWidget(machine);
+    bar->compactTogether({m_markers, m_statistics, exportCsv});
+    bar->compactTogether({breaks, terminal, tasks, profile, events, hardware});
+    bar->compactTogether({spectrum, m_sourceAction});
 
     m_state = new QLabel;
     m_state->setObjectName(QStringLiteral("state"));
     m_warning = new QLabel;
+    for (auto *label : {m_state, m_warning}) {
+        label->setTextFormat(Qt::PlainText);
+        label->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        label->setMinimumWidth(0);
+    }
     statusBar()->addWidget(m_state, 1);
-    m_state->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    m_warning->setTextInteractionFlags(Qt::TextSelectableByMouse);
     statusBar()->addPermanentWidget(m_warning);
     auto *log = m_logDock->toggleViewAction();
     log->setShortcut(Qt::ALT | Qt::Key_7);
@@ -843,6 +903,7 @@ MainWindow::MainWindow()
     m_xy->setLines(settings.value(QStringLiteral("xyLines"), false).toBool());
     m_xy->setSameScale(settings.value(QStringLiteral("xySameScale"), false).toBool());
     resize(1200, 720);
+    resizeDocks({dock}, {370}, Qt::Horizontal); // room for name, value and a typical type
     restoreGeometry(settings.value(QStringLiteral("geometry")).toByteArray());
     restoreState(settings.value(QStringLiteral("windowState")).toByteArray(), kLayout);
     m_tasksDock->hide(); // until a program has tasks
@@ -854,12 +915,12 @@ MainWindow::MainWindow()
     connect(&m_timer, &QTimer::timeout, this, &MainWindow::tick);
     setUpScripts();
     setUpFaults();
-    setUpMenus(open, programMenu);
+    setUpMenus(open, programMenu, machineMenu, findVariable);
     showStatus(m_sampler.status());
 }
 
 // The same actions as in the toolbars, and what is not used often enough to be there.
-void MainWindow::setUpMenus(QAction *openAction, QMenu *programMenu)
+void MainWindow::setUpMenus(QAction *openAction, QMenu *programMenu, QMenu *machine, QAction *find)
 {
     auto *file = menuBar()->addMenu(tr("&File"));
     file->setToolTipsVisible(true);
@@ -871,7 +932,10 @@ void MainWindow::setUpMenus(QAction *openAction, QMenu *programMenu)
     });
     file->addSeparator();
     file->addAction(QIcon::fromTheme(QStringLiteral("project-development-new-template"), QIcon::fromTheme(QStringLiteral("document-new"))), tr("New project…"), this, &MainWindow::askNewProject)->setShortcut(Qt::CTRL | Qt::SHIFT | Qt::Key_N);
-    file->addAction(QIcon::fromTheme(QStringLiteral("project-open")), tr("Open project…"), this, &MainWindow::askOpenProject)->setShortcut(Qt::CTRL | Qt::SHIFT | Qt::Key_O);
+    auto *openProject = file->addAction(QIcon::fromTheme(QStringLiteral("project-open"), style()->standardIcon(QStyle::SP_DirOpenIcon)),
+                                        tr("Open project…"), this, &MainWindow::askOpenProject);
+    openProject->setShortcut(Qt::CTRL | Qt::SHIFT | Qt::Key_O);
+    openProject->setToolTip(tr("Open a saved bmdebug project (Ctrl+Shift+O)"));
     auto *recent = file->addMenu(tr("Recent projects"));
     connect(file, &QMenu::aboutToShow, this, [this, recent] { fillRecentProjects(recent); });
     auto *save = file->addAction(QIcon::fromTheme(QStringLiteral("document-save")), tr("Save project"), this, [this] { askSaveProject(false); });
@@ -879,7 +943,9 @@ void MainWindow::setUpMenus(QAction *openAction, QMenu *programMenu)
     save->setToolTip(tr("Keeps the open programs, the connection, what is plotted and watched, breakpoints and the layout in a file"));
     file->addAction(QIcon::fromTheme(QStringLiteral("document-save-as")), tr("Save project as…"), this, [this] { askSaveProject(true); })->setShortcut(Qt::CTRL | Qt::SHIFT | Qt::Key_S);
     file->addSeparator();
-    file->addAction(tr("Open snapshot…"), this, &MainWindow::askOpenSnapshot);
+    auto *openSnapshot = file->addAction(QIcon::fromTheme(QStringLiteral("camera-photo"), drawnIcon(Drawn::Snapshot)),
+                                         tr("Open snapshot…"), this, &MainWindow::askOpenSnapshot);
+    openSnapshot->setToolTip(tr("Inspect a snapshot without a board"));
     auto *snapshot = file->addAction(tr("Save snapshot…"), this, &MainWindow::askSaveSnapshot);
     snapshot->setToolTip(m_saveSnapshot->toolTip());
     connect(file, &QMenu::aboutToShow, this, [this, snapshot] { snapshot->setEnabled(m_saveSnapshot->isEnabled()); });
@@ -927,26 +993,35 @@ void MainWindow::setUpMenus(QAction *openAction, QMenu *programMenu)
     debug->addSeparator();
     debug->addAction(m_toggleBreak);
     debug->addAction(m_explainFault);
+    debug->addSeparator();
+    debug->addAction(tr("Go to definition"), m_debugger, &Debugger::goToDefinitionAtCursor)->setShortcut(Qt::Key_F12);
+    debug->addAction(tr("Back"), m_debugger->source(), &SourceView::back)->setShortcut(Qt::ALT | Qt::Key_Left);
+    debug->addAction(tr("Forward"), m_debugger->source(), &SourceView::forward)->setShortcut(Qt::ALT | Qt::Key_Right);
 
     auto *view = menuBar()->addMenu(tr("&View"));
     view->setToolTipsVisible(true);
-    view->addAction(m_pause);
-    view->addActions(m_plot->actions());
+    view->addAction(find);
+    setUpPlotHint(openAction, openProject, openSnapshot, find);
     view->addSeparator();
+    auto *plot = view->addMenu(tr("Plot"));
+    plot->setToolTipsVisible(true);
+    plot->addAction(m_pause);
+    plot->addActions(m_plot->actions());
     view->addAction(m_sourceAction);
+    view->addMenu(machine);
+    view->addSeparator();
     // In the order of their names. What the source view consists of comes and goes with it.
     QList<QDockWidget *> docks;
     for (auto *d : findChildren<QDockWidget *>(Qt::FindDirectChildrenOnly))
-        if (std::find(m_sourceDocks.begin(), m_sourceDocks.end(), d) == m_sourceDocks.end())
+        if (!machine->actions().contains(d->toggleViewAction()) && std::find(m_sourceDocks.begin(), m_sourceDocks.end(), d) == m_sourceDocks.end())
             docks << d;
     std::sort(docks.begin(), docks.end(), [](auto *a, auto *b) { return a->windowTitle().localeAwareCompare(b->windowTitle()) < 0; });
     for (auto *d : std::as_const(docks))
         view->addAction(d->toggleViewAction());
     view->addSeparator();
-    for (auto *b : findChildren<QToolBar *>(Qt::FindDirectChildrenOnly)) {
-        b->toggleViewAction()->setText(tr("Toolbar: %1").arg(b->windowTitle()));
-        view->addAction(b->toggleViewAction());
-    }
+    auto *bars = view->addMenu(tr("Toolbars"));
+    for (auto *b : findChildren<QToolBar *>(Qt::FindDirectChildrenOnly))
+        bars->addAction(b->toggleViewAction());
 
     auto *help = menuBar()->addMenu(tr("&Help"));
     help->addAction(tr("Copy the log"), this, [this] { QGuiApplication::clipboard()->setText(m_log->report()); });
@@ -1068,12 +1143,14 @@ bool MainWindow::openElf(const QString &path, bool quiet)
     if (!gone.isEmpty())
         statusBar()->showMessage(tr("Not found: %1").arg(gone.join(QStringLiteral(", "))), 15000);
     showVariables();
+    m_variables->setEnabled(true);
     programsChanged();
     loadRegisters(); // it may be for another chip
     describeToGdb();
     m_watchDock->setVisible(m_watch->model()->rowCount() > 0);
     const QString stream = m_stream->currentIndex() > 0 ? m_stream->currentText() : QString();
     m_streams = probe::findStreams(m_program);
+    m_streamAction->setVisible(!m_streams.empty());
     m_stream->clear();
     m_stream->addItem(tr("None"));
     for (const auto &s : m_streams)
@@ -1167,6 +1244,7 @@ bool MainWindow::showStreamLane(const probe::Variable &lane, bool on)
     m_streamHistory.setVariables(lanes);
     updateLanes();
     m_plot->update();
+    showStatus(m_sampler.status());
     return true;
 }
 
@@ -1527,7 +1605,7 @@ void MainWindow::streamChosen()
         if (source->kind == probe::StreamSource::Kind::Bmd)
             source->format.clear();
     }
-    m_streamFormatAction->setVisible(source && source->kind == probe::StreamSource::Kind::Rtt);
+    m_streamFormat->setVisible(source && source->kind == probe::StreamSource::Kind::Rtt);
     if (!source)
         setStreamChannels({});
     else
@@ -2169,7 +2247,6 @@ void MainWindow::begin(probe::LiveSampler::Config config)
     m_clearedAt = -1;
     m_plot->setMarkers({});
     m_plot->setPaused(false);
-    m_plot->setEmptyText(config.endpoint.kind == probe::Endpoint::Kind::File ? tr("This snapshot was saved without a plot.") : QString());
     m_counted.clear();
     m_strays = 0;
     m_tasks->setLoad({});
@@ -2596,6 +2673,7 @@ void MainWindow::clearPlot()
     m_plot->setMarkers({});
     m_plot->setPaused(false);
     m_plot->update();
+    showStatus(m_sampler.status());
     statusBar()->showMessage(tr("The plot starts over from here."), 3000);
 }
 
@@ -3131,6 +3209,7 @@ void MainWindow::showStatus(const probe::LiveSampler::Status &status)
                              : tr("Connect and sample. Does not reset or halt the target (F5)"));
     m_run->setIcon(active ? QIcon::fromTheme(QStringLiteral("network-disconnect"), style()->standardIcon(QStyle::SP_MediaStop))
                           : QIcon::fromTheme(QStringLiteral("network-connect"), style()->standardIcon(QStyle::SP_MediaPlay)));
+    m_expression->setEnabled(!m_elfPath.isEmpty());
     m_clock->setEnabled(!active);
     m_kind->setEnabled(!active);
     m_address->setEnabled(!active);
@@ -3146,7 +3225,7 @@ void MainWindow::showStatus(const probe::LiveSampler::Status &status)
     const auto session = m_debugger->gdb().state();
     const bool connecting = session == GdbSession::State::Connecting, source = session == GdbSession::State::Halted;
     m_saveSnapshot->setEnabled(halted && !status.recorded && !m_programming && !m_capturing);
-    m_programAction->setEnabled(!status.recorded && !m_capturing);
+    m_programAction->setEnabled(!m_elfPath.isEmpty() && !status.recorded && !m_capturing);
     m_halt->setEnabled(running && !status.recorded && !(halted && gdb) && !connecting);
     m_step->setEnabled(halted && !status.recorded && !gdb && !connecting && session != GdbSession::State::Running);
     for (auto *a : {m_stepOver, m_stepInto, m_stepOut})
@@ -3163,8 +3242,10 @@ void MainWindow::showStatus(const probe::LiveSampler::Status &status)
     const bool hasData = holds(m_history) || holds(m_streamHistory) || std::any_of(m_writes.begin(), m_writes.end(), holds);
     m_exportView->setEnabled(hasData);
     m_exportAll->setEnabled(hasData);
-    m_clearPlot->setEnabled(!m_recording && m_plot->recorded());
-    m_markers->setEnabled(m_plot->recorded().has_value());
+    const bool recorded = m_plot->recorded().has_value();
+    m_clearPlot->setEnabled(!m_recording && recorded);
+    m_markers->setEnabled(recorded);
+    m_pause->setEnabled(recorded || m_plot->paused());
 
     switch (status.state) {
     case State::Stopped: m_state->setText(tr("Not connected")); break;
@@ -3220,7 +3301,7 @@ void MainWindow::showStatus(const probe::LiveSampler::Status &status)
             a->setEnabled(false);
         m_run->setEnabled(true); // that cancels it
     } else {
-        m_run->setEnabled(true);
+        m_run->setEnabled(!m_elfPath.isEmpty());
     }
     QStringList warnings;
     if (!m_elfPath.isEmpty() && !m_program.typed)
@@ -3255,6 +3336,9 @@ void MainWindow::showStatus(const probe::LiveSampler::Status &status)
         warnings << (status.restarts == 1 ? tr("⚠ The target was reset at %1 s, but not from here").arg(status.restartTimes.back(), 0, 'f', 1)
                                           : tr("⚠ The target was reset %L1 times, but not from here. Last at %2 s").arg(status.restarts).arg(status.restartTimes.back(), 0, 'f', 1));
     m_warning->setText(warnings.join(QStringLiteral("   ")));
+    m_state->setToolTip(m_state->text());
+    m_warning->setToolTip(warnings.join(QLatin1Char('\n')));
+    showPlotHint(status, recorded);
 }
 
 void MainWindow::askSwo()
@@ -3360,6 +3444,7 @@ bool MainWindow::setTraced(const QString &path, bool on, QString *error)
         panel->setTraced(tracedNames());
     updateLanes();
     m_plot->update();
+    showStatus(m_sampler.status());
     return true;
 }
 

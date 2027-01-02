@@ -3,9 +3,14 @@
 #include "app/task_load.h"
 
 #include <QContextMenuEvent>
+#include <QHelpEvent>
+#include <QKeyEvent>
 #include <QMenu>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QScrollBar>
+#include <QTextDocument>
+#include <QToolTip>
 #include <QWheelEvent>
 #include <algorithm>
 #include <cmath>
@@ -16,6 +21,8 @@ using namespace axes;
 namespace {
 
 constexpr double kMinSpan = 0.0001, kMaxSpan = 3600;
+constexpr double kGap = 8; // between lanes
+constexpr int kStatsWidth = 56, kFullWidth = 85; // in average characters
 
 QString valueLabel(double v, probe::Type type)
 {
@@ -61,6 +68,14 @@ PlotWidget::PlotWidget(std::vector<const History *> histories, QWidget *parent)
     : QWidget(parent), m_histories(std::move(histories))
 {
     setMouseTracking(true);
+    setFocusPolicy(Qt::StrongFocus);
+    setAccessibleName(tr("Signal plot"));
+    setAccessibleDescription(tr("Left and Right pan through samples, + and − zoom, Home shows the start and End returns to the latest samples."));
+    m_lanes = new QScrollBar(Qt::Vertical, this);
+    m_lanes->setAccessibleName(tr("Visible signals"));
+    m_lanes->setToolTip(tr("Scroll through signals (Shift+wheel or Up and Down)"));
+    m_lanes->hide();
+    connect(m_lanes, &QScrollBar::valueChanged, this, qOverload<>(&PlotWidget::update));
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
 }
 
@@ -134,7 +149,8 @@ void PlotWidget::moveView(double end)
 QRectF PlotWidget::plotArea() const
 {
     const QFontMetricsF fm(font());
-    return QRectF(rect()).adjusted(fm.horizontalAdvance(QStringLiteral("-4294967295")) + 12, 6, -14,
+    const int right = m_lanes->isHidden() ? 14 : 14 + m_lanes->width();
+    return QRectF(rect()).adjusted(fm.horizontalAdvance(QStringLiteral("-4294967295")) + 12, 6, -right,
                                    -fm.height() * 2 - 12);
 }
 
@@ -146,8 +162,18 @@ QRectF PlotWidget::laneArea() const
     const QFontMetricsF fm(font());
     const double header = fm.height() + 6, wanted = header + double(timelineRows()) * (fm.height() + 2);
     const bool lanes = !lanesOf(m_histories).empty();
-    area.setHeight(area.height() - (lanes ? std::min(wanted, area.height() * 0.5) + 8 : area.height()));
+    area.setHeight(area.height() - (lanes ? std::min(wanted, area.height() * 0.5) + kGap : area.height()));
     return area;
+}
+
+int PlotWidget::laneAt(double y) const
+{
+    const QRectF area = laneArea();
+    if (!recorded() || y < area.top() || y >= area.bottom() || !m_lanes->pageStep())
+        return -1;
+    const double stride = (area.height() + kGap) / m_lanes->pageStep();
+    const int row = int((y - area.top()) / stride);
+    return y < area.top() + (row + 1) * stride - kGap ? m_lanes->value() + row : -1;
 }
 
 void PlotWidget::setTasks(std::vector<TaskRow> rows)
@@ -168,12 +194,6 @@ void PlotWidget::showTime(double t)
 {
     setPaused(true);
     moveView(t + m_span / 2);
-}
-
-void PlotWidget::setEmptyText(const QString &text)
-{
-    m_emptyText = text;
-    update();
 }
 
 void PlotWidget::setResets(std::vector<double> times)
@@ -217,7 +237,7 @@ void PlotWidget::setTrigger(std::optional<Trigger::Setup> trigger, std::optional
     update();
 }
 
-QString PlotWidget::laneNote(size_t lane) const
+QString PlotWidget::laneNote(size_t lane, bool split) const
 {
     const auto lanes = lanesOf(m_histories);
     if (lane >= lanes.size())
@@ -228,25 +248,34 @@ QString PlotWidget::laneNote(size_t lane) const
     double from = viewEnd() - m_span, to = viewEnd();
     if (m_markers) {
         const double a = valueAt(*h, column, m_markers->first), b = valueAt(*h, column, m_markers->second);
-        parts << tr("A %1").arg(text(a)) << tr("B %1").arg(text(b)) << tr("B − A %1").arg(text(b - a));
+        parts << tr("A %1   B %2   B − A %3").arg(text(a), text(b), text(b - a));
         std::tie(from, to) = std::minmax(m_markers->first, m_markers->second);
     }
     if (m_statistics) {
         const auto s = statistics(*h, column, from, to);
-        if (s.samples)
-            parts << tr("min %1").arg(text(s.least)) << tr("max %1").arg(text(s.most)) << tr("mean %1").arg(text(s.mean)) << tr("RMS %1").arg(text(s.rms));
-        else
+        if (s.samples) {
+            const auto range = tr("min %1   max %2").arg(text(s.least), text(s.most));
+            const auto averages = tr("mean %1   RMS %2").arg(text(s.mean), text(s.rms));
+            if (split && width() < QFontMetricsF(font()).averageCharWidth() * kStatsWidth)
+                parts << range << averages;
+            else
+                parts << range + QStringLiteral("   ") + averages;
+        } else {
             parts << tr("no samples");
+        }
     }
-    return parts.join(QStringLiteral("   "));
+    return parts.join(split ? QStringLiteral("\n") : QStringLiteral("   "));
 }
 
-QString PlotWidget::markerNote() const
+QString PlotWidget::markerNote(bool brief) const
 {
     if (!m_markers)
         return {};
     const double d = m_markers->second - m_markers->first;
-    QString text = tr("A %1 s   B %2 s   B − A %3").arg(m_markers->first, 0, 'f', 6).arg(m_markers->second, 0, 'f', 6).arg((d < 0 ? QStringLiteral("−") : QString()) + durationText(std::abs(d)));
+    QString text;
+    if (!brief)
+        text = tr("A %1 s   B %2 s   ").arg(m_markers->first, 0, 'f', 6).arg(m_markers->second, 0, 'f', 6);
+    text += tr("B − A %1").arg((d < 0 ? QStringLiteral("−") : QString()) + durationText(std::abs(d)));
     if (const double hz = std::abs(1 / d); std::isfinite(hz))
         text += QStringLiteral("   ") + (hz >= 1e6 ? tr("%1 MHz").arg(hz / 1e6, 0, 'g', 5) : hz >= 1e3 ? tr("%1 kHz").arg(hz / 1e3, 0, 'g', 5) : tr("%1 Hz").arg(hz, 0, 'g', 5));
     return text;
@@ -258,10 +287,17 @@ double PlotWidget::timeAt(double x) const
     return viewEnd() - m_span * (1 - std::clamp((x - area.left()) / area.width(), 0.0, 1.0));
 }
 
-double PlotWidget::headerHeight() const
+int PlotWidget::noteRows(double available) const
 {
-    const double line = QFontMetricsF(font()).height();
-    return line + 6 + (m_markers || m_statistics ? line : 0);
+    const QFontMetricsF fm(font());
+    if ((!m_markers && !m_statistics) || available < fm.height() * 3 + 6)
+        return 0;
+    int rows = 1;
+    if (m_markers && m_statistics && width() < fm.averageCharWidth() * kFullWidth)
+        rows++;
+    if (m_statistics && width() < fm.averageCharWidth() * kStatsWidth)
+        rows++;
+    return available >= fm.height() * (rows + 2) + 6 ? rows : 1;
 }
 
 int PlotWidget::markerNear(double x) const
@@ -586,17 +622,29 @@ void PlotWidget::paintEvent(QPaintEvent *)
     p.fillRect(rect(), base);
 
     const auto lanes = lanesOf(m_histories);
-    const bool nothing = lanes.empty() && !hasTimeline();
-    if (nothing || !recorded()) {
-        p.setPen(muted);
-        p.drawText(rect(), Qt::AlignCenter | Qt::TextWordWrap,
-                   nothing ? tr("Tick variables on the left to plot them.")
-                   : m_emptyText.isEmpty() ? tr("No samples yet. Press Connect to see some.") : m_emptyText);
+    if (!recorded()) {
+        m_lanes->hide();
+        m_lanes->setValue(0);
         return;
     }
 
-    const QRectF area = plotArea();
     const QFontMetricsF fm(font());
+    // A short window, or another dock below, can leave room only for the
+    // headers. Always show whole signals, including their graphs.
+    const double available = laneArea().height();
+    const int rows = noteRows(available);
+    const double headerH = (1 + rows) * fm.height() + 6;
+    const int count = std::min(int(lanes.size()), std::max(1, int((available + kGap) / (headerH + fm.height() * 1.5 + kGap))));
+    m_lanes->setRange(0, int(lanes.size()) - count);
+    m_lanes->setPageStep(count);
+    if (m_lanes->maximum()) {
+        const int w = m_lanes->sizeHint().width();
+        m_lanes->setGeometry(width() - w, 6, w, qRound(available));
+    }
+    m_lanes->setVisible(m_lanes->maximum() > 0);
+    const size_t first = size_t(m_lanes->value()), end = first + size_t(count);
+    const QRectF area = plotArea(), upper = laneArea();
+    const double stride = count ? (available + kGap) / count : 0;
     const double t1 = viewEnd(), t0 = t1 - m_span;
     const auto toX = [&](double t) { return area.left() + (t - t0) / m_span * area.width(); };
 
@@ -605,7 +653,7 @@ void PlotWidget::paintEvent(QPaintEvent *)
     std::optional<double> hoverTime; // of the very nearest
     if (m_cursorX && *m_cursorX >= area.left() && *m_cursorX <= area.right()) {
         const double t = t0 + (*m_cursorX - area.left()) / area.width() * m_span;
-        for (size_t v = 0; v < lanes.size(); v++) {
+        for (size_t v = first; v < end; v++) {
             const History &h = *lanes[v].history;
             if (h.empty())
                 continue;
@@ -620,10 +668,6 @@ void PlotWidget::paintEvent(QPaintEvent *)
         }
     }
 
-    const double headerH = headerHeight(), gap = 8;
-    const QRectF upper = laneArea();
-    const double laneH = (upper.height() - gap * double(lanes.size() - 1)) / double(lanes.size());
-
     // Time axis, shared by all lanes.
     const double timeStep = tickStep(m_span, area.width() / 110);
     std::vector<double> timeTicks;
@@ -631,15 +675,29 @@ void PlotWidget::paintEvent(QPaintEvent *)
         if (k >= 0)
             timeTicks.push_back(k * timeStep);
     p.setPen(muted);
-    for (double t : timeTicks)
-        p.drawText(QRectF(toX(t) - 60, area.bottom() + 4, 120, fm.height()), Qt::AlignCenter, tickLabel(t, timeStep));
-    p.drawText(QRectF(area.left(), area.bottom() + 6 + fm.height(), area.width(), fm.height()), Qt::AlignCenter,
-               m_markers ? markerNote() : tr("time since start (s)"));
+    for (double t : timeTicks) {
+        const QString text = tickLabel(t, timeStep);
+        const double w = fm.horizontalAdvance(text);
+        p.drawText(QPointF(std::min(toX(t) - w / 2, width() - w - 4), area.bottom() + 4 + fm.ascent()), text);
+    }
+    QString caption = m_markers ? markerNote() : tr("Time since start (s)");
+    if (m_markers && fm.horizontalAdvance(caption) > width() - 12)
+        caption = markerNote(true);
+    QRectF label(area.left(), area.bottom() + 6 + fm.height(), area.width(), fm.height());
+    if (fm.horizontalAdvance(caption) > area.width()) {
+        label.setLeft(6);
+        label.setRight(width() - 6);
+    }
+    p.drawText(label, Qt::AlignCenter, fm.elidedText(caption, Qt::ElideRight, label.width()));
 
-    if (hasTimeline())
-        (this->*(m_events ? &PlotWidget::drawEvents : &PlotWidget::drawTimeline))(p, area.adjusted(0, lanes.empty() ? 0 : upper.height() + gap, 0, 0), timeTicks);
+    QRegion graphs; // keep marker and cursor lines off the text
+    if (hasTimeline()) {
+        const auto timeline = area.adjusted(0, lanes.empty() ? 0 : upper.height() + kGap, 0, 0);
+        (this->*(m_events ? &PlotWidget::drawEvents : &PlotWidget::drawTimeline))(p, timeline, timeTicks);
+        graphs += timeline.adjusted(0, fm.height() + 6, 0, 0).toAlignedRect();
+    }
 
-    for (size_t v = 0; v < lanes.size(); v++) {
+    for (size_t v = first; v < end; v++) {
         const History &h = *lanes[v].history;
         const size_t column = lanes[v].column;
         const probe::Variable &variable = lanes[v].variable();
@@ -648,8 +706,9 @@ void PlotWidget::paintEvent(QPaintEvent *)
         from = std::max(h.begin(), from ? from - 1 : 0);
         to = std::min(h.end(), to + 2);
 
-        const QRectF lane(area.left(), area.top() + double(v) * (laneH + gap), area.width(), laneH);
+        const QRectF lane(area.left(), area.top() + double(v - first) * stride, area.width(), stride - kGap);
         const QRectF plot = lane.adjusted(0, headerH, 0, 0);
+        graphs += plot.toAlignedRect();
         const QColor line = color(v < m_colors.size() ? m_colors[v] : int(v), palette());
 
         // Header: colour swatch, name, and the value at the cursor or the newest one.
@@ -658,16 +717,22 @@ void PlotWidget::paintEvent(QPaintEvent *)
         p.setRenderHint(QPainter::Antialiasing);
         p.setPen(Qt::NoPen);
         p.setBrush(line);
-        p.drawRoundedRect(QRectF(lane.left(), lane.top() + fm.height() / 2 - 4, 10, 8), 2, 2);
+        // Use the space above the scale for labels in a narrow split view.
+        const double left = width() < fm.averageCharWidth() * kFullWidth ? 8 : lane.left();
+        p.drawRoundedRect(QRectF(left, lane.top() + fm.height() / 2 - 4, 10, 8), 2, 2);
         p.setRenderHint(QPainter::Antialiasing, false);
         const double valueW = fm.horizontalAdvance(valueText);
         p.setPen(ink);
         p.drawText(QPointF(lane.right() - valueW, lane.top() + fm.ascent()), valueText);
-        p.drawText(QPointF(lane.left() + 16, lane.top() + fm.ascent()),
-                   fm.elidedText(QString::fromStdString(variable.name), Qt::ElideMiddle, lane.width() - valueW - 30));
-        if (m_markers || m_statistics) {
+        p.drawText(QPointF(left + 16, lane.top() + fm.ascent()),
+                   fm.elidedText(QString::fromStdString(variable.name), Qt::ElideMiddle, lane.right() - left - valueW - 30));
+        if (rows) {
             p.setPen(muted);
-            p.drawText(QPointF(lane.left() + 16, lane.top() + fm.height() + fm.ascent()), fm.elidedText(laneNote(v), Qt::ElideRight, lane.width() - 16));
+            double y = lane.top() + fm.ascent();
+            for (const auto &note : laneNote(v, rows > 1).split(QLatin1Char('\n'))) {
+                y += fm.height();
+                p.drawText(QPointF(left + 16, y), fm.elidedText(note, Qt::ElideRight, lane.right() - left - 16));
+            }
         }
         if (plot.height() < 8)
             continue;
@@ -793,37 +858,94 @@ void PlotWidget::paintEvent(QPaintEvent *)
         p.restore();
     }
 
-    drawResets(p, area.adjusted(0, headerH, 0, 0));
+    const auto lines = area.adjusted(0, lanes.empty() ? fm.height() + 6 : headerH, 0, 0);
+    p.setClipRegion(graphs);
+    drawResets(p, lines);
     if (m_markers)
-        drawMarkers(p, area.adjusted(0, headerH, 0, 0));
+        drawMarkers(p, lines);
 
     if (hoverTime) {
         const double t = *hoverTime, x = toX(t);
         p.setPen(QPen(muted, 1));
-        p.drawLine(QPointF(x, area.top() + headerH), QPointF(x, area.bottom()));
+        p.drawLine(QPointF(x, lines.top()), QPointF(x, area.bottom()));
+        p.setClipping(false);
         const QString text = QString::number(t, 'f', 6) + QStringLiteral(" s");
         const double w = fm.horizontalAdvance(text) + 10;
-        const QRectF box(std::clamp(x - w / 2, area.left(), area.right() - w), area.bottom() + 2, w, fm.height() + 4);
+        const QRectF box(std::clamp(x - w / 2, 0., std::max(0., width() - w)), area.bottom() + 2, w, fm.height() + 4);
         p.fillRect(box, base);
         p.setPen(ink);
         p.drawText(box, Qt::AlignCenter, text);
     }
 }
 
-void PlotWidget::wheelEvent(QWheelEvent *e)
+bool PlotWidget::event(QEvent *e)
 {
-    const double steps = e->angleDelta().y() / 120.0;
-    if (steps == 0)
-        return;
+    if (e->type() != QEvent::ToolTip)
+        return QWidget::event(e);
+    // Keep full names and measurements available when the labels are elided.
+    const auto *help = static_cast<QHelpEvent *>(e);
+    const double y = help->pos().y();
+    const QRectF area = laneArea();
+    QString text;
+    if (const int lane = laneAt(y); lane >= 0) {
+        const auto lanes = lanesOf(m_histories);
+        const double stride = (area.height() + kGap) / m_lanes->pageStep();
+        const double header = (1 + noteRows(area.height())) * QFontMetricsF(font()).height() + 6;
+        if (size_t(lane) < lanes.size() && std::fmod(y - area.top(), stride) < header)
+            text = QString::fromStdString(lanes[size_t(lane)].variable().name) + QLatin1Char('\n') + laneNote(size_t(lane), true);
+    } else if (y > plotArea().bottom()) {
+        text = markerNote();
+    }
+    if (text.isEmpty())
+        return QWidget::event(e);
+    QToolTip::showText(help->globalPos(), Qt::convertFromPlainText(text.trimmed()), this);
+    return true;
+}
+
+void PlotWidget::zoom(double steps, double anchor)
+{
     const double old = m_span, wanted = std::clamp(old * std::pow(0.8, steps), kMinSpan, kMaxSpan);
     if (m_viewEnd) { // keep the time under the cursor where it is
-        const QRectF area = plotArea();
-        const double f = std::clamp((e->position().x() - area.left()) / area.width(), 0.0, 1.0);
-        const double t = *m_viewEnd - old * (1 - f);
+        const double t = *m_viewEnd - old * (1 - anchor);
         setSpan(wanted);
-        moveView(t + m_span * (1 - f));
+        moveView(t + m_span * (1 - anchor));
     } else {
         setSpan(wanted);
+    }
+}
+
+void PlotWidget::keyPressEvent(QKeyEvent *e)
+{
+    const auto range = recorded();
+    if (!range || e->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier))
+        return QWidget::keyPressEvent(e);
+    switch (e->key()) {
+    case Qt::Key_Plus:
+    case Qt::Key_Equal: zoom(1, 0.5); break;
+    case Qt::Key_Minus: zoom(-1, 0.5); break;
+    case Qt::Key_Up: m_lanes->triggerAction(QAbstractSlider::SliderSingleStepSub); break;
+    case Qt::Key_Down: m_lanes->triggerAction(QAbstractSlider::SliderSingleStepAdd); break;
+    case Qt::Key_Home:
+    case Qt::Key_Left:
+    case Qt::Key_Right:
+        setPaused(true);
+        moveView(e->key() == Qt::Key_Home ? range->first + m_span : viewEnd() + (e->key() == Qt::Key_Left ? -0.1 : 0.1) * m_span);
+        break;
+    case Qt::Key_End: setPaused(false); break;
+    default: return QWidget::keyPressEvent(e);
+    }
+}
+
+void PlotWidget::wheelEvent(QWheelEvent *e)
+{
+    const auto delta = e->angleDelta();
+    if ((e->modifiers() & Qt::ShiftModifier) && !m_lanes->isHidden()) {
+        m_wheel += delta.y() ? delta.y() : delta.x();
+        m_lanes->setValue(m_lanes->value() - m_wheel / 120);
+        m_wheel %= 120;
+    } else if (delta.y()) {
+        const QRectF area = plotArea();
+        zoom(delta.y() / 120.0, std::clamp((e->position().x() - area.left()) / area.width(), 0.0, 1.0));
     }
     e->accept();
 }
@@ -867,15 +989,13 @@ void PlotWidget::leaveEvent(QEvent *)
 void PlotWidget::contextMenuEvent(QContextMenuEvent *e)
 {
     const auto lanes = lanesOf(m_histories);
-    const QRectF area = laneArea();
-    const double lane = (e->pos().y() - area.top()) / area.height() * double(lanes.size());
-    const bool onLane = !lanes.empty() && lane >= 0 && lane < double(lanes.size());
-    const size_t index = onLane ? size_t(lane) : 0;
+    const int lane = laneAt(e->pos().y());
+    const size_t index = size_t(lane);
     QMenu menu(this);
     menu.setToolTipsVisible(true);
     const QAction *remove = nullptr, *change = nullptr, *trigger = nullptr, *markA = nullptr, *markB = nullptr;
     const double time = timeAt(e->pos().x());
-    if (onLane) {
+    if (index < lanes.size()) {
         const QString name = QString::fromStdString(lanes[index].variable().name).replace(QLatin1Char('&'), QStringLiteral("&&"));
         remove = menu.addAction(tr("Stop plotting %1").arg(name));
         trigger = menu.addAction(tr("Trigger on it…"));

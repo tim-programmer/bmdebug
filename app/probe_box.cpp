@@ -10,8 +10,10 @@ ProbeBox::ProbeBox(QWidget *parent, bool keep) : QComboBox(parent), m_keep(keep)
 {
     setObjectName(QStringLiteral("probe"));
     setSizeAdjustPolicy(QComboBox::AdjustToContents);
-    setToolTip(tr("Which probe to use, by its serial number, or by its USB port if that does not tell them apart.\n"
-                  "Takes effect when you next connect."));
+    const QString hint = tr("Choose a probe by serial number or USB port. Takes effect when you next connect.");
+    connect(this, &QComboBox::currentTextChanged, this, [this, hint](const QString &text) {
+        setToolTip(currentData().toString().isEmpty() ? hint : text + QLatin1Char('\n') + hint);
+    });
     connect(this, &QComboBox::activated, this, [this] {
         const QString id = currentData().toString();
         if (id != m_chosen.value(int(m_kind)).id) // or it may say "not plugged in" now

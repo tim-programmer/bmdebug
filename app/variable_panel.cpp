@@ -6,6 +6,8 @@
 #include <QClipboard>
 #include <QComboBox>
 #include <QHeaderView>
+#include <QKeyEvent>
+#include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
 #include <QShortcut>
@@ -23,8 +25,12 @@ VariablePanel::VariablePanel(Kind kind, QWidget *parent) : QWidget(parent), m_ki
     m_filter->setSourceModel(m_model);
     m_filter->setFilterCaseSensitivity(Qt::CaseInsensitive);
     m_tree = new QTreeView;
+    m_tree->setAccessibleName(kind == Kind::All ? tr("Variables") : tr("Watch"));
     m_tree->setModel(m_filter);
     m_tree->setUniformRowHeights(true);
+    m_tree->setAlternatingRowColors(true);
+    m_tree->setHorizontalScrollMode(QAbstractItemView::ScrollPerPixel);
+    m_tree->installEventFilter(this);
     m_tree->setItemDelegateForColumn(VariableModel::Value, new ValueDelegate(this, VariableModel::ChoicesRole));
     m_tree->setEditTriggers(QAbstractItemView::DoubleClicked | QAbstractItemView::EditKeyPressed);
     m_tree->setContextMenuPolicy(Qt::CustomContextMenu);
@@ -35,11 +41,20 @@ VariablePanel::VariablePanel(Kind kind, QWidget *parent) : QWidget(parent), m_ki
     if (kind == Kind::All) {
         m_tree->setSortingEnabled(true);
         m_tree->sortByColumn(VariableModel::Name, Qt::AscendingOrder);
-        auto *search = new QLineEdit;
-        search->setPlaceholderText(tr("Filter, e.g. gains.kp"));
-        search->setClearButtonEnabled(true);
-        connect(search, &QLineEdit::textChanged, this, &VariablePanel::filterChanged);
-        layout->addWidget(search);
+        m_search = new QLineEdit;
+        m_search->setAccessibleName(tr("Filter variables"));
+        m_search->setPlaceholderText(tr("Find a variable (Ctrl+K)"));
+        m_search->setToolTip(tr("Filter by name or member, e.g. gains.kp. Press Enter to plot the first match, Down to browse, Esc to clear"));
+        m_search->setClearButtonEnabled(true);
+        m_search->installEventFilter(this);
+        connect(m_search, &QLineEdit::textChanged, this, &VariablePanel::filterChanged);
+        connect(m_search, &QLineEdit::returnPressed, this, [this] { firstMatch(true); });
+        layout->addWidget(m_search);
+        m_noMatch = new QLabel(tr("No matching variables.\nPress Esc to clear the filter."));
+        m_noMatch->setAlignment(Qt::AlignCenter);
+        m_noMatch->setWordWrap(true);
+        m_noMatch->hide();
+        (new QVBoxLayout(m_tree->viewport()))->addWidget(m_noMatch);
     } else {
         auto *remove = new QShortcut(QKeySequence::Delete, m_tree, nullptr, nullptr, Qt::WidgetShortcut);
         connect(remove, &QShortcut::activated, this, [this] {
@@ -75,7 +90,9 @@ void VariablePanel::setProgram(const probe::Program *program, std::vector<probe:
         m_tree->resizeColumnToContents(VariableModel::Name);
         const int name = std::clamp(m_tree->columnWidth(VariableModel::Name), 130, 240);
         m_tree->setColumnWidth(VariableModel::Name, name);
-        m_tree->setColumnWidth(VariableModel::Value, 110);
+        m_tree->setColumnWidth(VariableModel::Value, m_tree->fontMetrics().horizontalAdvance(QStringLiteral("-4294967295")) + 16);
+        if (m_search)
+            filterChanged(m_search->text());
         return;
     }
     for (int c = 0; c < VariableModel::Columns; c++)
@@ -119,11 +136,59 @@ void VariablePanel::showValues(const probe::Snapshot &snapshot) { m_model->showV
 void VariablePanel::filterChanged(const QString &text)
 {
     m_filter->setFilterFixedString(text);
+    m_noMatch->setVisible(!text.isEmpty() && m_filter->rowCount() == 0);
     if (text.size() < 2)
         return;
     // Reveal matches inside structs.
     for (const auto &index : m_model->ancestorsOfMatches(text))
         m_tree->expand(m_filter->mapFromSource(index));
+}
+
+void VariablePanel::firstMatch(bool plot)
+{
+    QModelIndex row = m_filter->index(0, VariableModel::Name);
+    if (!row.isValid())
+        return;
+    // A struct can be visible only because a member matches.
+    while (!row.data(VariableModel::PathRole).toString().contains(m_search->text(), Qt::CaseInsensitive)) {
+        const QModelIndex child = m_filter->index(0, VariableModel::Name, row);
+        if (!child.isValid())
+            break;
+        m_tree->expand(row);
+        row = child;
+    }
+    m_tree->setCurrentIndex(row);
+    if (plot && !m_search->text().isEmpty() && (row.flags() & Qt::ItemIsUserCheckable)) {
+        m_filter->setData(row, Qt::Checked, Qt::CheckStateRole);
+        m_search->selectAll(); // ready for the next variable
+    } else {
+        m_tree->setFocus();
+    }
+}
+
+bool VariablePanel::eventFilter(QObject *object, QEvent *event)
+{
+    if (event->type() == QEvent::KeyPress) {
+        const auto *key = static_cast<QKeyEvent *>(event);
+        if (object == m_search && key->key() == Qt::Key_Down) {
+            firstMatch(false);
+            return true;
+        }
+        if (m_search && key->key() == Qt::Key_Escape && !m_search->text().isEmpty()) {
+            m_search->clear();
+            m_search->setFocus();
+            return true;
+        }
+        if (object == m_tree && key->key() == Qt::Key_F2) {
+            const auto value = m_tree->currentIndex().siblingAtColumn(VariableModel::Value);
+            if (value.flags() & Qt::ItemIsEditable) {
+                m_tree->setCurrentIndex(value);
+                m_tree->edit(value);
+                return true;
+            }
+        }
+    }
+    return QWidget::eventFilter(object, event);
 }
 
 void VariablePanel::showMenu(const QPoint &pos)
@@ -143,6 +208,9 @@ void VariablePanel::showMenu(const QPoint &pos)
         });
     if (!text.isEmpty())
         menu.addAction(tr("Copy value"), this, [text] { QApplication::clipboard()->setText(text); });
+    menu.addAction(tr("Copy name"), this, [path] { QApplication::clipboard()->setText(path); });
+    if (const QString address = index.siblingAtColumn(VariableModel::Address).data().toString(); !address.isEmpty())
+        menu.addAction(tr("Copy address"), this, [address] { QApplication::clipboard()->setText(address); });
     auto *hex = menu.addAction(tr("Hexadecimal"));
     hex->setCheckable(true);
     hex->setChecked(m_model->isHexadecimal(path));

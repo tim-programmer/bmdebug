@@ -17,7 +17,9 @@ static constexpr int kFile = Qt::UserRole + 1, kLine = Qt::UserRole + 2;
 CodeList::CodeList(const QStringList &headers, const QString &filterHint, QWidget *parent) : QWidget(parent)
 {
     m_filter = new QLineEdit;
+    m_filter->setAccessibleName(tr("Filter by %1").arg(headers.first().toLower()));
     m_filter->setPlaceholderText(filterHint);
+    m_filter->setToolTip(tr("Press Enter to open the first match, Down to browse or Esc to clear the filter"));
     m_filter->setClearButtonEnabled(true);
     m_note = new QLabel;
     m_note->setWordWrap(true);
@@ -40,11 +42,16 @@ CodeList::CodeList(const QStringList &headers, const QString &filterHint, QWidge
     m_view->sortByColumn(0, Qt::AscendingOrder);
     m_view->setColumnWidth(0, 180);
     auto *column = new QVBoxLayout(this);
-    column->setContentsMargins(0, 0, 0, 0);
+    column->setContentsMargins(4, 4, 4, 4);
     column->addWidget(m_filter);
     column->addWidget(m_note);
     column->addWidget(m_view, 1);
-    connect(m_filter, &QLineEdit::textChanged, m_proxy, &QSortFilterProxyModel::setFilterFixedString);
+    setNote(tr("Open an ELF to browse its functions and files."));
+    connect(m_filter, &QLineEdit::textChanged, this, [this](const QString &text) {
+        m_proxy->setFilterFixedString(text);
+        if (m_model->rowCount())
+            setNote({});
+    });
     connect(m_view, &QTreeView::clicked, this, &CodeList::pick);
     m_filter->installEventFilter(this);
     m_view->installEventFilter(this);
@@ -65,7 +72,12 @@ bool CodeList::eventFilter(QObject *object, QEvent *event)
             pick(object == m_view && current.isValid() ? current : m_proxy->index(0, 0));
             return true;
         }
-        if (object == m_filter && key == Qt::Key_Down) {
+        if (key == Qt::Key_Escape && !m_filter->text().isEmpty()) {
+            m_filter->clear();
+            m_filter->setFocus();
+            return true;
+        }
+        if (object == m_filter && key == Qt::Key_Down && m_proxy->rowCount()) {
             m_view->setFocus();
             m_view->setCurrentIndex(m_proxy->index(0, 0));
             return true;
@@ -86,8 +98,9 @@ void CodeList::setRows(const QList<QList<QStandardItem *>> &rows)
 
 void CodeList::setNote(const QString &text)
 {
-    m_note->setText(text);
-    m_note->setVisible(!text.isEmpty());
+    const bool noMatch = m_model->rowCount() && !m_proxy->rowCount();
+    m_note->setText(noMatch ? tr("No matches. Press Esc to clear the filter.") : text);
+    m_note->setVisible(!m_note->text().isEmpty());
 }
 
 CodeLists::CodeLists(QObject *parent) : QObject(parent)

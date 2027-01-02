@@ -8,6 +8,8 @@
 #include <QWidget>
 #include <optional>
 
+class QScrollBar;
+
 QString durationText(double seconds); // such as "12.5 µs"
 
 class PlotWidget : public QWidget {
@@ -51,15 +53,14 @@ public:
     // Of the part between the markers, or without them of all that is in view.
     void setStatistics(bool on);
     bool statisticsShown() const { return m_statistics; }
-    QString laneNote(size_t lane) const; // what these two show about it, if anything
-    QString markerNote() const;
+    QString laneNote(size_t lane, bool split = false) const; // what these two show about it, if anything
+    QString markerNote(bool brief = false) const;
 
     // Shown as a line in the lane of its variable. `at` is where it struck last.
     void setTrigger(std::optional<Trigger::Setup> trigger, std::optional<double> at = {});
 
     // Times at which the target was reset, in order.
     void setResets(std::vector<double> times);
-    void setEmptyText(const QString &text); // shown while there are no samples. Empty: how to get some
     const std::vector<double> &resets() const { return m_resets; }
 
     QSize sizeHint() const override { return {900, 600}; }
@@ -76,7 +77,9 @@ signals:
     void viewMoved(); // by the user, not by new samples
 
 protected:
+    bool event(QEvent *) override;
     void paintEvent(QPaintEvent *) override;
+    void keyPressEvent(QKeyEvent *) override;
     void wheelEvent(QWheelEvent *) override;
     void mousePressEvent(QMouseEvent *) override;
     void mouseMoveEvent(QMouseEvent *) override;
@@ -85,22 +88,24 @@ protected:
     void contextMenuEvent(QContextMenuEvent *) override;
 
 private:
+    void zoom(double steps, double anchor);
     void moveView(double end);
     double timeAt(double x) const;
     double eventNear(double t) const; // the time of the nearest event that is drawn close by, or else `t`
-    double headerHeight() const;
+    int noteRows(double available) const;
     int markerNear(double x) const; // 0, 1, or -1
     void drawMarkers(QPainter &p, const QRectF &area) const;
     QRectF plotArea() const;
     QRectF laneArea() const; // without the timeline
+    int laneAt(double y) const;
     bool hasTimeline() const { return m_events || (m_taskHistory && !m_taskHistory->variables().empty()); }
     size_t timelineRows() const { return m_events ? m_events->rows().size() : m_tasks.size() + 1; }
     void drawResets(QPainter &p, const QRectF &area) const;
     void drawEvents(QPainter &p, const QRectF &area, const std::vector<double> &timeTicks) const;
     void drawTimeline(QPainter &p, const QRectF &area, const std::vector<double> &timeTicks) const;
 
-    // Times of the oldest and newest samples of anything plotted.
-
+    QScrollBar *m_lanes; // scrolls whole lanes, leaving the timeline and time axis in place
+    int m_wheel = 0; // partial wheel steps from a touchpad
     const std::vector<const History *> m_histories;
     const History *m_taskHistory = nullptr;
     const EventLog *m_events = nullptr;
@@ -110,7 +115,6 @@ private:
     double m_span = 1.0;
     std::optional<double> m_viewEnd; // set while paused
     std::optional<double> m_cursorX, m_dragX;
-    QString m_emptyText;
     std::optional<std::pair<double, double>> m_markers;
     int m_dragMarker = -1;
     bool m_statistics = false;

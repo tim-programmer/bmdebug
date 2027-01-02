@@ -7,6 +7,8 @@
 #include <QWidget>
 #include <vector>
 
+class QLabel;
+class QLineEdit;
 class QTreeView;
 class VariableFilter;
 class VariableModel;
@@ -32,6 +34,7 @@ public:
 
     VariableModel *model() const { return m_model; }
     QTreeView *tree() const { return m_tree; }
+    QLineEdit *filter() const { return m_search; } // only for All
 
 signals:
     void toggled(const probe::Variable &variable, bool on); // to be plotted
@@ -45,13 +48,17 @@ signals:
     void hexadecimalRequested(const QString &path, bool on);
 
 private:
+    bool eventFilter(QObject *object, QEvent *event) override;
     std::vector<int> visible() const; // entries of the model
     void filterChanged(const QString &text);
+    void firstMatch(bool plot);
     void showMenu(const QPoint &pos);
 
     Kind m_kind;
     QStringList m_traced;
     VariableModel *m_model;
     VariableFilter *m_filter;
+    QLineEdit *m_search = nullptr;
+    QLabel *m_noMatch = nullptr;
     QTreeView *m_tree;
 };

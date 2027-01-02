@@ -50,10 +50,21 @@ and use the preset `windows`. Wine runs the result, without USB.
 
 ### Use
 
-Tick variables, then press Connect (F5). Scroll to zoom in time, drag to look back, F6 to
-freeze or resume, hover for exact values. The ELF, ticked variables and SWD clock are
-remembered. Right-click a lane to stop plotting it. Up to 8 variables, and the last million samples: about a minute at 17,000 per second, or 11 s at 95,000.
-  If you show more time than that, fewer samples are kept, but at least 17,000 per second.
+Open a firmware ELF (Ctrl+O), a project or a snapshot. You can also drop one local file on the window
+(`.elf`, `.axf`, `.out`, `.bmdebug` or `.core`). Opening an ELF leaves the target alone.
+
+Tick variables and press **Connect** (F5). To find a variable or a struct member, press Ctrl+K, type part of its name
+and press Enter to plot the first match. Down moves into the list, Space toggles the selected variable and Esc clears the filter.
+Right-click a lane to stop plotting it. The ELF, ticked variables and SWD clock are remembered.
+
+- **Freeze plot** (F6) holds the display while sampling continues. Press F6 again to resume. F8 halts or continues the core.
+- Scroll to zoom in time, drag to look back and hover for exact values. With the plot focused, use + and − to zoom,
+  Left and Right to pan, Home for the earliest samples and End to follow the latest.
+- If the signals won't all fit, use the scrollbar, Shift+wheel or Up and Down to see the other lanes.
+  Hover over a lane heading or the marker times for the full measurements.
+
+The plot holds up to 8 variables and the last million samples, about a minute at 17,000 per second or 11 s at 95,000.
+If you show more time than that, fewer samples are kept, but at least 17,000 per second.
 
 ### Projects
 
@@ -79,7 +90,7 @@ pass it on.
 
 ### Measuring
 
-Right-click the plot, or use *View*:
+Right-click a signal for its trigger and measurement controls. The toolbar and *View > Plot* also have the shared controls.
 
 - **Measure with two markers** (Ctrl+M) freezes the plot and shows two lines to drag. Below the plot are the time between them and
   what frequency that would be, and above each variable its value at both and the difference.
@@ -96,7 +107,7 @@ Right-click the plot, or use *View*:
 
 ### Expressions
 
-Below the variables, type something like `(g_a - g_b) * 0.1` or `(g_flags & 4) != 0` and press Enter to plot it.
+Below the variables, type something like `(g_a - g_b) * 0.1` or `(g_flags & 4) != 0` and press Enter or click **Plot**.
 It works like any other line in the plot: spectrum and CSV export. Your expressions are listed there too, with a box to tick each
 on and off. Double-click one to change it, and press Delete to remove it. They are remembered for each program. Right-click a
 variable for **Use in an expression**. It can take any variables that can be plotted themselves, ticked or not.
@@ -190,8 +201,11 @@ your own GDB debug through the app's connection while the plots go on:
 limits and what was tested: `docs/debugging.md`.
 
 **Functions** and **Files**, next to the variables on the left, list what the program was built from. Click one to
-open it in the source view, or type in the filter and press Enter for the first match. Neither needs a probe or GDB.
+open it in the source view, or type in the filter and press Enter for the first match. Esc clears the filter. Neither needs a probe or GDB.
 Functions without debug info, such as those of the C library, are grey and have no source to go to.
+
+Use Ctrl+F to search the current source file. Enter or F3 goes to the next match, Shift+Enter or Shift+F3 to the previous
+one. Esc in the search field returns to the file. Alt+Left and Alt+Right go back and forward after a jump.
 
 Press the **+** next to a line number to see the instructions of that line below it.
 
@@ -200,7 +214,7 @@ that the core saved, and the call stack. It also comes while you are only plotti
 
 ### Memory and registers
 
-The *Machine* menu has memory (also while running), disassembly and the CPU registers. Its *Peripherals* shows the chip's peripheral registers and fields by name, live and editable. See
+The *Machine* menu, also under *View > Machine*, has memory (also while running), disassembly and the CPU registers. Its *Peripherals* shows the chip's peripheral registers and fields by name, live and editable. See
 `docs/debugging.md` for what is read, and what is not.
 
 ### Profile

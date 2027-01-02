@@ -264,6 +264,12 @@ void VariableModel::showValues(const std::vector<int> &entries, const probe::Sna
 
 QVariant VariableModel::data(const QModelIndex &index, int role) const
 {
+    if (role == Qt::ToolTipRole && index.column() == Name) {
+        // The last two columns are often outside the dock. Resolve the address
+        // on demand, as it can change when following a pointer.
+        const QString details = index.siblingAtColumn(Type).data().toString() + QStringLiteral("   ") + index.siblingAtColumn(Address).data().toString();
+        return (QStandardItemModel::data(index, role).toString() + QLatin1Char('\n') + details).trimmed();
+    }
     if (role == Qt::ForegroundRole && index.column() == Value && !m_live)
         return QGuiApplication::palette().brush(QPalette::Disabled, QPalette::Text);
     if (role == BreakableRole) { // what one of the chip's comparators can watch

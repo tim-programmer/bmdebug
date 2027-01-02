@@ -5,13 +5,14 @@
 
 #include <QApplication>
 #include <QClipboard>
-#include <QDockWidget>
+#include <QLabel>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QSettings>
 #include <QStandardItemModel>
 #include <QStandardPaths>
 #include <QTest>
+#include <QToolButton>
 #include <libusb.h>
 
 static int failures = 0;
@@ -82,6 +83,7 @@ int main(int argc, char **argv)
         w.setEndpoint(Kind::JLink);
         CHECK(QTest::qWaitFor([&] { return box->isVisible(); }, 5000));
         CHECK(box->id() == "87654321" && box->currentText() == "J-Link – 87654321"); // from the last time
+        CHECK(box->toolTip().contains("87654321"));
         CHECK(w.openElf(TEST_DATA "/kernel.elf"));
         w.start();
         CHECK(QTest::qWaitFor([&] { return !two.speeds.empty(); }, 5000));
@@ -99,7 +101,12 @@ int main(int argc, char **argv)
         auto *button = w.findChild<QPushButton *>("logCopy");
         w.start();
         CHECK(QTest::qWaitFor([&] { return w.status().state == probe::LiveSampler::State::Failed; }, 8000));
-        QTest::qWait(100);
+        auto *title = w.findChild<QLabel *>("plotTitle");
+        CHECK(QTest::qWaitFor([&] { return title && title->isVisible() && title->text().contains("failed"); }, 2000));
+        for (auto *b : w.findChild<QWidget *>("plotHint")->findChildren<QToolButton *>())
+            if (b->text() == "Show log" && b->isVisible())
+                b->click();
+        CHECK(text->isVisible());
         button->click();
         const QString log = QGuiApplication::clipboard()->text();
         std::printf("%s\n", qPrintable(log));
@@ -107,7 +114,6 @@ int main(int argc, char **argv)
         CHECK(log.contains("Opened ") && log.contains("Connecting: J-Link 12345678, SWD at"));
         CHECK(log.contains("Could not connect: ") && log.contains("Stopped after "));
         CHECK(text->blockCount() < 40); // not once for each attempt
-        w.findChild<QDockWidget *>("log")->show();
         if (argc > 1) {
             box->refresh();
             w.grab().save(QString(argv[1]) + "/choice.png");

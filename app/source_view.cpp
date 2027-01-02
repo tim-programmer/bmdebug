@@ -17,6 +17,7 @@
 #include <QPainter>
 #include <QRegularExpression>
 #include <QScrollBar>
+#include <QShortcut>
 #include <QTabWidget>
 #include <QTextBlock>
 #include <QToolTip>
@@ -473,17 +474,20 @@ void SourceEdit::showName(const QString &name)
 SourceView::SourceView(QWidget *parent) : QWidget(parent)
 {
     m_files = new QComboBox;
+    m_files->setAccessibleName(tr("Open a source file"));
     m_files->setEditable(true);
     m_files->setInsertPolicy(QComboBox::NoInsert);
     m_files->lineEdit()->setPlaceholderText(tr("Open a source file…"));
     m_files->completer()->setFilterMode(Qt::MatchContains);
     m_files->completer()->setCompletionMode(QCompleter::PopupCompletion);
     m_files->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    m_files->setEnabled(false);
     m_tabs = new QTabWidget;
     m_tabs->setDocumentMode(true);
     m_tabs->setTabsClosable(true);
     m_tabs->setMovable(true);
     m_note = new QLabel;
+    m_note->setTextFormat(Qt::PlainText);
     m_note->setWordWrap(true);
     m_note->hide();
     auto *layout = new QVBoxLayout(this);
@@ -510,13 +514,97 @@ SourceView::SourceView(QWidget *parent) : QWidget(parent)
     top->addWidget(m_backButton);
     top->addWidget(m_forwardButton);
     top->addWidget(m_files, 1);
+    auto *find = new QToolButton;
+    find->setAutoRaise(true);
+    find->setIcon(QIcon::fromTheme(QStringLiteral("edit-find"), style()->standardIcon(QStyle::SP_FileDialogContentsView)));
+    find->setToolTip(tr("Find in this file (Ctrl+F)"));
+    find->setAccessibleName(tr("Find in this file"));
+    find->setShortcut(QKeySequence::Find);
+    top->addWidget(find);
     top->addWidget(paths);
     auto *notes = new QHBoxLayout;
     notes->addWidget(m_note, 1);
     notes->addWidget(m_find);
     layout->addLayout(top);
     layout->addLayout(notes);
+    auto *empty = new QWidget;
+    auto *choices = new QVBoxLayout(empty);
+    choices->addStretch();
+    auto *hint = new QLabel(tr("Choose a file or function to see its source."));
+    hint->setWordWrap(true);
+    hint->setAlignment(Qt::AlignCenter);
+    choices->addWidget(hint);
+    auto *files = new QPushButton(tr("Browse files"));
+    auto *functions = new QPushButton(tr("Browse functions"));
+    connect(files, &QPushButton::clicked, this, &SourceView::browseFiles);
+    connect(functions, &QPushButton::clicked, this, &SourceView::browseFunctions);
+    choices->addWidget(files, 0, Qt::AlignCenter);
+    choices->addWidget(functions, 0, Qt::AlignCenter);
+    choices->addStretch();
+    layout->addWidget(empty, 1);
     layout->addWidget(m_tabs, 1);
+
+    auto *bar = new QWidget;
+    auto *searchLayout = new QVBoxLayout(bar);
+    searchLayout->setContentsMargins(0, 0, 0, 0);
+    auto *row = new QHBoxLayout;
+    searchLayout->addLayout(row);
+    m_search = new QLineEdit;
+    m_search->setObjectName(QStringLiteral("findInSource"));
+    m_search->setAccessibleName(tr("Find in this file"));
+    m_search->setPlaceholderText(tr("Find in this file"));
+    m_search->setClearButtonEnabled(true);
+    m_search->setToolTip(tr("Enter finds the next match, Shift+Enter the previous one. Esc closes search."));
+    row->addWidget(m_search, 1);
+    m_result = new QLabel(tr("No matches in this file."));
+    searchLayout->addWidget(m_result);
+    const auto button = [this, row](QStyle::StandardPixmap icon, const QString &tip, QKeySequence key) {
+        auto *b = new QToolButton;
+        b->setIcon(style()->standardIcon(icon));
+        b->setAccessibleName(tip);
+        b->setToolTip(tip);
+        b->setShortcut(key);
+        row->addWidget(b);
+        return b;
+    };
+    auto *prev = button(QStyle::SP_ArrowUp, tr("Previous match (Shift+F3)"), Qt::SHIFT | Qt::Key_F3);
+    auto *next = button(QStyle::SP_ArrowDown, tr("Next match (F3)"), Qt::Key_F3);
+    auto *close = button(QStyle::SP_DialogCloseButton, tr("Close search (Esc)"), {});
+    new QShortcut(Qt::Key_Escape, bar, close, &QToolButton::click, Qt::WidgetWithChildrenShortcut);
+    layout->addWidget(bar);
+    bar->hide();
+    connect(find, &QToolButton::clicked, this, [this, bar] {
+        if (!current())
+            return;
+        const auto selected = current()->textCursor().selectedText();
+        if (!selected.isEmpty() && !selected.contains(QChar::ParagraphSeparator))
+            m_search->setText(selected);
+        m_result->hide();
+        bar->show();
+        m_search->setFocus();
+        m_search->selectAll();
+    });
+    connect(m_search, &QLineEdit::textEdited, this, [this] { search(false, true); });
+    connect(m_search, &QLineEdit::returnPressed, this, [this] { search(false); });
+    new QShortcut(Qt::SHIFT | Qt::Key_Return, m_search, [this] { search(true); }, Qt::WidgetShortcut);
+    connect(prev, &QToolButton::clicked, this, [this] { search(true); });
+    connect(next, &QToolButton::clicked, this, [this] { search(false); });
+    connect(close, &QToolButton::clicked, this, [this, bar] {
+        bar->hide();
+        if (current())
+            current()->setFocus();
+    });
+    const auto tabsChanged = [this, bar, empty, find] {
+        const bool open = current() != nullptr;
+        empty->setVisible(!open);
+        m_tabs->setVisible(open);
+        find->setVisible(open);
+        m_result->hide();
+        if (!open)
+            bar->hide();
+    };
+    connect(m_tabs, &QTabWidget::currentChanged, this, tabsChanged);
+    tabsChanged();
     connect(m_files, &QComboBox::activated, this, [this](int i) {
         open(m_files->itemData(i).toString());
         m_files->setCurrentIndex(-1);
@@ -533,6 +621,29 @@ void SourceView::setSources(const QStringList &paths)
         m_files->addItem(QStringLiteral("%1  –  %2").arg(QFileInfo(path).fileName(), QFileInfo(path).path()), path);
     m_files->model()->sort(0);
     m_files->setCurrentIndex(-1);
+    m_files->setEnabled(!paths.isEmpty());
+}
+
+void SourceView::search(bool backwards, bool typing)
+{
+    auto *edit = current();
+    m_result->hide();
+    if (!edit)
+        return;
+    auto cursor = edit->textCursor();
+    const int from = typing || backwards ? cursor.selectionStart() : cursor.selectionEnd();
+    const auto flags = backwards ? QTextDocument::FindBackward : QTextDocument::FindFlags{};
+    const auto *doc = edit->document();
+    auto match = doc->find(m_search->text(), from, flags);
+    if (match.isNull()) // wrap once
+        match = doc->find(m_search->text(), backwards ? doc->characterCount() - 1 : 0, flags);
+    if (match.isNull()) {
+        m_result->setVisible(!m_search->text().isEmpty());
+        cursor.setPosition(cursor.selectionStart());
+        edit->setTextCursor(cursor);
+    } else {
+        edit->setTextCursor(match);
+    }
 }
 
 bool SourceView::jump(const QString &path, int line, const QString &name)

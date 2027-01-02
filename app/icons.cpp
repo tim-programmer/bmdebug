@@ -142,6 +142,16 @@ private:
             lines(p, {{5, 4.5}, {6, 2.5}, {10, 2.5}, {11, 4.5}});
             p.drawEllipse(QPointF(8, 9), 2.5, 2.5);
             break;
+        case Drawn::Markers:
+            for (const double x : {2.5, 13.5})
+                lines(p, {{x, 2}, {x, 14}});
+            lines(p, {{6.8, 5.8}, {4.8, 8}, {6.8, 10.2}});
+            lines(p, {{9.2, 5.8}, {11.2, 8}, {9.2, 10.2}});
+            lines(p, {{4.8, 8}, {11.2, 8}});
+            break;
+        case Drawn::Statistics:
+            lines(p, {{13, 5}, {13, 2.5}, {3, 2.5}, {8.5, 8}, {3, 13.5}, {13, 13.5}, {13, 11}});
+            break;
         }
     }
 
