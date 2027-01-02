@@ -6,6 +6,7 @@
 #include "app/main_window.h"
 #include "app/register_panel.h"
 #include "app/task_panel.h"
+#include "app/terminal_panel.h"
 #include "probe/connection.h"
 #include "probe/elf_symbols.h"
 #include "probe/live_sampler.h"
@@ -13,8 +14,10 @@
 
 #include <QAbstractItemModel>
 #include <QApplication>
+#include <QComboBox>
 #include <QDockWidget>
 #include <QLabel>
+#include <QPlainTextEdit>
 #include <QSettings>
 #include <QStandardPaths>
 #include <QTest>
@@ -62,6 +65,11 @@ int main(int argc, char **argv)
         probe::LiveSampler &sampler = w.sampler();
         GdbSession &gdb = w.debugger()->gdb();
         QTest::keyClick(&w, Qt::Key_F4); // the source view
+        w.findChild<QDockWidget *>("terminal")->show(); // on the chip's own serial port, without asking
+        WAIT(w.terminal()->serial());
+        std::printf("      %s\n", qPrintable(w.terminal()->channels()->currentText()));
+        QTest::qWait(300);
+        w.terminal()->clear();
         w.program(); // to app_main
         WAIT(!w.programming());
         if (!w.programError().isEmpty())
@@ -76,6 +84,8 @@ int main(int argc, char **argv)
         WAIT(gdb.state() == State::Running);
         const auto samples = w.history().end();
         WAIT(w.history().end() > samples + 50000);
+        WAIT(w.terminal()->output()->toPlainText().contains("Calling app_main()"));
+        std::printf("%s\n", qPrintable(w.terminal()->output()->toPlainText().right(400)));
         CHECK(!sampler.status().programMismatch && sampler.status().restarts == 0);
         const QAbstractItemView *const view = w.tasks()->table();
         WAIT(rows(view).join(' ').contains("fast") && rows(view).join(' ').contains("slow") && rows(view).join(' ').contains("IDLE"));

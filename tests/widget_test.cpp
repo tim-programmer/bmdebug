@@ -7,13 +7,23 @@
 #include "app/terminal_panel.h"
 
 #include <QApplication>
+#include <QCheckBox>
+#include <QComboBox>
+#include <QLabel>
+#include <QLineEdit>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QRegularExpression>
 #include <QSignalSpy>
 #include <QTest>
 #include <QTextBlock>
 #include <QTreeWidget>
 #include <cstring>
+#ifndef _WIN32
+#include <cstdlib>
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 
 class WidgetTest : public QObject {
     Q_OBJECT
@@ -189,6 +199,134 @@ private slots:
         QCOMPARE(t.output()->toPlainText(), "one\nthree\n");
         t.setSwo(false);
         QCOMPARE(t.channel(), 0);
+    }
+
+    // With a pair of connected terminals of the system for a port and the board at its other end.
+    void serialPorts()
+    {
+#ifdef _WIN32
+        QSKIP("needs pseudo terminals");
+#else
+        struct Board {
+            int file = ::posix_openpt(O_RDWR | O_NOCTTY | O_NONBLOCK);
+            std::string path;
+            QByteArray all;
+            Board()
+            {
+                if (::grantpt(file) == 0 && ::unlockpt(file) == 0)
+                    path = ::ptsname(file);
+            }
+            ~Board() { ::close(file); }
+            void print(const char *text) { QCOMPARE(::write(file, text, std::strlen(text)), ssize_t(std::strlen(text))); }
+            QByteArray got()
+            {
+                char b[256];
+                const ssize_t n = ::read(file, b, sizeof b);
+                return all += n > 0 ? QByteArray(b, n) : QByteArray();
+            }
+        };
+        auto board = std::make_unique<Board>();
+        QVERIFY(!board->path.empty());
+        const probe::SerialPortInfo esp{.path = board->path, .description = "USB JTAG", .vendor = 0x303A, .product = 0x1001, .serial = "AB:CD", .port = "usb:1-2", .interface = 0},
+            other{.path = "/dev/nothing-here", .description = "Other", .vendor = 1, .product = 2, .serial = "a/b", .port = "usb:1-3", .interface = 2};
+        std::vector<probe::SerialPortInfo> ports{other, esp};
+        bool shown = false;
+        std::optional<double> now = 12.34;
+        std::optional<std::string> espressif;
+        TerminalPanel t;
+        t.show();
+        t.setSurroundings({[&] { return shown; }, [&] { return now; }, [&] { return espressif; }, [&] { return ports; }});
+        const auto text = [&] { return t.output()->toPlainText(); };
+        QTest::qWait(150);
+        QCOMPARE(t.channels()->count(), 0); // does not even look
+        shown = true;
+        QTRY_COMPARE(t.channels()->count(), 3);
+        QVERIFY(t.channel() == -1 && !t.serial() && !t.input()->isEnabled()); // opens none by itself
+        espressif = "XX"; // another one
+        QTest::qWait(150);
+        QVERIFY(!t.serial());
+        espressif = "AB:CD";
+        QTRY_VERIFY(t.serial());
+        QVERIFY(t.channels()->currentText().endsWith("USB JTAG") && !t.speed()->isVisible() && t.serialId().isEmpty());
+
+        QTest::qWait(100);
+        board->print("\x1b[0;32mI (5) main: one\x1b[0m\r\ntw");
+        QTRY_COMPARE(text(), "I (5) main: one\ntw");
+        t.times()->setChecked(true);
+        board->print("o\r\nthree\r\n");
+        QTRY_COMPARE(text(), "I (5) main: one\ntwo\n     12.3  three\n");
+        now.reset();
+        board->print("four\r\n");
+        QTRY_VERIFY(QRegularExpression("\n\\d\\d:\\d\\d:\\d\\d\\.\\d  four\n$").match(text()).hasMatch());
+        t.times()->setChecked(false);
+        QSignalSpy entered(&t, &TerminalPanel::entered);
+        t.setEnding(2);
+        QTest::keyClicks(t.input(), "hello");
+        QTest::keyClick(t.input(), Qt::Key_Return);
+        QTRY_COMPARE(board->got(), "hello\r\n");
+        QVERIFY(t.input()->text().isEmpty() && entered.isEmpty());
+        t.setEnding(0);
+
+        // What is said about RTT has no place here, and its buffers do not take over.
+        t.setNote("no RTT");
+        QVERIFY(!t.note()->isVisible());
+        probe::RttChannels rtt;
+        rtt.up = {{"Terminal", 0x100, 0x200, 64}};
+        t.setChannels(&rtt);
+        QVERIFY(t.serial() && t.channels()->findText("Nothing") < 0);
+        t.setChannels(nullptr);
+        QVERIFY(t.serial());
+
+        // Hidden, it lets go of the port.
+        shown = false;
+        QTest::qWait(200);
+        t.clear();
+        shown = true;
+        QTest::qWait(200);
+        board->print("again\n");
+        QTRY_COMPARE(text(), "again\n");
+
+        // Unplugged and back, under another name.
+        ports = {other};
+        board.reset();
+        QTRY_VERIFY(t.note()->isVisible() && t.note()->text().contains("not plugged in"));
+        QVERIFY(t.serial());
+        QTest::keyClicks(t.input(), "x");
+        QTest::keyClick(t.input(), Qt::Key_Return);
+        QCOMPARE(t.input()->text(), "x"); // not lost
+        t.input()->clear();
+        const Board first; // takes the name of the one before
+        board = std::make_unique<Board>();
+        auto back = esp;
+        back.path = board->path;
+        QVERIFY(back.path != esp.path && back.id() == esp.id());
+        ports = {other, back};
+        QTRY_VERIFY(!t.channels()->currentText().isEmpty() && t.channels()->currentText().startsWith(QString::fromStdString(back.path).section('/', -1)));
+        QTest::qWait(200);
+        board->print("back\n");
+        QTRY_VERIFY(text().endsWith("back\n"));
+        QVERIFY(!t.note()->isVisible());
+
+        // The user's own choice stays.
+        espressif.reset();
+        QTRY_VERIFY(!t.serial() && t.channel() == -1);
+        t.chooseSerial("0001:0002/a/b/2", "/dev/old");
+        QVERIFY(t.serial() && t.serialId() == "0001:0002/a/b/2" && t.serialName() == "/dev/nothing-here" && t.speed()->isVisible());
+        QTRY_VERIFY(t.note()->isVisible() && t.note()->text().contains("/dev/nothing-here"));
+        espressif = "";
+        QTest::qWait(150);
+        QVERIFY(t.serialId() == "0001:0002/a/b/2");
+        // One that is not there yet.
+        t.chooseSerial("0003:0004/S/1", "/dev/later");
+        QTRY_VERIFY(t.note()->text().contains("/dev/later"));
+        QCOMPARE(t.serialId(), "0003:0004/S/1");
+        ports.push_back({.path = esp.path, .description = {}, .vendor = 3, .product = 4, .serial = "S", .port = {}, .interface = 1});
+        QTRY_VERIFY(!t.note()->isVisible() || !t.note()->text().contains("plugged"));
+        QCOMPARE(t.channels()->findData(t.channel()), t.channels()->currentIndex());
+        QCOMPARE(t.serialName(), QString::fromStdString(esp.path));
+        t.chooseSerial({}, {});
+        QVERIFY(!t.serial());
+#endif
     }
 
     void faultDialog()

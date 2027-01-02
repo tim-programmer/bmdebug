@@ -141,7 +141,8 @@ QJsonObject MainWindow::projectOf(const QDir &folder, const QStringList &program
     o["stream"] = QJsonObject{{"name", m_stream->currentIndex() > 0 ? m_stream->currentText() : QString()}, {"format", m_streamFormat->text()}};
     o["xy"] = QJsonObject{{"x", m_xy->x()}, {"y", m_xy->y()}, {"lines", m_xy->lines()}, {"sameScale", m_xy->sameScale()}};
     o["spectrum"] = QJsonObject{{"points", m_spectrum->points()}, {"decibels", m_spectrum->decibels()}};
-    o["terminal"] = QJsonObject{{"times", m_terminal->times()->isChecked()}, {"ending", m_terminal->ending()}};
+    o["terminal"] = QJsonObject{{"times", m_terminal->times()->isChecked()}, {"ending", m_terminal->ending()},
+                                {"port", m_terminal->serialId()}, {"portName", m_terminal->serialName()}, {"baud", m_terminal->baud()}};
     o["watched"] = watched;
     o["hexadecimal"] = hexadecimal;
     o["breakpoints"] = breakpoints;
@@ -355,6 +356,8 @@ bool MainWindow::openProject(const QString &path)
     m_spectrum->setDecibels(spectrum["decibels"].toBool(true));
     m_terminal->times()->setChecked(terminal["times"].toBool());
     m_terminal->setEnding(terminal["ending"].toInt());
+    m_terminal->setBaud(terminal["baud"].toInt(115200));
+    m_terminal->chooseSerial(terminal["port"].toString(), terminal["portName"].toString());
     setPlotRate(o["samplesKept"].toDouble());
     if (const double span = o["timeSpan"].toDouble(); span > 0)
         m_plot->setSpan(span);

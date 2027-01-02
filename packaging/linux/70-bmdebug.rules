@@ -1,6 +1,12 @@
 # Lets whoever sits at the computer use debug probes, without root.
 # The number has to be below 73, where systemd acts on the tag.
 ACTION=="remove", GOTO="bmdebug_end"
+
+# Their serial ports, for the terminal
+SUBSYSTEM=="tty", ATTRS{product}=="*CMSIS-DAP*", TAG+="uaccess"
+SUBSYSTEM=="tty", ATTRS{idVendor}=="1366", TAG+="uaccess"
+SUBSYSTEM=="tty", ATTRS{idVendor}=="303a", ATTRS{idProduct}=="1001", TAG+="uaccess"
+
 SUBSYSTEM!="usb", GOTO="bmdebug_end"
 ENV{DEVTYPE}!="usb_device", GOTO="bmdebug_end"
 

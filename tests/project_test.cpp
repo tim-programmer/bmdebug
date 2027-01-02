@@ -1,4 +1,5 @@
 // Projects, SVD files and the menus in the window. Needs no hardware: project_test FOLDER
+#include "app/terminal_panel.h"
 #include "app/debugger.h"
 #include "app/log_panel.h"
 #include "app/code_lists.h"
@@ -185,6 +186,8 @@ int main(int argc, char **argv)
         w.findChild<ProbeBox *>("probe")->choose("12345678", "J-Link – 12345678");
         w.plot()->setSpan(0.5);
         w.setPlotRate(100);
+        w.terminal()->setBaud(460800);
+        w.terminal()->chooseSerial("0001:0002/gone/3", "/dev/gone");
         w.spectrum()->setPoints(4096);
         CHECK(w.xy()->select("xTickCount * 2 + 1", "xTickCount"));
         w.xy()->setLines(true);
@@ -413,6 +416,7 @@ int main(int argc, char **argv)
         auto *box = w.findChild<ProbeBox *>("probe");
         CHECK(box->isVisible() && box->id() == "12345678");
         CHECK(w.plotRate() == 100);
+        CHECK(w.terminal()->baud() == 460800 && w.terminal()->serialId() == "0001:0002/gone/3" && w.terminal()->serialName() == "/dev/gone");
         CHECK(w.plot()->span() == 0.5 && w.spectrum()->points() == 4096);
         CHECK(w.xy()->x() == "xTickCount * 2 + 1" && w.xy()->y() == "xTickCount" && w.xy()->lines() && !w.xy()->sameScale());
         CHECK(QTest::qWaitFor([&] { return registers(w) == "PORTA"; }, 5000));

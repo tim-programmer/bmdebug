@@ -31,6 +31,7 @@ of them was tried out. What the app can do already is in `README.md` and `docs/d
 - **Instructions between the lines** of the source, a **window that explains faults**, and **what it stops at by itself** among the breakpoints: see `docs/debugging.md`.
 - **SWO** with CMSIS-DAP probes: text, profile, interrupts and each write to up to four variables, which the chip sends by itself, also in scripts. See `docs/debugging.md`
   and `docs/scripting.md`.
+- **Serial ports in the terminal**, with the ESP32-C6's own found by itself: see `docs/debugging.md`.
 - **Installing with CMake**, and a package for Arch Linux: see `README.md`.
 - **Colours for Alloy and Jai** in the source view, defined in `app/syntax`.
 

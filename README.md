@@ -214,7 +214,8 @@ can switch each of them off to leave more for the rest.
 
 ### Terminal
 
-*Terminal* shows text that the firmware prints through SEGGER RTT, and sends it what you type.
+*Terminal* shows text that the firmware prints through SEGGER RTT or to a serial port, and sends it what you type. With an ESP32-C6, it opens the chip's
+own port by itself.
 
 ### SWO
 

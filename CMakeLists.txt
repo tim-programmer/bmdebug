@@ -22,12 +22,12 @@ find_package(Threads REQUIRED)
 add_library(probe STATIC probe/cmsis_dap.cpp probe/debug_port.cpp probe/mem_ap.cpp probe/riscv_memory.cpp probe/riscv_debug.cpp probe/elf_file.cpp probe/elf_symbols.cpp probe/dwarf_file.cpp
             probe/variables.cpp probe/values.cpp probe/watcher.cpp probe/rtos.cpp probe/freertos.cpp probe/threadx.cpp probe/rtx.cpp probe/zephyr.cpp probe/faults.cpp probe/saved_context.cpp probe/flash.cpp probe/definitions.cpp probe/stages.cpp probe/live_sampler.cpp probe/stream.cpp probe/rtt.cpp probe/sysview.cpp
             probe/core_debug.cpp probe/gdb_server.cpp probe/gdb_remote.cpp probe/swd_bits.cpp probe/tcp_socket.cpp probe/pause.cpp
-            probe/esp_jtag.cpp probe/esp_image.cpp probe/jlink.cpp probe/usb_probe.cpp probe/connection.cpp probe/core_file.cpp probe/source_lines.cpp probe/code_index.cpp probe/code_exits.cpp probe/log.cpp probe/swo.cpp)
+            probe/esp_jtag.cpp probe/esp_image.cpp probe/serial_port.cpp probe/jlink.cpp probe/usb_probe.cpp probe/connection.cpp probe/core_file.cpp probe/source_lines.cpp probe/code_index.cpp probe/code_exits.cpp probe/log.cpp probe/swo.cpp)
 target_include_directories(probe PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(probe PRIVATE PkgConfig::LIBUSB PkgConfig::LIBDWARF PUBLIC Threads::Threads)
 if(WIN32)
     target_compile_definitions(probe PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00)
-    target_link_libraries(probe PRIVATE ws2_32)
+    target_link_libraries(probe PRIVATE ws2_32 setupapi cfgmgr32)
     # Every program gets the manifest, as file names are UTF-8.
     target_sources(probe INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/cmake/windows.rc)
 endif()

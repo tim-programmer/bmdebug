@@ -370,6 +370,17 @@ MainWindow::MainWindow()
     m_terminal = new TerminalPanel;
     m_terminalDock = addPanel(tr("Terminal"), "terminal", m_terminal, Qt::BottomDockWidgetArea);
     connect(m_terminal, &TerminalPanel::entered, this, &MainWindow::sendRtt);
+    m_terminal->setSurroundings({.shown = [this] { return !m_terminalDock->isHidden(); },
+                                 .now = [this]() -> std::optional<double> {
+                                     if (m_sampler.status().state != State::Running || m_sampler.status().recorded || m_history.empty())
+                                         return std::nullopt;
+                                     return m_history.time(m_history.end() - 1);
+                                 },
+                                 .espressif = [this]() -> std::optional<std::string> {
+                                     if (probe::Endpoint::Kind(m_kind->currentData().toInt()) != probe::Endpoint::Kind::EspJtag || m_sampler.status().recorded || rttAddress())
+                                         return std::nullopt;
+                                     return m_probe->id();
+                                 }});
     const auto say = [this](const QString &text) { statusBar()->showMessage(text, 8000); };
     for (const auto *m : m_memories) {
         connect(m->view(), &MemoryView::edited, this, &MainWindow::writeValue);
@@ -578,7 +589,7 @@ MainWindow::MainWindow()
     auto *terminal = m_terminalDock->toggleViewAction();
     terminal->setIcon(QIcon::fromTheme(QStringLiteral("utilities-terminal"), drawnIcon(Drawn::Terminal)));
     terminal->setShortcut(Qt::ALT | Qt::Key_4);
-    terminal->setToolTip(tr("What the firmware prints through SEGGER RTT (Alt+4)"));
+    terminal->setToolTip(tr("What the firmware prints through SEGGER RTT or a serial port (Alt+4)"));
     bar->addAction(terminal);
     bar->addAction(profile);
     auto *events = m_eventDock->toggleViewAction();
@@ -1841,7 +1852,7 @@ void MainWindow::addRttWords(std::vector<uint32_t> &words) const
         return;
     if (!at) {
         if (!m_swo.on)
-            m_terminal->setNote(tr("This program does not use SEGGER RTT. If it prints through ITM, switch SWO on in the Target menu."));
+            m_terminal->setNote(tr("This program does not use SEGGER RTT. If it prints to a serial port, choose that above. If it prints through ITM, switch SWO on in the Target menu."));
         return;
     }
     words.push_back(at);

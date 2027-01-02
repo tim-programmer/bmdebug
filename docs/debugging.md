@@ -381,6 +381,19 @@ buffers through the ELF, so the control block has to be a variable of SEGGER's n
 - Colours and other control codes are left out, and SEGGER's virtual terminals are shown as one.
 - A buffer that is being plotted as a stream is not read here. Two buffers at once work.
 
+**Serial ports** are in the same list, for firmware that prints to a UART or to a port of its own on USB. Most debug probes on a board have one too, wired to a UART
+of the chip. This needs no ELF and no connection to the chip.
+
+- **The ESP32-C6** has one next to its JTAG, on the same cable, where ESP-IDF's `printf()` and `ESP_LOGI()` go unless it is configured otherwise. With
+  *Espressif USB JTAG* chosen and a program without RTT, the terminal opens it by itself. It shows what the chip prints as it starts, too.
+- **Speed:** choose one or type any other, with 8 data bits, no parity and 1 stop bit. Ports that only exist on USB mostly ignore it, and the ESP32-C6's has none to choose.
+- **Only open while the terminal is**, and then no other program can use the port. To free it, for instance for `idf.py flash`, choose *Nothing* or close the terminal. What was printed
+  meanwhile is gone.
+- **Opening a port** tells the board so, through the lines DTR and RTS. Some boards reset then, such as many Arduinos. That is why none but the ESP32-C6's is opened without asking.
+- **Unplugged**, it is opened again when it comes back, also under another name.
+- **Permission** on Linux: the udev rule (see `README.md`) covers the ports of the ESP32-C6, J-Links and CMSIS-DAP probes. For others, add yourself to the group that the terminal names.
+- **Projects** keep the port and its speed. Snapshots do not keep the text.
+
 ## SWO
 
 Cortex-M3, M4, M7, M33 and the like can send by themselves, through one pin, what is going on. **SWO…** in the Target menu switches it on:
