@@ -331,6 +331,7 @@ static std::string describe(const Endpoint &e)
     switch (e.kind) {
     case Endpoint::Kind::CmsisDap: return "CMSIS-DAP probe" + rest;
     case Endpoint::Kind::JLink: return "J-Link" + rest;
+    case Endpoint::Kind::EspJtag: return "Espressif USB JTAG" + (e.serial.empty() ? "" : " " + e.serial) + ", at " + std::to_string(e.swdHz / 1000) + " kHz";
     case Endpoint::Kind::GdbServer: return "GDB server " + e.host + ":" + std::to_string(e.port);
     case Endpoint::Kind::File: return "snapshot " + e.path;
     }

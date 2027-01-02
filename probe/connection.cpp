@@ -2,6 +2,7 @@
 #include "probe/cmsis_dap.h"
 #include "probe/core_debug.h"
 #include "probe/core_file.h"
+#include "probe/esp_jtag.h"
 #include "probe/gdb_remote.h"
 #include "probe/jlink.h"
 #include "probe/mem_ap.h"
@@ -61,6 +62,8 @@ public:
     RunControl &core() override { return m_core; }
     bool changeCores() override
     {
+        if (m_link->jtag())
+            return false;
         RiscvMemory::restartAs(*m_link, m_swdHz, 0, 3);
         return true;
     }
@@ -95,6 +98,8 @@ std::unique_ptr<Connection> connect(const Endpoint &e)
             pauseFor(std::chrono::milliseconds(20));
             link->holdReset(false);
         }
+        if (link->jtag())
+            return std::make_unique<RiscvConnection>(link, e.swdHz, e.core);
         try {
             return std::make_unique<ProbeConnection>(link, e.swdHz, e.core, e.mailbox);
         } catch (const CoresChanged &) {
@@ -104,6 +109,8 @@ std::unique_ptr<Connection> connect(const Endpoint &e)
     switch (e.kind) {
     case Endpoint::Kind::JLink:
         return open(reach([&] { return std::make_unique<JLink>(e.serial); }));
+    case Endpoint::Kind::EspJtag:
+        return open(reach([&] { return std::make_unique<EspJtag>(e.serial); }));
     case Endpoint::Kind::GdbServer: return reach([&] { return std::make_unique<GdbRemote>(e.host, e.port); });
     case Endpoint::Kind::File: return reach([&] { return openCoreFile(e.path); });
     case Endpoint::Kind::CmsisDap: break;
@@ -116,6 +123,7 @@ std::vector<ProbeInfo> listProbes(Endpoint::Kind kind)
     switch (kind) {
     case Endpoint::Kind::CmsisDap: return CmsisDap::list();
     case Endpoint::Kind::JLink: return JLink::list();
+    case Endpoint::Kind::EspJtag: return EspJtag::list();
     case Endpoint::Kind::GdbServer:
     case Endpoint::Kind::File: break;
     }

@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <chrono>
 #include <deque>
+#include <utility>
 #include <stdexcept>
 
 namespace probe {
@@ -17,11 +18,25 @@ constexpr uint32_t kArmPort = 0x2000, kModulePort = 0xA000, kRescuePort = 0x8000
 constexpr uint32_t kArchsel = 0x40120158, kArchselStatus = 0x4012015C;
 constexpr uint32_t kRamStart = 0x20000000, kRamEnd = 0x20082000;
 
+// The ESP32-C6, from its technical reference manual.
+constexpr uint32_t kC6 = 0x0000DC25, kC6RamStart = 0x40800000, kC6RamEnd = 0x40880000;
+constexpr uint32_t kUnlock = 0x50D83AA1;
+struct Watchdog {
+    uint32_t setup, lock, feed;
+    uint32_t off, on; // bits to clear and to set in `setup`, for it to wait
+};
+constexpr Watchdog kC6Watchdogs[] = {
+    {0x60008048, 0x60008064, 0x60008060, 1u << 31 | 1u << 14, 0}, // of both timer groups. The other bit is for while the chip starts
+    {0x60009048, 0x60009064, 0x60009060, 1u << 31 | 1u << 14, 0},
+    {0x600B1C00, 0x600B1C18, 0x600B1C14, 1u << 31 | 1u << 12, 0}, // of the part that stays powered
+    {0x600B1C1C, 0x600B1C20, 0, 0, 1u << 18}, // the super watchdog can be fed by the chip itself
+};
+
 // Registers of the Debug Module.
 constexpr uint32_t DMCONTROL = 0x10, DMSTATUS = 0x11, SBCS = 0x38, SBADDRESS0 = 0x39, SBDATA0 = 0x3C;
 constexpr uint32_t kHalted = 1u << 9, kUnavailable = 1u << 12, kNonexistent = 1u << 14, kWasReset = 1u << 19; // in DMSTATUS
 constexpr uint32_t kResetHalt = 1u << 3, kClearResetHalt = 1u << 2;  // in DMCONTROL
-constexpr uint32_t kErrors = 1u << 22 | 7u << 12, kSize32 = 2u << 17; // in SBCS
+constexpr uint32_t kErrors = 1u << 22 | 7u << 12, kSize32 = 2u << 17, kBusy = 1u << 21; // in SBCS
 
 // What writing an address, and reading or writing data, sets off.
 constexpr uint32_t kOnAddress = 1u << 20 | kSize32; // the address reads
@@ -136,10 +151,11 @@ void RiscvMemory::reconnect()
 {
     m_swd.connect(m_clockHz);
     try {
-        m_dap.commandOk(kToSwd);
+        if (!m_dap.jtag())
+            m_dap.commandOk(kToSwd);
         m_dpIdr = m_swd.read(DP_DPIDR);
     } catch (const std::exception &e) {
-        throw std::runtime_error(std::string("the chip does not answer the probe. Check its power, the wires and the SWD clock (") + e.what() + ")");
+        throw std::runtime_error(std::string("the chip does not answer the probe. Check its power, the wires and the clock (") + e.what() + ")");
     }
     openModule();
 }
@@ -153,16 +169,68 @@ void RiscvMemory::openModule()
     m_swd.write(DP_SELECT, kModulePort | kRegisters);
     m_swd.write(AP_CSW, 0x23000042); // privileged data access, 32-bit, without auto-increment
     setModule(DMCONTROL, control());
+    if (m_dap.jtag() && (module(SBCS) & kBusy)) {
+        pauseFor(std::chrono::milliseconds(2));
+        if (module(SBCS) & kBusy) { // a reset came in between, and it waits forever. Starting the module again helps, which leaves the core as it is
+            setModule(DMCONTROL, 0);
+            setModule(DMCONTROL, control());
+        }
+    }
     setModule(SBCS, kOnAddress | kErrors); // it keeps an error, also from an earlier connection
     const uint32_t status = module(DMSTATUS);
     if (status & kNonexistent)
         throw std::runtime_error("there is no RISC-V core " + std::to_string(m_core));
+    if (const uint32_t sizes = module(SBCS) & 31; !(sizes & 4))
+        throw std::runtime_error("the chip's debug module cannot read memory by itself, which is the only way that this app knows");
+    else
+        m_sizes = sizes;
+    if (status & kUnavailable && m_dap.jtag())
+        throw CoreOff("core " + std::to_string(m_core) + " is off now: another core has not started it, or it sleeps");
     if (status & kUnavailable)
         throw CoresChanged("core " + std::to_string(m_core) + " does not run as a RISC-V core now");
 }
 
+bool RiscvMemory::isC6() const { return m_dpIdr == kC6; }
+
+bool RiscvMemory::isRam(uint32_t address) const { return isC6() ? address >= kC6RamStart && address < kC6RamEnd : Memory::isRam(address); }
+
+void RiscvMemory::holdWatchdogs(bool on)
+{
+    if (!isC6() || on != m_watchdogs.empty())
+        return;
+    if (!on) {
+        batch(std::exchange(m_watchdogs, {}));
+        return;
+    }
+    std::vector<Op> now;
+    for (const Watchdog &w : kC6Watchdogs) {
+        const uint32_t setup = read32(w.setup), wanted = (setup & ~w.off) | w.on;
+        now.insert(now.end(), {{w.lock, 1, true, kUnlock}, {w.setup, 1, true, wanted}, {w.lock, 1, true, 0}});
+        m_watchdogs.push_back({w.lock, 1, true, kUnlock});
+        m_watchdogs.push_back({w.setup, 1, true, setup});
+        if (w.feed)
+            m_watchdogs.push_back({w.feed, 1, true, 1});
+        m_watchdogs.push_back({w.lock, 1, true, 0});
+    }
+    batch(now);
+}
+
+// All of the chip, unlike a reset through the module, which leaves clocks and peripherals as they were.
+void RiscvMemory::restartByPin(bool stop)
+{
+    m_watchdogs.clear(); // they start anew
+    setModule(DMCONTROL, control() | 1u << 28 | (stop ? kResetHalt : kClearResetHalt)); // has seen earlier resets
+    m_dap.holdReset(true);
+    pauseFor(std::chrono::milliseconds(1));
+    m_dap.holdReset(false);
+    pauseFor(std::chrono::milliseconds(1));
+    openModule();
+}
+
 void RiscvMemory::restartChip(bool stop)
 {
+    if (m_dap.jtag())
+        return restartByPin(stop);
     uint32_t cores = 1u << m_core;
     try {
         clearErrors();
@@ -380,6 +448,8 @@ uint32_t RiscvMemory::readUnit(uint32_t addr, uint32_t size)
 {
     if (size == 4)
         return read32(addr);
+    if (!(m_sizes & size)) // all of the word then
+        return read32(addr & ~3u) >> 8 * (addr & 3) & (size == 1 ? 0xFF : 0xFFFF);
     Script script(m_setting, m_dap.packetSize());
     script.mode(1u << 20 | (size == 2 ? 1u << 17 : 0));
     script.address(addr);
@@ -395,6 +465,12 @@ uint32_t RiscvMemory::readUnit(uint32_t addr, uint32_t size)
 
 void RiscvMemory::writeUnit(uint32_t addr, uint32_t size, uint32_t value)
 {
+    if (!(m_sizes & size)) { // the core may change the rest of the word in between, which there is no way around
+        const uint32_t shift = 8 * (addr & 3), mask = (size == 1 ? 0xFFu : 0xFFFFu) << shift;
+        value = (read32(addr & ~3u) & ~mask) | (value << shift & mask);
+        addr &= ~3u;
+        size = 4;
+    }
     Script script(m_setting, m_dap.packetSize());
     script.mode(size == 4 ? kSize32 : size == 2 ? 1u << 17 : 0);
     script.address(addr);
@@ -448,7 +524,8 @@ void RiscvMemory::repeat(std::span<const uint32_t> addrs, const std::function<bo
         else
             runs.push_back({a, 1});
     }
-    const bool safe = std::all_of(runs.begin(), runs.end(), [](const Run &r) { return r.address >= kRamStart && r.address + 4 * r.words < kRamEnd; });
+    const uint32_t ramStart = isC6() ? kC6RamStart : kRamStart, ramEnd = isC6() ? kC6RamEnd : kRamEnd;
+    const bool safe = std::all_of(runs.begin(), runs.end(), [&](const Run &r) { return r.address >= ramStart && r.address + 4 * r.words < ramEnd; });
     const uint32_t mode = safe && runs.size() == 1 && runs[0].words == 1 ? kAgain : safe && runs.size() < addrs.size() ? kRun : kOnAddress;
     std::vector<Op> ops;
     for (const Run &r : runs)

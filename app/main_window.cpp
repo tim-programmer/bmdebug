@@ -639,8 +639,10 @@ MainWindow::MainWindow()
     m_kind->addItem(tr("CMSIS-DAP probe"), int(probe::Endpoint::Kind::CmsisDap));
     m_kind->addItem(tr("J-Link"), int(probe::Endpoint::Kind::JLink));
     m_kind->addItem(tr("GDB server"), int(probe::Endpoint::Kind::GdbServer));
+    m_kind->addItem(tr("Espressif USB JTAG"), int(probe::Endpoint::Kind::EspJtag));
     m_kind->setToolTip(tr("Takes effect when you next connect. A GDB server is another program, such as OpenOCD,\n"
-                          "pyOCD or SEGGER's. Most of them halt the core for a moment on connecting."));
+                          "pyOCD or SEGGER's. Most of them halt the core for a moment on connecting. The last one is built into\n"
+                          "chips such as the ESP32-C6, whose own USB port has to be connected."));
     debug->addWidget(m_kind);
     connect(m_kind, &QComboBox::currentIndexChanged, this, &MainWindow::showEndpoint);
     m_probe = new ProbeBox;
@@ -2272,7 +2274,7 @@ void MainWindow::readLimits(const probe::LiveSampler::Status &status)
         try {
             m_limitsRead = m_sampler.post([limits = m_limits](probe::Memory &m, probe::RunControl &c) {
                 if (c.riscv()) {
-                    *limits = {int(c.breakpoints()), 0};
+                    *limits = {int(c.breakpoints()), int(c.watchpoints())};
                     return;
                 }
                 const uint32_t fp = m.read32(0xE0002000), dwt = m.read32(0xE0001000); // FP_CTRL, DWT_CTRL

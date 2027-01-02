@@ -33,7 +33,6 @@ void checkWritten(const std::string &reply, uint32_t address)
 }
 
 // Reading a little more than asked is harmless in RAM, but not among peripherals.
-bool isRam(uint32_t address) { return address >= 0x20000000 && address < 0x40000000; }
 
 } // namespace
 

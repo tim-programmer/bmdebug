@@ -81,6 +81,8 @@ bool RiscvDebug::recover()
 {
     try {
         m_mem.reconnect();
+        if (m_catchingResets) // the module may have forgotten
+            catchResets(true);
         state();
         if (m_hold && !(status() & kHalted))
             stopNow();
@@ -108,6 +110,8 @@ RiscvDebug::State RiscvDebug::state()
         }
     }
     m_hold = m_hold || (s & kHalted);
+    if (s & kHalted)
+        m_mem.holdWatchdogs(true);
     return s & kHalted ? State::Halted : State::Running;
 }
 
@@ -145,6 +149,7 @@ void RiscvDebug::stopNow()
         throw;
     }
     command(0);
+    m_mem.holdWatchdogs(true);
     if (const uint32_t d = csr(DCSR); (d & kEbreaks) != kEbreaks)
         setCsr(DCSR, d | kEbreaks);
 }
@@ -178,6 +183,8 @@ void RiscvDebug::go(bool single)
     const uint32_t d = csr(DCSR), wanted = (d & ~kStepOne) | kEbreaks | (single ? kStepOne : 0);
     if (d != wanted)
         setCsr(DCSR, wanted);
+    if (!single)
+        m_mem.holdWatchdogs(false);
     command(kResumeRequest);
     waitFor(kResumed, "the core did not go on");
     command(0);
@@ -367,6 +374,11 @@ void RiscvDebug::findTriggers()
         if (csr(TSELECT) != count || csr(TDATA1) >> 28 == 0)
             break;
     }
+    if (m_triggers.empty() && count) {
+        setCsr(TSELECT, 0);
+        setCsr(TDATA1, kCompare | kStoring);
+        m_watches = csr(TDATA1) & kStoring;
+    }
     m_triggers.resize(count);
     for (size_t i = 0; i < count; i++)
         writeTrigger(i);
@@ -392,6 +404,12 @@ unsigned RiscvDebug::breakpoints()
 {
     halted([this] { findTriggers(); });
     return unsigned(m_triggers.size());
+}
+
+unsigned RiscvDebug::watchpoints()
+{
+    const unsigned all = breakpoints();
+    return m_watches ? all : 0;
 }
 
 size_t RiscvDebug::freeTrigger()

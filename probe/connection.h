@@ -12,7 +12,7 @@
 namespace probe {
 
 struct Endpoint {
-    enum class Kind { CmsisDap, JLink, GdbServer, File };
+    enum class Kind { CmsisDap, JLink, GdbServer, File, EspJtag };
     Kind kind = Kind::CmsisDap;
     std::string serial;         // probes: a serial number or ProbeInfo::id; empty: the only one
     uint32_t swdHz = 8'000'000; // probes

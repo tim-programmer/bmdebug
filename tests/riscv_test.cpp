@@ -1,5 +1,6 @@
-// The RISC-V cores of an RP2350. Loads poc/riscv into its RAM; flash is not touched. At the end, the program in flash is started again.
-// Usage: riscv_test ELF [PROBE_SERIAL [jlink]]
+// The RISC-V cores of an RP2350, or with "esp" an ESP32-C6 on its own USB. Loads poc/riscv, built for that chip, into its RAM; flash is not
+// touched. At the end, the program in flash is started again.
+// Usage: riscv_test ELF [PROBE_SERIAL [jlink|esp]]
 #include "probe/cmsis_dap.h"
 #include "probe/connection.h"
 #include "probe/elf_symbols.h"
@@ -38,6 +39,12 @@ template <typename F> static std::string problem(F f)
 
 static void restart(const Endpoint &e, uint32_t riscv, uint32_t stop)
 {
+    if (e.kind == Endpoint::Kind::EspJtag) { // it has one kind
+        const auto c = connect(e);
+        c->core().reset(stop);
+        stop ? c->core().leaveHalted() : c->core().detach();
+        return;
+    }
     std::unique_ptr<DapLink> link;
     if (e.kind == Endpoint::Kind::JLink)
         link = std::make_unique<JLink>(e.serial);
@@ -54,7 +61,9 @@ int main(int argc, char **argv)
     Endpoint e;
     e.serial = argc > 2 ? argv[2] : "";
     if (argc > 3)
-        e.kind = Endpoint::Kind::JLink;
+        e.kind = std::string(argv[3]) == "esp" ? Endpoint::Kind::EspJtag : Endpoint::Kind::JLink;
+    const bool esp = e.kind == Endpoint::Kind::EspJtag;
+    const uint32_t ram = esp ? 0x40800000 : 0x20000000, ramEnd = esp ? 0x40880000 : 0x20082000, rom = esp ? 0x40000000 : 0;
     try {
         const auto variables = readVariables(argv[1]);
         const auto at = [&](const char *name) { return variables.at(name).address; };
@@ -81,7 +90,7 @@ int main(int argc, char **argv)
             };
 
             // Memory, in every size and shape.
-            constexpr uint32_t kFree = 0x20020000;
+            const uint32_t kFree = ram + 0x20000;
             Bytes data(3001);
             for (size_t i = 0; i < data.size(); i++)
                 data[i] = uint8_t(i * 7 + i / 256);
@@ -89,10 +98,12 @@ int main(int argc, char **argv)
             CHECK(m.readBytes(kFree + 1, uint32_t(data.size())) == data);
             CHECK(m.readBytes(kFree + 2, 7) == Bytes(data.begin() + 1, data.begin() + 8));
             CHECK(m.readUnit(kFree + 1, 1) == data[0] && m.readUnit(kFree + 2, 2) == uint32_t(data[1] | data[2] << 8));
-            CHECK(m.readBytes(0x20081FF0, 16).size() == 16); // the end of the RAM
-            CHECK(problem([&] { m.read32(0x30000000); }).find("reading memory at 0x30000000 failed") == 0);
+            CHECK(m.readBytes(ramEnd - 16, 16).size() == 16); // the end of the RAM
+            const std::string nothing = problem([&] { m.read32(0x30000000); });
+            std::printf("      reading where nothing is: \"%s\"\n", nothing.c_str());
+            CHECK(esp || nothing.find("reading memory at 0x30000000 failed") == 0);
             m.clearErrors();
-            CHECK(problem([&] { m.writeBytes(0x30000000, data); }).find("failed") != std::string::npos);
+            CHECK(esp || problem([&] { m.writeBytes(0x30000000, data); }).find("failed") != std::string::npos);
             m.clearErrors();
             CHECK(m.readUnit(kFree + 1, 1) == data[0]);
 
@@ -116,7 +127,7 @@ int main(int argc, char **argv)
             std::vector<uint8_t> all(41);
             std::iota(all.begin(), all.end(), uint8_t(0));
             const auto before = core.readRegisters(all);
-            CHECK(before[0] == 0 && before[2] > 0x20000000 && before[2] < 0x20010000 && before[32] == core.pc() && before[32] < 0x20010000);
+            CHECK(before[0] == 0 && before[2] > ram && before[2] < ram + 0x10000 && before[32] == core.pc() && before[32] - ram < 0x10000);
             core.writeRegister(6, 0x12345678);
             core.writeRegister(40, 0xCAFE0001); // mscratch
             const auto after = core.readRegisters(all);
@@ -149,14 +160,23 @@ int main(int argc, char **argv)
             unsigned more = 0;
             const std::string full = problem([&] {
                 for (; more < 20; more++)
-                    core.setBreakpoint(0x20008000 + 4 * more);
+                    core.setBreakpoint(ram + 0x8000 + 4 * more);
             });
             std::printf("      %u breakpoints, then \"%s\"\n", more + 1, full.c_str());
             CHECK(more >= 1 && more < 20 && full.find("are in use") != std::string::npos);
             for (unsigned i = 0; i < more; i++)
-                core.clearBreakpoint(0x20008000 + 4 * i);
+                core.clearBreakpoint(ram + 0x8000 + 4 * i);
             core.clearBreakpoint(descend);
-            CHECK(problem([&] { core.setWatchpoint(counter, 4, RunControl::Access::Write); }).find("no watchpoints") != std::string::npos);
+            if (esp) {
+                core.setWatchpoint(counter, 4, RunControl::Access::Write);
+                core.resume();
+                pause(5);
+                uint32_t where = 0;
+                CHECK(core.state() == State::Halted && core.reason(&where) == Reason::Watchpoint && where == counter && core.pc() - tick < 64);
+                core.clearWatchpoint(counter, 4, RunControl::Access::Write);
+            } else {
+                CHECK(problem([&] { core.setWatchpoint(counter, 4, RunControl::Access::Write); }).find("no watchpoints") != std::string::npos);
+            }
             core.setBreakpoint(tick); // the trigger is free again, and works
             core.resume();
             pause(5);
@@ -176,10 +196,12 @@ int main(int argc, char **argv)
             CHECK(m.read32(answered) == 2 && m.read32(trapped) == 2); // illegal instruction
             m.write32(ask, 3);
             pause(5);
-            CHECK(m.read32(answered) == 3 && m.read32(trapped) == 5 && counts()); // load access fault
+            CHECK(m.read32(answered) == 3 && m.read32(trapped) == (esp ? 2 : 5) && counts()); // the ESP32-C6 just reads 0 there. Others: load access fault
 
             core.reset(true);
-            CHECK(core.riscv() && core.state() == State::Halted && core.reason() == Reason::Reset && core.pc() < 0x8000 && !counts());
+            CHECK(core.riscv() && core.state() == State::Halted && core.reason() == Reason::Reset && core.pc() - rom < 0x8000 && !counts());
+            pause(esp ? 3000 : 0); // longer than its watchdogs wait
+            CHECK(core.state() == State::Halted && core.restarts() == 0);
             programTarget(m, core, {}, readImage(argv[1]), AfterProgram::Run, progress);
             pause(20);
             CHECK(counts() && core.restarts() == 0);
@@ -208,7 +230,7 @@ int main(int argc, char **argv)
                 s.poll();
                 // Other values are asked for meanwhile, as the window does.
                 const auto began = std::chrono::steady_clock::now();
-                size_t samples = 0, wrong = 0, others = 0, bad = 0;
+                size_t samples = 0, wrong = 0, shown = 0, others = 0, bad = 0;
                 std::vector<std::pair<double, double>> times;
                 double first = 0, firstValue = 0, last = 0, lastValue = 0, gap = 0;
                 while (std::chrono::steady_clock::now() - began < std::chrono::seconds(1)) {
@@ -241,6 +263,8 @@ int main(int argc, char **argv)
                                 for (size_t k = 1; k < 4; k++)
                                     wrong += row[1 + k] < v + double(k) || row[1 + k] > v + double(k) + 20;
                             }
+                            if (wrong > shown && shown++ < 3)
+                                std::printf("      wrong: %.6f %.0f after %.6f %.0f, next %.0f, %.1f %.1f %.1f\n", row[0], v, last, lastValue, c.list.size() > 1 ? row[2] : 0, c.list.size() > 2 ? row[3] : 0, c.list.size() > 3 ? row[4] : 0, c.list.size() > 4 ? row[5] : 0);
                             if (!samples)
                                 first = row[0], firstValue = v;
                             else
@@ -260,7 +284,8 @@ int main(int argc, char **argv)
                 std::sort(off.begin(), off.end());
                 if (!off.empty())
                     std::printf("                 times are %.0f us apart from the program's in half of the cases, and %.0f us in 98%%\n", 1e6 * (off[off.size() * 3 / 4] - off[off.size() / 4]), 1e6 * (off[off.size() * 99 / 100] - off[off.size() / 100]));
-                CHECK(rate > c.least && std::abs(hz / 10000 - 1) < 0.005 && wrong == 0 && others > 5 && bad == 0 && gap < 0.03);
+                // The USB of an ESP32-C6 pauses at times, in the middle of a sample. What it reads after that is later.
+                CHECK(rate > c.least && std::abs(hz / 10000 - 1) < 0.005 && wrong <= (esp ? samples / 100 : 0) && others > 5 && bad == 0 && gap < 0.03);
             }
             s.setVariables({count});
             pause(50);
@@ -275,12 +300,25 @@ int main(int argc, char **argv)
             s.poll();
             pause(100);
             CHECK(s.status().core == State::Running && !s.poll().empty());
+            if (esp) { // the chip starts over by itself, and cuts off whatever the debugger was reading
+                const unsigned before = s.status().restarts;
+                try {
+                    s.call([](Memory &m, RunControl &) { m.write32(0x600B1034, 1u << 31); });
+                } catch (const std::exception &error) {
+                    std::printf("      resetting: %s\n", error.what());
+                }
+                pause(1500);
+                s.poll();
+                pause(100);
+                std::printf("      %u restart(s), %s\n", s.status().restarts - before, s.status().error.c_str());
+                CHECK(s.status().state == LiveSampler::State::Running && s.status().restarts > before && !s.poll().empty());
+            }
             s.setVariables({{"nothing", 0x30000000, Type::U32}});
             pause(300);
             std::printf("      sampling a bad address: %s\n", s.status().error.c_str());
             s.stop();
         }
-        {
+        if (!esp) { // its second core is off
             e.core = 1;
             const auto c = connect(e);
             CHECK(c->core().riscv() && c->core().number() == 1);
@@ -299,7 +337,7 @@ int main(int argc, char **argv)
         restart(e, 0, 0);
         connect(e); // what it runs then is up to the program in flash
     } catch (const std::exception &error) {
-        std::printf("FAIL  back to Arm: %s\n", error.what());
+        std::printf("FAIL  starting the program in flash: %s\n", error.what());
         failures++;
     }
     for (const auto &entry : takeLog())

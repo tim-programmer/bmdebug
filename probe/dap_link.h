@@ -14,6 +14,7 @@ public:
     virtual const std::string &name() const = 0;
     virtual size_t packetSize() const = 0;
     virtual size_t packetCount() const = 0;
+    virtual bool jtag() const { return false; } // it leads to the Debug Module of a RISC-V chip, see EspJtag
 
     // One command, one response. Checks that the response echoes the command ID.
     virtual Bytes command(std::span<const uint8_t> request) = 0;

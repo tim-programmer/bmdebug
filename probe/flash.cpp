@@ -462,7 +462,7 @@ ProgramResult programTarget(Memory &memory, RunControl &core, std::span<const Fl
             return s.address >= x.algorithm->start && last - x.algorithm->start < x.algorithm->size && last >= s.address;
         });
         if (r == regions.end()) {
-            if (!isRam(s.address) || !isRam(last))
+            if (!memory.isRam(s.address) || !memory.isRam(last))
                 throw std::runtime_error("the program has " + std::to_string(s.data.size()) + " bytes at " + hex(s.address) +
                                          (!server ? ", where this chip has no flash that could be programmed"
                                           : offered.empty() ? ", and this GDB server does not program flash. Start it with the name of the chip"

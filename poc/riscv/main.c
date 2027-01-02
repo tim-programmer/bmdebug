@@ -1,11 +1,17 @@
-/* Live-variable and debugging target for a RISC-V core of an RP2350.
+/* Live-variable and debugging target for a RISC-V core of an RP2350, or with CHIP=esp32c6 of an ESP32-C6.
  *
- * Runs from SRAM, so loading it never touches flash. No SDK. It selects 150 MHz itself, from the board's 12 MHz crystal.
- * Every 15,000 cycles (10 kHz) tick() counts g_counter and all that follows from it. */
+ * Runs from SRAM, so loading it never touches flash. No SDK. It selects 150 MHz itself, from the board's 12 MHz crystal. The ESP32-C6
+ * stays at the 40 MHz of its crystal. 10,000 times a second tick() counts g_counter and all that follows from it. */
 #include <stdint.h>
 
 #define REG(a) (*(volatile uint32_t *)(a))
+#ifdef ESP32C6
+#define CORE_HZ 40000000u
+#define BAD_ADDRESS 0x10u /* reads as 0, without a fault */
+#else
 #define CORE_HZ 150000000u
+#define BAD_ADDRESS 0x30000000u
+#endif
 #define TICK_HZ 10000u
 
 typedef struct {
@@ -29,7 +35,11 @@ extern uint32_t __bss_start__, __bss_end__;
 static inline uint32_t cycles(void)
 {
     uint32_t v;
+#ifdef ESP32C6
+    __asm volatile("csrr %0, 0x7E2" : "=r"(v)); /* mpccr, its own counter */
+#else
     __asm volatile("csrr %0, mcycle" : "=r"(v));
+#endif
     return v;
 }
 
@@ -52,7 +62,7 @@ __attribute__((noinline)) void tick(uint32_t n)
 }
 
 /* Notes what happened, and goes on after the instruction. */
-__attribute__((interrupt("machine"), aligned(4))) static void trap(void)
+__attribute__((interrupt("machine"), aligned(256))) static void trap(void)
 {
     uint32_t cause, at;
     __asm volatile("csrr %0, mcause\n csrr %1, mepc" : "=r"(cause), "=r"(at));
@@ -61,7 +71,27 @@ __attribute__((interrupt("machine"), aligned(4))) static void trap(void)
     __asm volatile("csrw mepc, %0" : : "r"(at));
 }
 
-static void clock_150mhz(void)
+#ifdef ESP32C6
+/* The boot ROM has not run, or has left the watchdogs on. */
+static void set_up(void)
+{
+    const uint32_t key = 0x50D83AA1u;
+    for (uint32_t group = 0x60008000u; group <= 0x60009000u; group += 0x1000u) {
+        REG(group + 0x64u) = key;
+        REG(group + 0x48u) = 0;
+        REG(group + 0x64u) = 0;
+    }
+    REG(0x600B1C18u) = key;
+    REG(0x600B1C00u) = 0;
+    REG(0x600B1C18u) = 0;
+    REG(0x600B1C20u) = key;
+    REG(0x600B1C1Cu) |= 1u << 18;
+    REG(0x600B1C20u) = 0;
+    REG(0x60096110u) &= ~(3u << 16); /* clocked by the crystal: a reset leaves what the last program chose */
+    __asm volatile("csrw 0x7E0, %0\n csrw 0x7E1, %0" : : "r"(1u)); /* count cycles */
+}
+#else
+static void set_up(void)
 {
     REG(0x40048000) = 0xFABAA0u;                      /* the crystal */
     while (!(REG(0x40048004) >> 31)) { }
@@ -81,10 +111,11 @@ static void clock_150mhz(void)
     REG(0x4001003C) = 1;                              /* clk_sys from the PLL */
     while (!(REG(0x40010044) & 2u)) { }
 }
+#endif
 
 int main(void)
 {
-    clock_150mhz();
+    set_up();
     __asm volatile("csrw mtvec, %0" : : "r"(trap));
     uint32_t next = cycles(), n = 0;
     for (;;) {
@@ -93,7 +124,7 @@ int main(void)
             const uint32_t ask = g_ask;
             if (ask == 1) __asm volatile("ebreak");
             if (ask == 2) __asm volatile(".half 0");
-            if (ask == 3) (void)REG(0x30000000u);
+            if (ask == 3) (void)REG(BAD_ADDRESS);
             g_answered = ask;
         }
         if ((int32_t)(cycles() - next) < 0) continue;
@@ -112,5 +143,8 @@ __attribute__((noreturn, used)) static void start(void)
 
 __attribute__((naked, used, section(".first"))) void _start(void)
 {
-    __asm volatile("csrw mie, zero\n csrw mcountinhibit, zero\n la sp, __stack_top__\n mv ra, zero\n j start\n");
+#ifndef ESP32C6
+    __asm volatile("csrw mcountinhibit, zero");
+#endif
+    __asm volatile("csrw mie, zero\n la sp, __stack_top__\n mv ra, zero\n j start\n");
 }

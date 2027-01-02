@@ -28,6 +28,7 @@ public:
     bool hasFpu() override { return false; }
 
     unsigned breakpoints() override;
+    unsigned watchpoints() override;
 
     // These need the core to halt, so if it runs, it does so for about a millisecond.
     void setBreakpoint(uint32_t address) override;
@@ -67,6 +68,7 @@ private:
     RiscvMemory &m_mem;
     std::vector<Trigger> m_triggers;
     bool m_found = false;  // the triggers
+    bool m_watches = false; // they can also compare addresses of data
     bool m_hold = false;   // it is to stay halted, also if it is reset meanwhile
     bool m_stepped = false, m_atReset = false, m_catchingResets = false;
 };

@@ -244,7 +244,7 @@ def connect(elf=None, *, probe="cmsis-dap", serial=None, server=None, speed=None
     """Connects to a target without halting or resetting it.
 
     elf           the program it runs, for the names. Without it only addresses work.
-    probe         "cmsis-dap" or "jlink"
+    probe         "cmsis-dap", "jlink", or "esp-jtag" for an Espressif chip on its own USB
     serial        which probe, if there are several: see probes()
     server        a GDB server to use instead of a probe, such as "localhost:2331"
     speed         of SWD in Hz; 8 MHz if not given

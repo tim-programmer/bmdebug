@@ -144,6 +144,8 @@ std::optional<Endpoint::Kind> kindOf(const QString &name)
         return Endpoint::Kind::CmsisDap;
     if (name == QLatin1String("jlink"))
         return Endpoint::Kind::JLink;
+    if (name == QLatin1String("esp-jtag"))
+        return Endpoint::Kind::EspJtag;
     return std::nullopt;
 }
 

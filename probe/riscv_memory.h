@@ -35,6 +35,10 @@ public:
     // RISC-V ones in `stop` halt before their first instruction. Bit 0 is for core 0. If all are Arm ones, `stop` has them wait in the boot ROM.
     static void restartAs(DapLink &dap, uint32_t clockHz, uint32_t riscv, uint32_t stop);
 
+    // Some chips start over if the program does not go on for a while. Has their watchdogs wait while the core is halted, or go on. Does
+    // nothing for other chips, or if it is that way already.
+    void holdWatchdogs(bool on);
+    bool isRam(uint32_t address) const override;
     void clearErrors() override;
     void check() override;
     std::string condition() override;
@@ -53,11 +57,15 @@ private:
     struct Setting {
         std::optional<uint32_t> tar, mode;
     };
+    bool isC6() const; // an ESP32-C6
+    void restartByPin(bool stop);
     std::vector<uint32_t> run(const Script &script);
     std::vector<uint32_t> runAll(std::span<const Op> ops);
     void openModule();
     void writeUnit(uint32_t addr, uint32_t size, uint32_t value);
 
+    uint32_t m_sizes = 7; // of accesses that the module can make: 1 for bytes, 2 for halfwords, 4 for words
+    std::vector<Op> m_watchdogs; // what to write for them to go on
     swd::DebugPort m_swd;
     DapLink &m_dap;
     uint32_t m_clockHz;

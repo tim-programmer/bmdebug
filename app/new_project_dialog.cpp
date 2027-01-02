@@ -59,6 +59,7 @@ NewProjectDialog::NewProjectDialog(const Setup &start, const std::vector<std::pa
     m_kind->addItem(tr("CMSIS-DAP probe"), int(Kind::CmsisDap));
     m_kind->addItem(tr("J-Link"), int(Kind::JLink));
     m_kind->addItem(tr("GDB server"), int(Kind::GdbServer));
+    m_kind->addItem(tr("Espressif USB JTAG"), int(Kind::EspJtag));
     m_probe = new ProbeBox(nullptr, false);
     m_address = edit("newAddress");
     m_address->setPlaceholderText(tr("host:port"));

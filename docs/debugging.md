@@ -180,7 +180,7 @@ Not tried either: other chips, such as the nRF5340 or STM32H7.
 
 ## RISC-V cores
 
-So far this is for the RP2350. The app sees by itself which cores the chip runs as it connects. Plots, values, memory, halting, steps,
+This is for the RP2350, and for the [ESP32-C6](#esp32-c6). On an RP2350, the app sees by itself which cores the chip runs as it connects. Plots, values, memory, halting, steps,
 breakpoints, registers, the call stack and scripts work as with an Arm core. The chip reads its memory for the debugger while the cores run, which does not
 slow them down. Through a Pico with `debugprobe` and SWD at 16 MHz, while the window reads other values too:
 
@@ -206,6 +206,24 @@ What is different:
 
 Checked with `poc/riscv` in RAM, by `riscv_test` and `riscv_window_test`, and with a program of the Pico SDK on both cores in flash (`poc/rp2040/flash`), by
 `change_test` and `rp2040_flash_test.py`. Not checked: an RTOS, and a J-Link.
+
+### ESP32-C6
+
+Connect the chip's own USB port, and choose **Espressif USB JTAG** under *Connect with* (`probe="esp-jtag"` in scripts). It needs no other probe. What is said above
+about RISC-V cores holds here too. Measured at 16 MHz, while other values are read as well: 82,000 samples/s of 1 variable, 15,000 of 4 words next to each
+other, and 7,900 of 4 words apart. The clock can be chosen as for SWD; more than 16 MHz gains nothing, as the USB is the limit.
+
+- It does have **watchpoints**. The chip has 4 places for these and breakpoints together.
+- **Programming flash does not work yet**, only loading a program into RAM. Use `idf.py flash` or `esptool`, and then open the ELF here.
+- While the core is halted, the app has the chip's **watchdogs** wait, so that it does not start over. They go on with the program.
+- **Times of samples** are right to about 1 ms, and about 1 sample in 200 of several variables has up to 0.2 ms between the first and the last: the USB of the
+  chip pauses at times.
+- Where there is no memory, the chip gives 0 instead of an error.
+- A variable smaller than a word is written by writing all of its word. If the program changes the rest of that in the same microseconds, that change is lost.
+- The low-power core cannot be debugged yet, and a program that sleeps takes the USB along.
+
+Checked with `poc/riscv` in RAM (`make -C poc/riscv CHIP=esp32c6`), by `riscv_test` and `riscv_window_test` with `esp`. Not checked: a program built with ESP-IDF, its
+FreeRTOS, and the other chips with the same USB, such as the ESP32-C3, H2 and P4. The Xtensa ones, such as the ESP32-S3, have it too, but cannot work.
 
 ## Several programs in one target
 

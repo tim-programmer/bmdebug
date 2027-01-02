@@ -63,6 +63,7 @@ public:
     virtual void writeRegister(uint8_t number, uint32_t value) = 0;
     virtual bool hasFpu() = 0;
 
+    virtual unsigned watchpoints() { return 0; } // the same. They can be the same ones as the breakpoints
     virtual unsigned breakpoints() { return 0; } // how many there can be, if the core tells that only to us. It is halted
     // Setting one throws if none is free. Clearing an unknown one does nothing.
     virtual void setBreakpoint(uint32_t address) = 0;

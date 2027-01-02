@@ -101,6 +101,7 @@ public:
     // After a failed access, some connections refuse everything until this is called.
     virtual void clearErrors() { }
     // Throws if it is the connection that failed, and not just one address.
+    virtual bool isRam(uint32_t address) const { return address >= 0x20000000 && address < 0x40000000; }
     virtual void check() { read32(0xE000ED00); } // CPUID
     // After a failure: more about it for the log, to go after its message. May be empty. Never throws.
     virtual std::string condition() { return {}; }

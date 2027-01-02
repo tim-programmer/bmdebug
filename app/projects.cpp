@@ -34,7 +34,7 @@ using Kind = probe::Endpoint::Kind;
 namespace {
 
 constexpr int kFormat = 1;
-const std::pair<Kind, const char *> kKinds[] = {{Kind::CmsisDap, "cmsis-dap"}, {Kind::JLink, "jlink"}, {Kind::GdbServer, "gdb-server"}};
+const std::pair<Kind, const char *> kKinds[] = {{Kind::CmsisDap, "cmsis-dap"}, {Kind::JLink, "jlink"}, {Kind::GdbServer, "gdb-server"}, {Kind::EspJtag, "esp-jtag"}};
 
 QString key(const char *name) { return QLatin1String(name); }
 
@@ -226,7 +226,7 @@ void MainWindow::askNewProject()
         start.svd = svdFile();
     }
     start.kind = Kind(m_kind->currentData().toInt());
-    if (start.kind != Kind::CmsisDap && start.kind != Kind::JLink && start.kind != Kind::GdbServer)
+    if (start.kind != Kind::CmsisDap && start.kind != Kind::JLink && start.kind != Kind::GdbServer && start.kind != Kind::EspJtag)
         start.kind = Kind::CmsisDap;
     start.gdbServer = m_address->text();
     start.swdHz = m_clock->currentData().toInt();

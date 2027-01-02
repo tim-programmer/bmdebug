@@ -1,6 +1,6 @@
 // A RISC-V program in the real window: plots, source, steps, call stack and registers. Loads poc/riscv into the RAM of an RP2350, and
-// starts the program in its flash again at the end. Needs a GDB for RISC-V.
-// Usage: riscv_window_test ELF SCREENSHOT_DIR [PROBE_SERIAL], or with BMDEBUG_PROBE set to that
+// starts the program in its flash again at the end. With "esp", the same on an ESP32-C6 on its own USB. Needs a GDB for RISC-V.
+// Usage: riscv_window_test ELF SCREENSHOT_DIR [esp], with BMDEBUG_PROBE set to the serial number of the RP2350's probe
 #include "app/cpu_panel.h"
 #include "app/debugger.h"
 #include "app/main_window.h"
@@ -38,14 +38,18 @@ int main(int argc, char **argv)
         return std::puts("usage: riscv_window_test ELF SCREENSHOT_DIR"), 2;
     QSettings().clear();
     const QString shots = argv[2];
+    const bool esp = argc > 3;
+    probe::Endpoint at;
+    if (esp)
+        at.kind = probe::Endpoint::Kind::EspJtag;
     std::printf("      GDB: %s\n", qPrintable(GdbSession::findGdb(true)));
     try {
-        {
+        if (!esp) {
             probe::CmsisDap link;
             probe::RiscvMemory::restartAs(link, 8'000'000, 3, 3);
         }
         {
-            const auto c = probe::connect({});
+            const auto c = probe::connect(at);
             probe::ProgramProgress progress;
             probe::programTarget(c->memory(), c->core(), {}, probe::readImage(argv[1]), probe::AfterProgram::Run, progress);
             c->core().detach();
@@ -56,6 +60,7 @@ int main(int argc, char **argv)
         w.activateWindow();
         CHECK(QTest::qWaitForWindowActive(&w, 1000));
         CHECK(w.openElf(argv[1]));
+        w.setEndpoint(at.kind);
         CHECK(w.setPlotted("g_counter", true) && w.setPlotted("g_live.half", true));
         Debugger &d = *w.debugger();
         GdbSession &gdb = d.gdb();
@@ -129,9 +134,9 @@ int main(int argc, char **argv)
         WAIT(halted() && frame(0).line == call);
         QTest::keyClick(&w, Qt::Key_F11);
         WAIT(halted() && frame(0).function == "tick" && frame(1).function == "main");
-        const quint32 at = frame(0).address;
+        const quint32 here = frame(0).address;
         gdb.stepInstruction();
-        WAIT(halted() && frame(0).address > at && frame(0).address <= at + 4);
+        WAIT(halted() && frame(0).address > here && frame(0).address <= here + 4);
 
         std::vector<GdbSession::Register> registers;
         gdb.registers([&](std::vector<GdbSession::Register> all) { registers = std::move(all); });
@@ -143,7 +148,7 @@ int main(int argc, char **argv)
         CHECK(names.contains("sp") && names.contains("pc") && names.contains("a0") && names.contains("s11") && names.contains("t6") && names.contains("mcause"));
         CHECK(CpuPanel::meaning("mcause", 5) == "load access fault" && CpuPanel::meaning("mcause", 0x80000007) == "timer interrupt");
         QTest::qWait(300);
-        w.grab().save(shots + "/riscv.png");
+        w.grab().save(shots + (esp ? "/esp.png" : "/riscv.png"));
 
         d.toggleBreakpoint(path, call);
         WAIT(gdb.breakpoints().empty());
@@ -159,10 +164,16 @@ int main(int argc, char **argv)
         failures++;
     }
     try {
-        probe::CmsisDap link;
-        probe::RiscvMemory::restartAs(link, 8'000'000, 0, 0);
+        if (esp) {
+            const auto c = probe::connect(at);
+            c->core().reset(false);
+            c->core().detach();
+        } else {
+            probe::CmsisDap link;
+            probe::RiscvMemory::restartAs(link, 8'000'000, 0, 0);
+        }
     } catch (const std::exception &e) {
-        std::printf("FAIL  back to Arm: %s\n", e.what());
+        std::printf("FAIL  starting the program in flash: %s\n", e.what());
         failures++;
     }
     std::printf("%d failure(s)\n", failures);
